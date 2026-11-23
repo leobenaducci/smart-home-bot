@@ -3517,13 +3517,66 @@ def chat_transcribe():
 MAX_VOICE_TEXT_CHARS = 2000
 
 
-def _voice_deliver(username, text, day):
+# Replies the assist overlay is waiting to speak, by the id /chat/voice handed it.
+# In memory on purpose: this app is one process, a reply is wanted for the minute
+# or two the overlay stays open, and the chat history already keeps the text for
+# good. An id nobody fetches expires; the push below covers that case.
+VOICE_REPLY_TTL_S = 300
+# How long a finished reply waits for the overlay before it is pushed instead.
+# The overlay polls every second, so a few seconds means it has gone away.
+VOICE_REPLY_PICKUP_S = 4
+_voice_replies: dict = {}
+_voice_replies_lock = threading.Lock()
+
+
+def _voice_reply_open(username):
+    rid = secrets.token_urlsafe(12)
+    now = time.time()
+    with _voice_replies_lock:
+        for k in [k for k, v in _voice_replies.items() if now - v['at'] > VOICE_REPLY_TTL_S]:
+            del _voice_replies[k]
+        _voice_replies[rid] = {'user': username, 'at': now, 'done': False, 'text': None,
+                               'fetched': threading.Event()}
+    return rid
+
+
+def _voice_reply_get(rid, username):
+    with _voice_replies_lock:
+        entry = _voice_replies.get(rid or '')
+    if not entry or entry['user'] != username or time.time() - entry['at'] > VOICE_REPLY_TTL_S:
+        return None
+    return entry
+
+
+def _voice_reply_settle(rid, text):
+    with _voice_replies_lock:
+        entry = _voice_replies.get(rid)
+        if entry:
+            entry['text'] = text
+            entry['done'] = True
+
+
+def _speakable(text):
+    """Alfred's reply as something a voice can read: no chat blocks, markdown,
+    code or links. The Python twin of the chat page's ttsPlain()."""
+    t = _strip_ui_blocks(text or '') or ''
+    t = re.sub(r'```[\s\S]*?```', ' ', t)
+    t = re.sub(r'!?\[([^\]]*)\]\(([^)]*)\)', r'\1', t)
+    t = re.sub(r'https?://\S+', ' ', t)
+    t = re.sub(r'[*_`#>|]', '', t)
+    return re.sub(r'\s+', ' ', t).strip()[:1200]
+
+
+def _voice_deliver(username, text, day, reply_id=None):
     """Hand a voice message to the user's Alfred and push the answer.
 
     Runs on a daemon thread so /chat/voice can answer the phone as soon as the
     transcript exists: the LLM turn takes seconds to minutes, and waiting for it
     inside the request is what made the assist overlay hang on "Enviando…" (and
     time out client-side at 45s on a reply that had actually been delivered).
+
+    With `reply_id` the overlay is still open and polling /chat/voice/reply to
+    speak the answer; the push is then only for an overlay that went away.
 
     Being off the request thread, this must never touch Flask's `request` or
     `session` — everything it needs is passed in, and every function it calls is
@@ -3532,9 +3585,15 @@ def _voice_deliver(username, text, day):
     try:
         reply = _alfred_notify(username, text, day)  # appends the reply to the day's chat
     except Exception:
-        return
+        reply = None
+    if reply_id:
+        _voice_reply_settle(reply_id, reply)
     if not reply or _user_watching(username):
         return
+    if reply_id:
+        entry = _voice_reply_get(reply_id, username)
+        if entry and entry['fetched'].wait(VOICE_REPLY_PICKUP_S):
+            return
     topic = _ntfy_topic(username)
     if topic:
         send_ntfy(topic, _strip_ui_blocks(reply)[:200], title='Alfred', tags='speech_balloon',
@@ -3582,8 +3641,55 @@ def chat_voice():
     conv, conv_fresh = _conv_resolve(username, day)
     append_user_history(username, {'role': 'user', 'text': text, 'conv': conv,
                                    'ts': conv if conv_fresh else int(time.time() * 1000)}, day)
-    threading.Thread(target=_voice_deliver, args=(username, text, day), daemon=True).start()
-    return jsonify(ok=True, text=text)
+    # `reply=voice`: the overlay stays open to speak the answer, and polls for it
+    # with this id. An app that does not send it gets the old shape, unchanged.
+    reply_id = _voice_reply_open(username) if request.form.get('reply') == 'voice' else None
+    threading.Thread(target=_voice_deliver, args=(username, text, day, reply_id),
+                     daemon=True).start()
+    return jsonify(ok=True, text=text, **({'reply_id': reply_id} if reply_id else {}))
+
+
+@app.route('/chat/voice/reply')
+@_geo_native_auth
+def chat_voice_reply():
+    """Alfred's answer to one voice message, for the overlay that is waiting.
+
+    202 while he is still working, then 200 with the text (empty when he had
+    nothing to say). Fetching it is what tells _voice_deliver not to push it.
+    """
+    entry = _voice_reply_get(request.args.get('id'), session['user'])
+    if not entry:
+        return jsonify(error='unknown or expired'), 404
+    if not entry['done']:
+        return jsonify(pending=True), 202
+    entry['fetched'].set()
+    text = entry['text'] or ''
+    return jsonify(pending=False, text=_strip_ui_blocks(text) or '', say=_speakable(text))
+
+
+@app.route('/chat/voice/reply/audio')
+@_geo_native_auth
+def chat_voice_reply_audio():
+    """That answer spoken by the house's voice gateway, as WAV.
+
+    Speaks only the stored reply, never text the caller supplies: the gateway's
+    token stays here, and this endpoint cannot be turned into a speaker for
+    arbitrary words. CSRF-exempt like /chat/voice -- the overlay has no page.
+    """
+    entry = _voice_reply_get(request.args.get('id'), session['user'])
+    say = _speakable(entry['text']) if entry and entry['done'] else ''
+    if not say:
+        return jsonify(error='nothing to say'), 404
+    try:
+        r = requests.post(f'{VOICE_GATEWAY_URL.rstrip("/")}/v1/tts', json={'text': say},
+                          headers=_voice_gateway_headers(), timeout=60)
+    except Exception as ex:
+        app.logger.warning('voice reply: gateway unreachable: %s', ex)
+        return jsonify(error='voice gateway unreachable'), 502
+    if r.status_code != 200 or not r.content:
+        app.logger.warning('voice reply: gateway HTTP %s', r.status_code)
+        return jsonify(error=f'gateway HTTP {r.status_code}'), 502
+    return Response(r.content, mimetype=r.headers.get('Content-Type') or 'audio/wav')
 
 
 MAX_ASK_ANSWER_CHARS = 120
