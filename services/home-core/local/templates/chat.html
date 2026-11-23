@@ -139,7 +139,11 @@
        and the snap-back is animated -- doing both with one rule makes the drag
        feel like it is lagging behind the thumb. */
     .msg.rb-dragging { transition: none; }
-    .msg { transition: transform .18s ease; }
+    /* pan-y: on a phone the WebView otherwise takes any finger movement as a
+       scroll, cancels the pointer (pointercancel) a few pixels in, and the
+       drag never reaches the handler -- the swipe worked with a mouse and not
+       at all with a thumb. Vertical scrolling and pinch stay the browser's. */
+    .msg { transition: transform .18s ease; touch-action: pan-y pinch-zoom; }
     .msg.rb-armed { transform: translateX(-44px); }
     /* The arrow that appears in the gap the swipe opens. Behind the bubble
        rather than inside it: a child would move with the transform. */
@@ -803,7 +807,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     .fc-msg .fc-meta { font-size:.72rem; color:var(--ink-soft); margin-top:4px; }
     /* Swipe a family message left to reply, the same gesture as Alfred's
        messages above (right is the browser's back gesture). */
-    .fc-msg { position:relative; transition:transform .18s ease; touch-action:pan-y; }
+    .fc-msg { position:relative; transition:transform .18s ease; touch-action:pan-y pinch-zoom; }
     .fc-msg.rb-dragging { transition:none; }
     .fc-msg::after { content:'\21A9'; position:absolute; right:-26px; top:50%; transform:translateY(-50%);
       opacity:0; transition:opacity .15s ease; color:var(--olive); pointer-events:none; }
