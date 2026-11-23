@@ -1455,6 +1455,7 @@
   "family_chat.empty": "Write something first.",
   "nav.family_chat": "Family chat",
   "family_chat.placeholder": "Write to the family…",
+  "family_chat.reply_cancel": "Cancel the reply",
   "family_chat.urgent": "Urgent",
   "family_chat.urgent_help": "Rings their phone as well as vibrating, even on silent or Do Not Disturb.",
   "family_chat.send": "Send",

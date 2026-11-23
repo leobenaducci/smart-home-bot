@@ -23126,6 +23126,12 @@ FC_REPUSH_S = 60                # an unconfirmed push is sent again this often..
 FC_REPUSH_MAX = 10              # ...this many times, and then only SMS is left
 FC_SMS_AFTER_S = 3 * 60         # undelivered this long: the sender's phone texts it
 FC_TEXT_MAX = 2000
+# A reply carries a copy of what it answers, not just its id: the phones keep
+# their own history, a message sent by SMS has no portal id yet, and the quote
+# has to read the same on every screen and in a text. A line is enough to say
+# which message; the whole of it is one scroll away.
+FC_REPLY_NAME_MAX = 60
+FC_REPLY_TEXT_MAX = 140
 FC_TICK_S = 15
 
 
@@ -23172,6 +23178,10 @@ def init_family_chat_db():
                 at INTEGER NOT NULL
             );
         ''')
+        cols = {r[1] for r in conn.execute('PRAGMA table_info(fc_messages)')}
+        for col in ('reply_name', 'reply_text'):
+            if col not in cols:
+                conn.execute(f'ALTER TABLE fc_messages ADD COLUMN {col} TEXT')
     finally:
         conn.close()
 
@@ -23275,6 +23285,8 @@ def _fc_alert(recipient, msg, thread_name, sender_name):
         # The sender's own id for it: a phone that already got it as an SMS
         # (keyed by this) files the push as the same message.
         'client_id': msg.get('client_id') or '',
+        **({'reply_name': msg['reply']['name'], 'reply_text': msg['reply']['text']}
+           if msg.get('reply') else {}),
     })
 
 
@@ -23288,8 +23300,25 @@ def _fc_stop(recipient, thread, reason='seen'):
 
 
 def _fc_row(r):
-    return {'id': r[0], 'thread': r[1], 'sender': r[2], 'text': r[3],
-            'urgent': bool(r[4]), 'ts': r[5]}
+    m = {'id': r[0], 'thread': r[1], 'sender': r[2], 'text': r[3],
+         'urgent': bool(r[4]), 'ts': r[5]}
+    if len(r) > 7 and r[7]:
+        m['reply'] = {'name': r[6] or '', 'text': r[7]}
+    return m
+
+
+def _fc_reply(data):
+    """The quoted message from a send, trimmed, or None."""
+    rep = data.get('reply')
+    if not isinstance(rep, dict):
+        return None
+    text = ' '.join(str(rep.get('text') or '').split())
+    if not text:
+        return None
+    if len(text) > FC_REPLY_TEXT_MAX:
+        text = text[:FC_REPLY_TEXT_MAX - 1].rstrip() + '…'
+    name = ' '.join(str(rep.get('name') or '').split())[:FC_REPLY_NAME_MAX]
+    return {'name': name, 'text': text}
 
 
 @app.route('/family-chat/api/directory')
@@ -23356,8 +23385,8 @@ def family_chat_messages():
     people = _fc_people()
     conn = _fc_conn()
     try:
-        rows = conn.execute('SELECT id, thread, sender, text, urgent, ts FROM fc_messages '
-                            'WHERE thread=? AND id>? ORDER BY id DESC LIMIT 200',
+        rows = conn.execute('SELECT id, thread, sender, text, urgent, ts, reply_name, reply_text '
+                            'FROM fc_messages WHERE thread=? AND id>? ORDER BY id DESC LIMIT 200',
                             (thread, after)).fetchall()
         ids = [r[0] for r in rows]
         receipts = {}
@@ -23394,6 +23423,7 @@ def family_chat_send():
     if not text:
         return jsonify(error=t('family_chat.empty')), 400
     urgent = bool(data.get('urgent'))
+    reply = _fc_reply(data)
     client_id = str(data.get('client_id') or '')[:64] or None
     now = int(time.time())
     conn = _fc_conn()
@@ -23402,8 +23432,10 @@ def family_chat_send():
             dup = conn.execute('SELECT id FROM fc_messages WHERE client_id=?', (client_id,)).fetchone()
             if dup:
                 return jsonify(ok=True, id=dup[0], duplicate=True)
-        cur = conn.execute('INSERT INTO fc_messages (thread, sender, text, urgent, ts, client_id) '
-                           'VALUES (?,?,?,?,?,?)', (thread, me, text, int(urgent), now, client_id))
+        cur = conn.execute('INSERT INTO fc_messages (thread, sender, text, urgent, ts, client_id, '
+                           'reply_name, reply_text) VALUES (?,?,?,?,?,?,?,?)',
+                           (thread, me, text, int(urgent), now, client_id,
+                            reply['name'] if reply else None, reply['text'] if reply else None))
         msg_id = cur.lastrowid
         recipients = [r for r in members if r != me]
         # Sent by SMS already -- the sender's phone had no data and is syncing
@@ -23416,6 +23448,8 @@ def family_chat_send():
         conn.close()
     msg = {'id': msg_id, 'thread': thread, 'sender': me, 'text': text, 'urgent': urgent, 'ts': now,
            'client_id': client_id}
+    if reply:
+        msg['reply'] = reply
     people = _fc_people()
     sender_name = (people.get(me) or {}).get('name') or me
     for r in recipients:
@@ -23514,7 +23548,8 @@ def _fc_tick(now=None):
     try:
         rows = conn.execute(
             'SELECT r.msg_id, r.recipient, r.delivered_at, r.snoozed_until, r.last_alert_at, '
-            'r.alerts, r.sms_requested_at, m.thread, m.sender, m.text, m.urgent, m.ts, m.client_id '
+            'r.alerts, r.sms_requested_at, m.thread, m.sender, m.text, m.urgent, m.ts, m.client_id, '
+            'm.reply_name, m.reply_text '
             'FROM fc_receipts r JOIN fc_messages m ON m.id=r.msg_id '
             'WHERE r.seen_at IS NULL AND m.ts > ?', (now - 7 * 86400,)).fetchall()
     finally:
@@ -23524,9 +23559,11 @@ def _fc_tick(now=None):
     people = _fc_people()
     sms_for = {}
     for (msg_id, rcpt, delivered, snoozed, last_alert, alerts, sms_at,
-         thread, sender, text, urgent, ts, client_id) in rows:
+         thread, sender, text, urgent, ts, client_id, reply_name, reply_text) in rows:
         msg = {'id': msg_id, 'thread': thread, 'sender': sender, 'text': text,
                'urgent': urgent, 'ts': ts, 'client_id': client_id}
+        if reply_text:
+            msg['reply'] = {'name': reply_name or '', 'text': reply_text}
         sender_name = (people.get(sender) or {}).get('name') or sender
         again = None
         if snoozed and now >= snoozed and (last_alert or 0) < snoozed:
@@ -23569,6 +23606,8 @@ def _fc_tick(now=None):
             'id': msg_id, 'thread': msg['thread'],
             'thread_name': _fc_thread_name(msg['thread'], sender, people),
             'from_name': sender_name, 'text': msg['text'][:500], 'urgent': bool(msg['urgent']),
+            **({'reply_name': msg['reply']['name'], 'reply_text': msg['reply']['text']}
+               if msg.get('reply') else {}),
             'to': [{'login': r, 'name': people[r]['name'], 'phone': people[r]['phone']}
                    for r in rcpts],
         })

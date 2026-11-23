@@ -801,6 +801,20 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     .fc-msg.mine { margin-left:auto; background:var(--paper-2); }
     .fc-msg.urgent { border:2px solid var(--brick, #c0392b); }
     .fc-msg .fc-meta { font-size:.72rem; color:var(--ink-soft); margin-top:4px; }
+    /* Swipe a family message left to reply, the same gesture as Alfred's
+       messages above (right is the browser's back gesture). */
+    .fc-msg { position:relative; transition:transform .18s ease; touch-action:pan-y; }
+    .fc-msg.rb-dragging { transition:none; }
+    .fc-msg::after { content:'\21A9'; position:absolute; right:-26px; top:50%; transform:translateY(-50%);
+      opacity:0; transition:opacity .15s ease; color:var(--olive); pointer-events:none; }
+    .fc-msg.rb-dragging::after { opacity:.8; }
+    .fc-quote { display:block; margin:0 0 4px; padding:3px 8px; border-left:3px solid var(--olive);
+      background:var(--plaster); border-radius:6px; font-size:.78rem; color:var(--ink-soft);
+      white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
+    .fc-quote b { color:var(--olive); font-weight:600; }
+    #family-reply-bar { display:flex; align-items:center; gap:.5rem; margin:0 14px; padding:.4rem .6rem;
+      border-left:3px solid var(--olive); background:var(--plaster); border-radius:var(--r-sm); flex-shrink:0; }
+    #family-reply-bar[hidden] { display:none; }
     #family-compose { display:none; gap:8px; padding:10px 14px; border-top:1px solid var(--line); background:var(--paper); flex-shrink:0; align-items:center; }
     #family-compose.on { display:flex; }
     #family-input { flex:1; padding:9px 12px; border:1px solid var(--line); border-radius:12px; background:var(--plaster); color:var(--ink); }
@@ -1671,6 +1685,14 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
       </div>
       <div id="family-threads"></div>
       <div id="family-log" style="display:none"></div>
+      <div id="family-reply-bar" hidden>
+        <div class="rb-body">
+          <span class="rb-who" id="family-rb-who"></span>
+          <span class="rb-text" id="family-rb-text"></span>
+        </div>
+        <button class="tool-btn" id="family-rb-cancel" title="{{ t('family_chat.reply_cancel') }}"
+                aria-label="{{ t('family_chat.reply_cancel') }}">&#10005;</button>
+      </div>
       <div id="family-compose">
         <input id="family-input" placeholder="{{ t('family_chat.placeholder') }}" autocomplete="off" maxlength="2000">
         <label id="family-urgent" title="{{ t('family_chat.urgent_help') }}"><input type="checkbox" id="family-urgent-box"> {{ t('family_chat.urgent') }}</label>
@@ -6231,9 +6253,13 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     log: document.getElementById('family-log'), compose: document.getElementById('family-compose'),
     input: document.getElementById('family-input'), urgent: document.getElementById('family-urgent-box'),
     title: document.getElementById('family-panel-title'), thread: null, lastId: 0, seenId: 0, timer: null,
+    reply: null, dragging: false, msgs: {},
+    replyBar: document.getElementById('family-reply-bar'),
+    replyWho: document.getElementById('family-rb-who'), replyText: document.getElementById('family-rb-text'),
     S: {{ {'title': t('nav.family_chat'), 'delivered': t('family_chat.delivered'), 'seen': t('family_chat.seen'),
           'pending': t('family_chat.pending'), 'none': t('family_chat.no_messages'),
-          'urgent_tag': t('family_chat.urgent_tag'), 'failed': t('family_chat.failed')}|tojson }}
+          'urgent_tag': t('family_chat.urgent_tag'), 'failed': t('family_chat.failed'),
+          'you': t('chat.reply_you')}|tojson }}
   };
   async function fcApi(path, body) {
     var opts = { method: body ? 'POST' : 'GET', headers: {} };
@@ -6274,12 +6300,18 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     if (!FC.thread) return;
     var d = await fcApi('messages?thread=' + encodeURIComponent(FC.thread)).catch(function () { return null; });
     if (!d) return;
+    // A poll repainting the list mid-swipe would drop the bubble under the finger.
+    if (FC.dragging) return;
     FC.title.textContent = '👪 ' + d.name;
     var newest = d.messages.length ? d.messages[d.messages.length - 1].id : 0;
+    FC.msgs = {};
     FC.log.innerHTML = d.messages.length ? d.messages.map(function (m) {
       var mine = m.sender === CHAT_USER;
-      return '<div class="fc-msg' + (mine ? ' mine' : '') + (m.urgent ? ' urgent' : '') + '">' +
-        (mine ? '' : '<b>' + fcEsc(m.from_name) + '</b><br>') + fcEsc(m.text) +
+      FC.msgs[m.id] = { name: mine ? FC.S.you : m.from_name, text: m.text };
+      return '<div class="fc-msg' + (mine ? ' mine' : '') + (m.urgent ? ' urgent' : '') + '" data-id="' + m.id + '">' +
+        (mine ? '' : '<b>' + fcEsc(m.from_name) + '</b><br>') +
+        (m.reply ? '<span class="fc-quote"><b>' + fcEsc(m.reply.name) + '</b> ' + fcEsc(m.reply.text) + '</span>' : '') +
+        fcEsc(m.text) +
         '<div class="fc-meta">' + (m.urgent ? FC.S.urgent_tag + ' · ' : '') + fcTime(m.ts) +
         (mine ? ' · ' + fcReceipts(m) : '') + '</div></div>';
     }).join('') : '<p class="fc-meta">' + fcEsc(FC.S.none) + '</p>';
@@ -6294,7 +6326,50 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     }
     FC.lastId = newest;
   }
+  function fcSetReply(id) {
+    var m = FC.msgs[id];
+    if (!m) return;
+    FC.reply = { name: m.name, text: String(m.text || '').replace(/\s+/g, ' ').trim().slice(0, 140) };
+    FC.replyWho.textContent = FC.reply.name;
+    FC.replyText.textContent = FC.reply.text;
+    FC.replyBar.hidden = false;
+    FC.input.focus();
+  }
+  function fcClearReply() { FC.reply = null; FC.replyBar.hidden = true; }
+  document.getElementById('family-rb-cancel').addEventListener('click', fcClearReply);
+  /* Same rules as the Alfred chat's swipe: vertical wins (scrolling is not
+     replying), left only, and a link or button inside keeps its tap. */
+  (function fcWireSwipe() {
+    var startX = 0, startY = 0, target = null;
+    FC.log.addEventListener('pointerdown', function (e) {
+      var msg = e.target.closest('.fc-msg');
+      if (!msg || e.target.closest('a, button')) return;
+      target = msg; startX = e.clientX; startY = e.clientY; FC.dragging = false;
+    });
+    FC.log.addEventListener('pointermove', function (e) {
+      if (!target) return;
+      var dx = e.clientX - startX, dy = e.clientY - startY;
+      if (!FC.dragging && Math.abs(dy) > Math.abs(dx)) { target = null; return; }
+      if (dx > 0) return;
+      if (!FC.dragging && Math.abs(dx) < 8) return;
+      FC.dragging = true;
+      target.classList.add('rb-dragging');
+      target.style.transform = 'translateX(' + Math.max(dx, -70) + 'px)';
+    });
+    function release(e) {
+      if (!target) return;
+      var el = target, dx = (e.clientX || startX) - startX, was = FC.dragging;
+      target = null; FC.dragging = false;
+      el.classList.remove('rb-dragging');
+      el.style.transform = '';
+      if (was && dx <= -44) fcSetReply(el.getAttribute('data-id'));
+    }
+    FC.log.addEventListener('pointerup', release);
+    FC.log.addEventListener('pointercancel', release);
+    FC.log.addEventListener('pointerleave', release);
+  })();
   async function fcOpenThread(thread) {
+    fcClearReply();
     FC.thread = thread; FC.lastId = 0; FC.seenId = 0;
     FC.threads.style.display = 'none'; FC.log.style.display = ''; FC.compose.classList.add('on');
     await fcLoadMessages(true);
@@ -6315,8 +6390,9 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     if (!text || !FC.thread) return;
     var body = {thread: FC.thread, text: text, urgent: FC.urgent.checked,
                 client_id: 'w-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8)};
+    if (FC.reply) body.reply = FC.reply;
     FC.input.value = '';
-    try { await fcApi('send', body); FC.urgent.checked = false; }
+    try { await fcApi('send', body); FC.urgent.checked = false; fcClearReply(); }
     catch (e) { FC.input.value = text; alert(FC.S.failed + ' ' + e.message); }
     fcLoadMessages(true);
   }

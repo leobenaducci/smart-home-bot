@@ -221,6 +221,48 @@ pushes.clear()
 A._fc_tick(now=ts4 + 3 * 60 + 5)
 check("and no SMS hand-off for it", not [1 for _u, tg, _e in pushes if tg == "family_sms"], pushes)
 
+print("\nswiping a message to reply: the answer carries a copy of what it answers")
+pushes.clear()
+long_quote = "¿Alguien pasa por el súper a la vuelta? " * 10
+r = as_(JUANA).post("/family-chat/api/send", json={
+    "thread": "g:family", "text": "Yo voy", "client_id": "c-reply-1",
+    "reply": {"name": "  Tomi  ", "text": long_quote}}).get_json()
+rid = r["id"]
+m = [x for x in as_(MORA).get("/family-chat/api/messages?thread=g:family").get_json()["messages"]
+     if x["id"] == rid][0]
+check("the list returns the quote", m.get("reply", {}).get("name") == "Tomi", m)
+check("trimmed to one line's worth, ending in an ellipsis",
+      len(m["reply"]["text"]) == A.FC_REPLY_TEXT_MAX and m["reply"]["text"].endswith("…"), m["reply"])
+check("whitespace collapsed", "  " not in m["reply"]["text"], m["reply"])
+fm = [e for _u, tg, e in pushes if tg == "family_msg"]
+check("the push carries it to the phones", fm and all(e.get("reply_name") == "Tomi"
+      and e.get("reply_text") == m["reply"]["text"] for e in fm), fm)
+r = as_(JUANA).post("/family-chat/api/send", json={"thread": "g:family", "text": "sin cita",
+                                                   "reply": {"name": "Tomi", "text": "   "}}).get_json()
+m = [x for x in as_(MORA).get("/family-chat/api/messages?thread=g:family").get_json()["messages"]
+     if x["id"] == r["id"]][0]
+check("an empty quote is no quote", "reply" not in m, m)
+check("a message without one has no reply key", "reply" not in as_(MORA).get(
+    "/family-chat/api/messages?thread=g:family").get_json()["messages"][0])
+# Undelivered to Mora (no phone either way) and to Tomi: Tomi has a number.
+ts5 = A._fc_conn().execute("SELECT ts FROM fc_messages WHERE id=?", (rid,)).fetchone()[0]
+A._fc_capable = lambda login: True
+pushes.clear()
+A._fc_tick(now=ts5 + 3 * 60 + 5)
+sms = [e for _u, tg, e in pushes if tg == "family_sms" and e["id"] == rid]
+check("an SMS hand-off carries the quote too", sms and sms[0].get("reply_name") == "Tomi", sms)
+rp = [e for _u, tg, e in pushes if tg == "family_msg" and e["id"] == rid]
+check("and so does a re-push", rp and all(e.get("reply_text") for e in rp), rp)
+
+print("\nan existing database gains the reply columns")
+c = A._fc_conn()
+c.execute("ALTER TABLE fc_messages DROP COLUMN reply_name")
+c.execute("ALTER TABLE fc_messages DROP COLUMN reply_text")
+c.close()
+A.init_family_chat_db()
+cols = {r[1] for r in A._fc_conn().execute("PRAGMA table_info(fc_messages)")}
+check("added on boot", {"reply_name", "reply_text"} <= cols, cols)
+
 print("\nthe worker runs outside any request, and names groups in each person's language")
 A._MEMBER_LOCALES.update({TOMI: "en", JUANA: "es"})
 try:

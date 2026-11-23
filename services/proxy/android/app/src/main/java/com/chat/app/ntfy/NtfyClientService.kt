@@ -420,7 +420,8 @@ class NtfyClientService : Service() {
             // by the client id: the same message, if it got here that way first.
             if (!com.chat.app.family.FamilyStore.has(ctx, "s$id")) com.chat.app.family.FamilyStore.add(ctx, com.chat.app.family.FamilyStore.Msg(
                 key, thread, o.optString("from_name"), o.optString("text"), o.optBoolean("urgent"),
-                o.optLong("ts", System.currentTimeMillis() / 1000), mine = false, via = "app"))
+                o.optLong("ts", System.currentTimeMillis() / 1000), mine = false, via = "app",
+                replyName = o.optString("reply_name"), replyText = o.optString("reply_text")))
             // Always alert: the portal only pushes what this person has not
             // seen yet -- a new message, a re-push nobody confirmed, or the end
             // of a snooze -- so a push is itself the reason to alert again.
@@ -440,7 +441,9 @@ class NtfyClientService : Service() {
             val o = try { JSONObject(json.optString("message")) } catch (e: Exception) { JSONObject() }
             val ctx = applicationContext
             val body = com.chat.app.family.FamilySms.format(o.optString("thread_name"), o.optString("from_name"),
-                o.optString("text"), o.optBoolean("urgent"), "s" + o.optInt("id"))
+                com.chat.app.family.FamilySms.withQuote(o.optString("text"), o.optString("reply_name"),
+                    o.optString("reply_text")),
+                o.optBoolean("urgent"), "s" + o.optInt("id"))
             val to = o.optJSONArray("to") ?: org.json.JSONArray()
             Thread {
                 for (i in 0 until to.length()) {

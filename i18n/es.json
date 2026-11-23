@@ -1457,6 +1457,7 @@
   "family_chat.empty": "Escribí algo primero.",
   "nav.family_chat": "Chat familiar",
   "family_chat.placeholder": "Escribile a la familia…",
+  "family_chat.reply_cancel": "Cancelar la respuesta",
   "family_chat.urgent": "Urgente",
   "family_chat.urgent_help": "Además de vibrar, hace sonar su teléfono, aunque esté en silencio o en No molestar.",
   "family_chat.send": "Enviar",
