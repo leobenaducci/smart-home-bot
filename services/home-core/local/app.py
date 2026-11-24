@@ -8895,6 +8895,69 @@ def _oc2_shown(name):
     return name
 
 
+def _oc2_short_path(path):
+    """The end of a path, which is the part that says which file: the
+    workspace prefix is the same on every line and pushes the name off a phone."""
+    parts = [x for x in str(path or '').replace('\\', '/').split('/') if x]
+    return '/'.join(parts[-3:]) if len(parts) > 3 else '/'.join(parts)
+
+
+def _oc2_detail(name, args):
+    """What a tool call is working on, in a few words, for the step line:
+    `read · deploy/deploy.py`, `bash · pytest -q`, `todo · 2/5 Add the test`.
+    Empty when there is nothing worth saying. Never file contents or edits:
+    the line is a progress report, not a diff."""
+    if not isinstance(args, dict):
+        return ''
+    name = _oc2_shown(name)
+
+    def cut(text, n=70):
+        text = ' '.join(str(text or '').split())
+        return text if len(text) <= n else text[:n - 1] + '…'
+
+    if name in ('read', 'write', 'edit', 'patch', 'apply_patch', 'multiedit'):
+        path = args.get('filePath') or args.get('path') or args.get('file_path')
+        if not path and name in ('patch', 'apply_patch'):
+            m = re.search(r'\*\*\* (?:Update|Add|Delete) File: (\S+)', str(args.get('patchText') or ''))
+            path = m.group(1) if m else ''
+        return cut(_oc2_short_path(path))
+    if name == 'bash':
+        cmd = str(args.get('description') or args.get('command') or '')
+        first = cmd.strip().splitlines()[0] if cmd.strip() else ''
+        # `cd <workspace> && pytest` says pytest; the cd is the same every time.
+        first = re.sub(r'^cd\s+\S+\s*&&\s*', '', first)
+        return cut(first)
+    if name in ('grep', 'glob'):
+        where = _oc2_short_path(args.get('path') or '')
+        return cut(str(args.get('pattern') or '') + (f'  in {where}' if where else ''))
+    if name in ('list', 'ls'):
+        return cut(_oc2_short_path(args.get('path') or ''))
+    if name == 'webfetch':
+        return cut(re.sub(r'^https?://', '', str(args.get('url') or '')))
+    if name == 'websearch':
+        return cut(args.get('query') or '')
+    if name == 'task':
+        return cut(args.get('description') or args.get('prompt') or '')
+    if name == 'todowrite':
+        todos = args.get('todos')
+        if isinstance(todos, str):
+            try:
+                todos = json.loads(todos)
+            except ValueError:
+                todos = None
+        if not isinstance(todos, list) or not todos:
+            return ''
+        todos = [x for x in todos if isinstance(x, dict)]
+        done = sum(1 for x in todos if x.get('status') == 'completed')
+        now = next((x for x in todos if x.get('status') == 'in_progress'), None) \
+            or next((x for x in todos if x.get('status') == 'pending'), None)
+        return cut(f'{done}/{len(todos)}' + (f' {now.get("content")}' if now else ''))
+    for key in ('project', 'name', 'message', 'query', 'path'):
+        if args.get(key):
+            return cut(args[key], 50)
+    return ''
+
+
 def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key):
     """The v2 half of `_turn_attempt_opencode`: same contract."""
     username = turn['user']
@@ -8932,24 +8995,36 @@ def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key
                     turn['text'] += text
                 _turn_emit(turn, {'text': text})
             elif kind == 'session.tool.input.started':
+                # Not announced yet: its input is still streaming, and the line
+                # is worth more with what it is working on. That arrives with
+                # `session.tool.called`, a moment later.
                 tools[d.get('id')] = {'name': d.get('name') or '', 'input': {}}
-                name = d.get('name') or ''
-                if name and name != OC2_CODE_TOOL and d.get('id') not in shown:
-                    shown.add(d.get('id'))
-                    _turn_emit(turn, {'step': {'type': 'tool', 'name': _oc2_shown(name)}})
             elif kind == 'session.tool.progress':
                 calls = ((d.get('metadata') or {}).get('toolCalls') or [])
                 for i, call in enumerate(calls):
                     key = f"{d.get('id')}:{i}"
                     if key not in shown and isinstance(call, dict) and call.get('tool'):
                         shown.add(key)
-                        _turn_emit(turn, {'step': {'type': 'tool',
-                                                   'name': _oc2_shown(call['tool'])}})
+                        step = {'type': 'tool', 'name': _oc2_shown(call['tool'])}
+                        detail = _oc2_detail(call['tool'], call.get('input') or call.get('args'))
+                        if detail:
+                            step['detail'] = detail
+                        _turn_emit(turn, {'step': step})
             elif kind in ('session.tool.called', 'session.tool.success',
                           'session.tool.failed'):
                 tool = tools.setdefault(d.get('id'), {'name': d.get('name') or '', 'input': {}})
                 if kind == 'session.tool.called':
                     tool['input'] = d.get('input') or {}
+                # Said once per call, with what it is working on. On `called`
+                # normally; on its result when `called` never came, so a step
+                # is never silent.
+                if tool['name'] and tool['name'] != OC2_CODE_TOOL and d.get('id') not in shown:
+                    shown.add(d.get('id'))
+                    step = {'type': 'tool', 'name': _oc2_shown(tool['name'])}
+                    detail = _oc2_detail(tool['name'], tool['input'])
+                    if detail:
+                        step['detail'] = detail
+                    _turn_emit(turn, {'step': step})
                 if not watch:
                     continue
                 # In the shape `_LocalWatch` reads -- v1's tool part -- so the

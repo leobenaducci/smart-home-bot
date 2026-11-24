@@ -564,6 +564,47 @@ def run_v2(events, chat="homeweb:999000111:2026-09-02:dev"):
     return t, A._turn_attempt_opencode(t, "go")
 
 
+print("\neach step says what it is working on")
+_t, (err, _r) = run_v2([
+    ev("session.execution.started", sessionID=V2SID),
+    ev("session.tool.input.started", sessionID=V2SID, id="r1", name="read"),
+    ev("session.tool.called", sessionID=V2SID, id="r1",
+       input={"filePath": "/mnt/data/work/smart-home-bot/deploy/deploy.py", "offset": 10}),
+    ev("session.tool.success", sessionID=V2SID, id="r1", content=[]),
+    ev("session.tool.input.started", sessionID=V2SID, id="b1", name="bash"),
+    ev("session.tool.called", sessionID=V2SID, id="b1",
+       input={"command": "cd /mnt/data/work/smart-home-bot && pytest -q tests/\necho done",
+              "workdir": "/mnt/data/work"}),
+    ev("session.tool.input.started", sessionID=V2SID, id="e1", name="edit"),
+    ev("session.tool.called", sessionID=V2SID, id="e1",
+       input={"filePath": "app.py", "oldString": "SECRET OLD", "newString": "SECRET NEW"}),
+    ev("session.tool.input.started", sessionID=V2SID, id="d1", name="todowrite"),
+    ev("session.tool.called", sessionID=V2SID, id="d1", input={"todos": [
+        {"content": "Read the deployer", "status": "completed"},
+        {"content": "Add the test", "status": "in_progress"},
+        {"content": "Run it", "status": "pending"}]}),
+    ev("session.tool.input.started", sessionID=V2SID, id="g1", name="grep"),
+    # No `called`: the result still announces it, once.
+    ev("session.tool.failed", sessionID=V2SID, id="g1", content=[]),
+    ev("session.tool.input.started", sessionID=V2SID, id="x1", name="execute"),
+    ev("session.tool.progress", sessionID=V2SID, id="x1", metadata={"toolCalls": [
+        {"tool": "alfred.checkout_project", "input": {"project": "smart-home-bot"}}]}),
+    ev("session.execution.succeeded", sessionID=V2SID)])
+_steps = [(e["step"]["name"], e["step"].get("detail", "")) for e in _t["events"] if "step" in e]
+check("a read names the file, by its last parts",
+      ("read", "smart-home-bot/deploy/deploy.py") in _steps, _steps)
+check("a command is its first line, without the cd in front",
+      ("bash", "pytest -q tests/") in _steps, _steps)
+check("an edit names the file and never shows the change",
+      ("edit", "app.py") in _steps and "SECRET" not in repr(_steps), _steps)
+check("the task list says how far along and what is next",
+      ("todowrite", "1/3 Add the test") in _steps, _steps)
+check("a call whose input never came is still announced, without a detail",
+      ("grep", "") in _steps, _steps)
+check("a household tool inside `execute` names its project",
+      ("checkout_project", "smart-home-bot") in _steps, _steps)
+check("each call once", len(_steps) == len(set(_steps)) == 6, _steps)
+
 _, (err, retry) = run_v2([ev("session.execution.started", sessionID=V2SID),
                           ev("session.step.failed", sessionID=V2SID,
                              error={"message": "context too long"}),
