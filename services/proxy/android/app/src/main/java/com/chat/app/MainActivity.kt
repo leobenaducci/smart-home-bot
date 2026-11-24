@@ -810,6 +810,13 @@ class MainActivity : FragmentActivity() {
         AppLog.flush(this)
         com.chat.app.assist.SttSupport.probeSupport(this)
         Presence.report(this, true)
+        // The assistant overlay is translucent: closing it hides nothing, so the
+        // page gets no visibilitychange and would not show the message just
+        // spoken into it. Tell it we are back; a page without the hook ignores it.
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript(
+                "try{window.onNativeResume&&window.onNativeResume()}catch(e){}", null)
+        }
         // The name, the apps and whether it can open them, kept current: the
         // overlay permission is granted in Settings and comes back through here.
         Thread { com.chat.app.device.DeviceIdentity.register(applicationContext) }.start()

@@ -5764,6 +5764,13 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       if (v) { connectEvents(); catchUp(); resumeTurns(); pumpQueue(); }
     });
     window.addEventListener('pagehide', function() { reportPresence(false); });
+    // The Android app, coming back to the front. Its assistant overlay is a
+    // translucent window over this one, so closing it fires no visibilitychange
+    // -- the page was never hidden -- and the message just spoken into it, filed
+    // on the server, would not appear until something else woke the page.
+    window.onNativeResume = function() {
+      connectEvents(); catchUp(); resumeTurns(); pumpQueue();
+    };
     // bfcache restore fires pageshow without visibilitychange.
     //
     // `backToCurrentChat` for the same reason the panels call it, through a
@@ -5800,9 +5807,13 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     // that is what was asked for, not because it has fallen behind. This is the
     // guard that stops the button being silently undone: without it the day's
     // last conversation is taken as the tail, repainted, and its id restored.
-    if (catchingUp || busy || freshChat || curDay !== TODAY) return;
+    // Empty, that is, of what was there BEFORE: something said after the button
+    // (a voice message from the Android assistant, a reminder) is not the
+    // abandoned conversation coming back, and is let through below.
+    if (catchingUp || busy || curDay !== TODAY) return;
     catchingUp = true;
     var epoch = viewEpoch;
+    var freshSince = freshChat ? convStart() : null;
     try {
       var r = await fetch('/chat/history?date=' + encodeURIComponent(TODAY) + spaceQ('&'));
       if (r.ok) {
@@ -5816,6 +5827,17 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         // reading and what Alfred was told are two different chats.
         if (epoch !== viewEpoch) { catchingUp = false; return; }
         if (!Array.isArray(msgs)) { catchingUp = false; return; }
+        if (freshChat) {
+          // Still empty and nothing new: leave it alone, as asked. Something
+          // newer than the empty chat itself is where the conversation went
+          // -- the assistant overlay files its message on the server, which
+          // knows nothing of an unwritten chat on this page -- so follow it.
+          var arrived = freshSince && msgs.some(function(m) {
+            return (m.ts || 0) > freshSince || (m.conv || 0) > freshSince;
+          });
+          if (!arrived || epoch !== viewEpoch) { catchingUp = false; return; }
+          freshChat = false;
+        }
         // The view normally holds ONE conversation, so what came back has to be
         // split the same way before it can be compared to it. Comparing a whole
         // day against a single conversation differs on any day that held more
