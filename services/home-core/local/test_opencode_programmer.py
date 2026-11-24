@@ -570,11 +570,15 @@ _t, (err, _r) = run_v2([
     ev("session.tool.input.started", sessionID=V2SID, id="r1", name="read"),
     ev("session.tool.called", sessionID=V2SID, id="r1",
        input={"filePath": "/mnt/data/work/smart-home-bot/deploy/deploy.py", "offset": 10}),
-    ev("session.tool.success", sessionID=V2SID, id="r1", content=[]),
+    ev("session.tool.success", sessionID=V2SID, id="r1",
+       content=[{"type": "text", "text": "line\n" * 240}]),
     ev("session.tool.input.started", sessionID=V2SID, id="b1", name="bash"),
     ev("session.tool.called", sessionID=V2SID, id="b1",
        input={"command": "cd /mnt/data/work/smart-home-bot && pytest -q tests/\necho done",
               "workdir": "/mnt/data/work"}),
+    ev("session.tool.success", sessionID=V2SID, id="b1", metadata={"exit": 1},
+       content=[{"type": "text", "text": "x" * 3000 + "\nFAILED tests/test_a.py::test_b\n"
+                 "1 failed, 11 passed in 3.10s\ndone\n"}]),
     ev("session.tool.input.started", sessionID=V2SID, id="e1", name="edit"),
     ev("session.tool.called", sessionID=V2SID, id="e1",
        input={"filePath": "app.py", "oldString": "SECRET OLD", "newString": "SECRET NEW"}),
@@ -585,12 +589,16 @@ _t, (err, _r) = run_v2([
         {"content": "Run it", "status": "pending"}]}),
     ev("session.tool.input.started", sessionID=V2SID, id="g1", name="grep"),
     # No `called`: the result still announces it, once.
-    ev("session.tool.failed", sessionID=V2SID, id="g1", content=[]),
+    ev("session.tool.failed", sessionID=V2SID, id="g1",
+       content=[{"type": "text", "text": "ripgrep: bad pattern"}]),
     ev("session.tool.input.started", sessionID=V2SID, id="x1", name="execute"),
     ev("session.tool.progress", sessionID=V2SID, id="x1", metadata={"toolCalls": [
         {"tool": "alfred.checkout_project", "input": {"project": "smart-home-bot"}}]}),
     ev("session.execution.succeeded", sessionID=V2SID)])
-_steps = [(e["step"]["name"], e["step"].get("detail", "")) for e in _t["events"] if "step" in e]
+_steps = [(e["step"]["name"], e["step"].get("detail", "")) for e in _t["events"]
+          if "step" in e and e["step"]["type"] == "tool"]
+_res = {e["step"]["id"]: e["step"] for e in _t["events"]
+        if "step" in e and e["step"]["type"] == "result"}
 check("a read names the file, by its last parts",
       ("read", "smart-home-bot/deploy/deploy.py") in _steps, _steps)
 check("a command is its first line, without the cd in front",
@@ -604,6 +612,19 @@ check("a call whose input never came is still announced, without a detail",
 check("a household tool inside `execute` names its project",
       ("checkout_project", "smart-home-bot") in _steps, _steps)
 check("each call once", len(_steps) == len(set(_steps)) == 6, _steps)
+print("\nand what the harness answered, beside each step")
+check("a read says how long the file was", _res.get("r1", {}).get("summary") == "240 lines", _res.get("r1"))
+_b = _res.get("b1", {})
+check("a test run says how it went, with the exit code",
+      _b.get("summary") == "exit 1 · 1 failed, 11 passed in 3.10s", _b.get("summary"))
+check("  and opens to the end of its output, capped",
+      _b.get("output", "").startswith("…\n") and "11 passed" in _b.get("output", "")
+      and len(_b.get("output", "")) <= A.OC2_RESULT_MAX + 2, len(_b.get("output", "")))
+check("a failed call is marked failed, with why",
+      _res.get("g1", {}).get("ok") is False and "bad pattern" in _res["g1"]["summary"], _res.get("g1"))
+check("the task list has no response line", "d1" not in _res, _res.keys())
+check("each response names the call it answers",
+      set(_res) <= {"r1", "b1", "e1", "g1"}, _res.keys())
 
 _, (err, retry) = run_v2([ev("session.execution.started", sessionID=V2SID),
                           ev("session.step.failed", sessionID=V2SID,

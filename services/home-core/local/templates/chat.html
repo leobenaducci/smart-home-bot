@@ -405,6 +405,14 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     .code-bubble .cb-step { font-family:var(--mono); font-size:.74rem; color:var(--ink);
                             overflow-wrap:anywhere; }
     .code-bubble .cb-step .cb-detail { color:var(--ink-soft); }
+    /* What the harness answered: on the step's own line, red when it failed.
+       A line with a response opens to it on a tap. */
+    .code-bubble .cb-step .cb-result { color:var(--olive); }
+    .code-bubble .cb-step .cb-result.bad { color:var(--brick, #c0392b); }
+    .code-bubble .cb-step.has-out { cursor:pointer; }
+    .code-bubble .cb-out { margin:.15rem 0 .3rem 1.2rem; padding:.35rem .5rem; max-height:14rem; overflow:auto;
+      font-family:var(--mono); font-size:.68rem; white-space:pre-wrap; overflow-wrap:anywhere;
+      background:var(--plaster); border-radius:6px; color:var(--ink-soft); }
     /* Finished work folds away: the answer is what matters once it exists, and
        eight tool calls above it is a wall to scroll past on every re-read. The
        head stays tappable, so it is put away rather than lost. */
@@ -4269,6 +4277,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
 
   function addHint(text) { var d=document.createElement('div');d.className='hint-line';d.textContent=text;messagesEl.appendChild(d);scrollBottom(); }
   function addStep(step) {
+    if (step.type==='result') return;   // a Programmer response; it belongs on its code-bubble line
     var d=document.createElement('div'); d.className='hint-line';
     var icons={exec:'⚡',read_file:'📖',write_file:'✏️',edit_file:'✏️',delete_file:'🗑',web_fetch:'🌐',web_search:'🔍',grep:'🔍',glob:'📂',message:'💬',cron:'⏰',spawn:'🤖'};
     var t='';
@@ -4409,9 +4418,11 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
   function codeBubbleStep(turnId, step) {
     var b = codeBubble(turnId);
     if (b.done) return;
+    if (step.type === 'result') { codeBubbleResult(b, step); return; }
     b.steps += 1;
     var line = document.createElement('div');
     line.className = 'cb-step';
+    if (step.id) { b.calls = b.calls || {}; b.calls[step.id] = line; }
     var icons = {read:'\ud83d\udcd6', write:'\u270f\ufe0f', edit:'\u270f\ufe0f',
                  bash:'\u26a1', glob:'\ud83d\udcc2', grep:'\ud83d\udd0d',
                  webfetch:'\ud83c\udf10', websearch:'\ud83d\udd0d',
@@ -4433,6 +4444,32 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     b.stepsEl.appendChild(line);
     codeBubbleTick(b);
     scrollBottom();
+  }
+
+  /* The response to a step, beside it: "→ 12 passed", "→ 3 matches". The full
+     text (the server keeps the end of a long one) opens under the line. */
+  function codeBubbleResult(b, step) {
+    var line = b.calls && b.calls[step.id];
+    if (!line || line.__result) return;
+    line.__result = true;
+    if (step.summary) {
+      var r = document.createElement('span');
+      r.className = 'cb-result' + (step.ok === false ? ' bad' : '');
+      r.textContent = ' \u2192 ' + step.summary;
+      line.appendChild(r);
+    }
+    if (step.output) {
+      line.classList.add('has-out');
+      line.title = 'Show the response';
+      line.addEventListener('click', function() {
+        if (line.__out) { line.__out.remove(); line.__out = null; return; }
+        var pre = document.createElement('pre');
+        pre.className = 'cb-out';
+        pre.textContent = step.output;
+        line.after(pre);
+        line.__out = pre;
+      });
+    }
   }
 
   function codeBubbleTick(b) {

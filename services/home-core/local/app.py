@@ -8958,6 +8958,57 @@ def _oc2_detail(name, args):
     return ''
 
 
+# How much of a tool's response the step can show when tapped open. Enough
+# for a test run's tail or a few dozen matches; a whole file read is not a
+# progress report, and every byte rides in the turn's event list.
+OC2_RESULT_MAX = 1500
+_OC2_TEST_SUMMARY_RE = re.compile(
+    r'(\d+ (?:passed|failed|error|errors|skipped)(?:[, ]+\d+ \w+)*(?: in [\d.]+s)?'
+    r'|all checks passed|\d+ checks? failed|Tests?: .*|BUILD (?:SUCCESSFUL|FAILED).*)', re.I)
+
+
+def _oc2_result(name, output, failed, metadata=None):
+    """A tool's response as (summary, shown): a few words for the step line,
+    and the text the step opens to -- its end when it is long, which is where
+    a command says how it went."""
+    name = _oc2_shown(name)
+    out = str(output or '').strip()
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    meta = metadata if isinstance(metadata, dict) else {}
+    exit_code = meta.get('exit', meta.get('exitCode'))
+
+    def cut(text, n=60):
+        text = ' '.join(str(text or '').split())
+        return text if len(text) <= n else text[:n - 1] + '…'
+
+    if failed:
+        summary = 'failed' + (f': {cut(lines[-1] if lines else meta.get("error"), 50)}'
+                              if lines or meta.get('error') else '')
+    elif name == 'read':
+        summary = f'{len(out.splitlines())} lines'
+    elif name in ('grep', 'glob', 'list', 'ls'):
+        n = len([ln for ln in lines if not ln.lower().startswith(('found ', 'no files'))])
+        summary = 'nothing found' if not n else f'{n} {"match" if n == 1 else "matches"}'
+    elif name in ('edit', 'write', 'patch', 'apply_patch', 'multiedit'):
+        summary = 'done'
+    elif name == 'bash':
+        found = None
+        for ln in reversed(lines[-15:]):
+            m = _OC2_TEST_SUMMARY_RE.search(ln)
+            if m:
+                found = m.group(1)
+                break
+        summary = cut(found or (lines[-1] if lines else 'no output'))
+        if exit_code not in (None, 0, '0'):
+            summary = f'exit {exit_code} · {summary}'
+    elif name == 'todowrite':
+        return '', ''
+    else:
+        summary = cut(lines[0]) if lines else 'done'
+    shown = out if len(out) <= OC2_RESULT_MAX else '…\n' + out[-OC2_RESULT_MAX:]
+    return summary, shown
+
+
 def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key):
     """The v2 half of `_turn_attempt_opencode`: same contract."""
     username = turn['user']
@@ -9020,11 +9071,21 @@ def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key
                 # is never silent.
                 if tool['name'] and tool['name'] != OC2_CODE_TOOL and d.get('id') not in shown:
                     shown.add(d.get('id'))
-                    step = {'type': 'tool', 'name': _oc2_shown(tool['name'])}
+                    step = {'type': 'tool', 'name': _oc2_shown(tool['name']), 'id': d.get('id')}
                     detail = _oc2_detail(tool['name'], tool['input'])
                     if detail:
                         step['detail'] = detail
                     _turn_emit(turn, {'step': step})
+                # What the harness answered, beside the step it answers.
+                if kind != 'session.tool.called' and tool['name'] != OC2_CODE_TOOL:
+                    failed = kind == 'session.tool.failed' or bool((d.get('metadata') or {}).get('error'))
+                    summary, text = _oc2_result(tool['name'], _oc2_tool_output(d), failed,
+                                                d.get('metadata'))
+                    if summary or text:
+                        _turn_emit(turn, {'step': {'type': 'result', 'id': d.get('id'),
+                                                   'name': _oc2_shown(tool['name']),
+                                                   'ok': not failed, 'summary': summary,
+                                                   'output': text}})
                 if not watch:
                     continue
                 # In the shape `_LocalWatch` reads -- v1's tool part -- so the
