@@ -8921,8 +8921,8 @@ def _oc2_detail(name, args):
             m = re.search(r'\*\*\* (?:Update|Add|Delete) File: (\S+)', str(args.get('patchText') or ''))
             path = m.group(1) if m else ''
         return cut(_oc2_short_path(path))
-    if name == 'bash':
-        cmd = str(args.get('description') or args.get('command') or '')
+    if name in ('bash', 'shell'):     # OpenCode 2 calls it `shell`
+        cmd = str(args.get('description') or args.get('command') or args.get('cmd') or '')
         first = cmd.strip().splitlines()[0] if cmd.strip() else ''
         # `cd <workspace> && pytest` says pytest; the cd is the same every time.
         first = re.sub(r'^cd\s+\S+\s*&&\s*', '', first)
@@ -8958,6 +8958,12 @@ def _oc2_detail(name, args):
     return ''
 
 
+# The model's working notes (its reasoning stream) reach the step list in
+# batches: deltas are a few characters each, and one event apiece would spend
+# the turn's event budget on a single paragraph.
+OC2_NOTE_FLUSH_S = 1.0
+OC2_NOTE_MAX = 4000
+
 # How much of a tool's response the step can show when tapped open. Enough
 # for a test run's tail or a few dozen matches; a whole file read is not a
 # progress report, and every byte rides in the turn's event list.
@@ -8987,11 +8993,14 @@ def _oc2_result(name, output, failed, metadata=None):
     elif name == 'read':
         summary = f'{len(out.splitlines())} lines'
     elif name in ('grep', 'glob', 'list', 'ls'):
-        n = len([ln for ln in lines if not ln.lower().startswith(('found ', 'no files'))])
+        # OpenCode 2 counts them itself (`matches`, `count`); else count lines.
+        n = meta.get('matches', meta.get('count'))
+        if not isinstance(n, int):
+            n = len([ln for ln in lines if not ln.lower().startswith(('found ', 'no files'))])
         summary = 'nothing found' if not n else f'{n} {"match" if n == 1 else "matches"}'
     elif name in ('edit', 'write', 'patch', 'apply_patch', 'multiedit'):
         summary = 'done'
-    elif name == 'bash':
+    elif name in ('bash', 'shell'):
         found = None
         for ln in reversed(lines[-15:]):
             m = _OC2_TEST_SUMMARY_RE.search(ln)
@@ -9019,6 +9028,23 @@ def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key
     last_block = None   # (message id, ordinal) of the text being streamed
     step_error = ''
     ended = False
+    # What the model says to itself while it works. Some models put every
+    # word between tool calls here and none in the answer, and a step list of
+    # bare tool calls is then all anybody sees of an hour's run. Shown as notes
+    # beside the steps; never part of the answer.
+    note = {'block': None, 'buf': '', 'at': time.time(), 'sent': {}}
+
+    def flush_note():
+        if note['buf'] and note['block'] is not None:
+            key = f'{note["block"][0]}:{note["block"][1]}'
+            sent = note['sent'].get(key, 0)
+            room = OC2_NOTE_MAX - sent
+            if room > 0:
+                text = note['buf'][:room]
+                note['sent'][key] = sent + len(text)
+                _turn_emit(turn, {'step': {'type': 'note', 'id': key, 'text': text}})
+        note['buf'] = ''
+        note['at'] = time.time()
 
     def opened(r):
         with turn['cond']:
@@ -9027,6 +9053,19 @@ def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key
 
     try:
         for kind, d in _oc2_stream(base, session_id, msg_content, opened=opened):
+            if kind == 'session.reasoning.delta':
+                if d.get('delta'):
+                    block = (d.get('assistantMessageID'), d.get('ordinal'))
+                    if note['block'] not in (None, block):
+                        flush_note()
+                    note['block'] = block
+                    note['buf'] += d['delta']
+                    if time.time() - note['at'] >= OC2_NOTE_FLUSH_S:
+                        flush_note()
+                continue
+            # Anything else happening ends the note's current batch, so a note
+            # always lands before the step that followed it.
+            flush_note()
             if kind == 'prompted':
                 # This engine has now been told everything up to here.
                 if conv:

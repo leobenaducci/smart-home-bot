@@ -535,7 +535,8 @@ check("another session's text is not delivered",
       "NOT YOURS" not in turn["text"], repr(turn["text"]))
 check("nothing after the run ends is read",
       "AFTER THE END" not in turn["text"], repr(turn["text"]))
-_steps = [e["step"]["name"] for e in turn["events"] if "step" in e]
+_steps = [e["step"]["name"] for e in turn["events"]
+          if "step" in e and e["step"]["type"] == "tool"]
 check("a household tool shows by its own name, and `execute` not at all",
       _steps == ["list_projects"], _steps)
 
@@ -572,7 +573,11 @@ _t, (err, _r) = run_v2([
        input={"filePath": "/mnt/data/work/smart-home-bot/deploy/deploy.py", "offset": 10}),
     ev("session.tool.success", sessionID=V2SID, id="r1",
        content=[{"type": "text", "text": "line\n" * 240}]),
-    ev("session.tool.input.started", sessionID=V2SID, id="b1", name="bash"),
+    ev("session.reasoning.delta", sessionID=V2SID, assistantMessageID="m5", ordinal=0,
+       delta="Now I see how the "),
+    ev("session.reasoning.delta", sessionID=V2SID, assistantMessageID="m5", ordinal=0,
+       delta="deployer works."),
+    ev("session.tool.input.started", sessionID=V2SID, id="b1", name="shell"),
     ev("session.tool.called", sessionID=V2SID, id="b1",
        input={"command": "cd /mnt/data/work/smart-home-bot && pytest -q tests/\necho done",
               "workdir": "/mnt/data/work"}),
@@ -601,8 +606,8 @@ _res = {e["step"]["id"]: e["step"] for e in _t["events"]
         if "step" in e and e["step"]["type"] == "result"}
 check("a read names the file, by its last parts",
       ("read", "smart-home-bot/deploy/deploy.py") in _steps, _steps)
-check("a command is its first line, without the cd in front",
-      ("bash", "pytest -q tests/") in _steps, _steps)
+check("a command (OpenCode 2's `shell`) is its first line, without the cd in front",
+      ("shell", "pytest -q tests/") in _steps, _steps)
 check("an edit names the file and never shows the change",
       ("edit", "app.py") in _steps and "SECRET" not in repr(_steps), _steps)
 check("the task list says how far along and what is next",
@@ -623,6 +628,22 @@ check("  and opens to the end of its output, capped",
 check("a failed call is marked failed, with why",
       _res.get("g1", {}).get("ok") is False and "bad pattern" in _res["g1"]["summary"], _res.get("g1"))
 check("the task list has no response line", "d1" not in _res, _res.keys())
+print("\nthe model's working notes, between the steps")
+_notes = [e["step"] for e in _t["events"] if "step" in e and e["step"]["type"] == "note"]
+check("its reasoning arrives as one note per paragraph, batched",
+      "".join(n["text"] for n in _notes) == "Now I see how the deployer works."
+      and {n["id"] for n in _notes} == {"m5:0"}, _notes)
+_order = [e["step"].get("type") + ":" + str(e["step"].get("id")) for e in _t["events"] if "step" in e]
+check("  before the step that followed it",
+      _order.index("note:m5:0") < _order.index("tool:b1"), _order)
+check("  and never in the answer", "deployer works" not in _t["text"], _t["text"])
+_g, _ = run_v2([ev("session.tool.input.started", sessionID=V2SID, id="s1", name="grep"),
+                ev("session.tool.called", sessionID=V2SID, id="s1", input={"pattern": "x"}),
+                ev("session.tool.success", sessionID=V2SID, id="s1", metadata={"matches": 40},
+                   content=[{"type": "text", "text": "Found 40 matches\na\nb"}]),
+                ev("session.execution.succeeded", sessionID=V2SID)])
+_gr = [e["step"] for e in _g["events"] if "step" in e and e["step"]["type"] == "result"]
+check("a search's count is OpenCode's own", _gr and _gr[0]["summary"] == "40 matches", _gr)
 check("each response names the call it answers",
       set(_res) <= {"r1", "b1", "e1", "g1"}, _res.keys())
 

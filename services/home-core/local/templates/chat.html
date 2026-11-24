@@ -410,6 +410,13 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     .code-bubble .cb-step .cb-result { color:var(--olive); }
     .code-bubble .cb-step .cb-result.bad { color:var(--brick, #c0392b); }
     .code-bubble .cb-step.has-out { cursor:pointer; }
+    /* The model's own words while it works, between the steps they explain.
+       Three lines unless tapped: a note is often a paragraph, and the steps
+       around it are what show the run moving. */
+    .code-bubble .cb-note { font-size:.86rem; line-height:1.4; color:var(--ink);
+      white-space:pre-wrap; overflow-wrap:anywhere; margin:.55rem 0 .25rem; cursor:pointer;
+      display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+    .code-bubble .cb-note.open { display:block; }
     .code-bubble .cb-out { margin:.15rem 0 .3rem 1.2rem; padding:.35rem .5rem; max-height:14rem; overflow:auto;
       font-family:var(--mono); font-size:.68rem; white-space:pre-wrap; overflow-wrap:anywhere;
       background:var(--plaster); border-radius:6px; color:var(--ink-soft); }
@@ -4277,7 +4284,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
 
   function addHint(text) { var d=document.createElement('div');d.className='hint-line';d.textContent=text;messagesEl.appendChild(d);scrollBottom(); }
   function addStep(step) {
-    if (step.type==='result') return;   // a Programmer response; it belongs on its code-bubble line
+    if (step.type==='result' || step.type==='note') return;   // Programmer-only; they belong in its code bubble
     var d=document.createElement('div'); d.className='hint-line';
     var icons={exec:'⚡',read_file:'📖',write_file:'✏️',edit_file:'✏️',delete_file:'🗑',web_fetch:'🌐',web_search:'🔍',grep:'🔍',glob:'📂',message:'💬',cron:'⏰',spawn:'🤖'};
     var t='';
@@ -4419,12 +4426,13 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     var b = codeBubble(turnId);
     if (b.done) return;
     if (step.type === 'result') { codeBubbleResult(b, step); return; }
+    if (step.type === 'note') { codeBubbleNote(b, step); return; }
     b.steps += 1;
     var line = document.createElement('div');
     line.className = 'cb-step';
     if (step.id) { b.calls = b.calls || {}; b.calls[step.id] = line; }
     var icons = {read:'\ud83d\udcd6', write:'\u270f\ufe0f', edit:'\u270f\ufe0f',
-                 bash:'\u26a1', glob:'\ud83d\udcc2', grep:'\ud83d\udd0d',
+                 bash:'\u26a1', shell:'\u26a1', glob:'\ud83d\udcc2', grep:'\ud83d\udd0d',
                  webfetch:'\ud83c\udf10', websearch:'\ud83d\udd0d',
                  list_projects:'\ud83d\udccb', checkout_project:'\ud83d\udce5',
                  project_status:'\ud83d\udd0e', create_branch:'\ud83c\udf3f',
@@ -4442,6 +4450,23 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       line.appendChild(d);
     }
     b.stepsEl.appendChild(line);
+    codeBubbleTick(b);
+    scrollBottom();
+  }
+
+  /* A working note arrives in batches under one id per paragraph: the first
+     opens a note, the rest extend it. */
+  function codeBubbleNote(b, step) {
+    b.notes = b.notes || {};
+    var el = b.notes[step.id];
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'cb-note';
+      el.addEventListener('click', function() { el.classList.toggle('open'); });
+      b.notes[step.id] = el;
+      b.stepsEl.appendChild(el);
+    }
+    el.textContent = (el.textContent + (step.text || '')).replace(/^\s+/, '');
     codeBubbleTick(b);
     scrollBottom();
   }
