@@ -463,9 +463,10 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     .fb { display:inline-flex; gap:2px; margin-left:8px; vertical-align:middle; }
     .fb button { background:none; border:0; padding:2px 4px; cursor:pointer; font-size:.8rem;
       line-height:1; border-radius:6px; opacity:.35; filter:grayscale(1); transition:opacity .15s; }
-    .msg.bot:hover .fb button, .fb button:focus-visible { opacity:.75; }
+    .msg:hover .fb button, .fb button:focus-visible { opacity:.75; }
     .fb button[aria-pressed="true"] { opacity:1; filter:none; background:rgba(87,99,63,.12); }
     .fb .fb-reply { font-size:.95rem; font-weight:600; color:var(--ink); }
+    .msg.user .fb .fb-reply { color:#fff8ea; }
     .fb button:focus-visible { outline:2px solid var(--olive); outline-offset:1px; }
     .msg.streaming .fb, .msg.from-parent .fb { display:none; }
     @media (hover:none) { .fb button { opacity:.6; } }
@@ -4123,6 +4124,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     if (opts.fromParent) div.classList.add('from-parent');
     div.appendChild(timeSpan);
     if (role === 'bot' && !opts.noFeedback) feedbackBar(div, timeSpan, textSpan, ts, opts.feedback);
+    else if (role === 'user') replyOnly(timeSpan, textSpan);
     messagesEl.appendChild(div); scrollBottom();
     return { div:div, textSpan:textSpan };
   }
@@ -4165,6 +4167,22 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
                ask: {{ t('chat.feedback.ask') | tojson }}, send: {{ t('chat.feedback.send') | tojson }},
                thanks: {{ t('chat.feedback.thanks') | tojson }}, failed: {{ t('chat.feedback.failed') | tojson }},
                reply: {{ t('chat.reply') | tojson }} };
+  /* Reply, beside the rating (and alone on your own messages): the same thing
+     as swiping the message left, for a hand that does not think of swiping.
+     Not a rating, so it never shows as pressed. */
+  function replyButton(role, textSpan) {
+    var rep = document.createElement('button'); rep.type = 'button'; rep.className = 'fb-reply';
+    rep.textContent = '↩'; rep.title = FB_T.reply; rep.setAttribute('aria-label', FB_T.reply);
+    rep.addEventListener('click', function(e) {
+      e.stopPropagation(); setReply(role, textSpan.textContent);
+    });
+    return rep;
+  }
+  function replyOnly(timeSpan, textSpan) {
+    var bar = document.createElement('span'); bar.className = 'fb';
+    bar.appendChild(replyButton('user', textSpan));
+    timeSpan.appendChild(bar);
+  }
   function feedbackBar(div, timeSpan, textSpan, ts, saved) {
     var bar = document.createElement('span'); bar.className = 'fb';
     var state = { rating: (saved && saved.rating) || '' };
@@ -4176,15 +4194,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       bar.appendChild(b); return b;
     }
     var up = btn('up', '👍'), down = btn('down', '👎');
-    // Reply, beside the rating: the same thing as swiping the message left,
-    // for a hand that does not think of swiping. Not a rating, so it never
-    // shows as pressed.
-    var rep = document.createElement('button'); rep.type = 'button'; rep.className = 'fb-reply';
-    rep.textContent = '↩'; rep.title = FB_T.reply; rep.setAttribute('aria-label', FB_T.reply);
-    rep.addEventListener('click', function(e) {
-      e.stopPropagation(); setReply('assistant', textSpan.textContent);
-    });
-    bar.appendChild(rep);
+    bar.appendChild(replyButton('assistant', textSpan));
     function paint() {
       up.setAttribute('aria-pressed', state.rating === 'up' ? 'true' : 'false');
       down.setAttribute('aria-pressed', state.rating === 'down' ? 'true' : 'false');
