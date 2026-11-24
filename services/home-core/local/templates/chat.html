@@ -465,6 +465,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
       line-height:1; border-radius:6px; opacity:.35; filter:grayscale(1); transition:opacity .15s; }
     .msg.bot:hover .fb button, .fb button:focus-visible { opacity:.75; }
     .fb button[aria-pressed="true"] { opacity:1; filter:none; background:rgba(87,99,63,.12); }
+    .fb .fb-reply { font-size:.95rem; font-weight:600; color:var(--ink); }
     .fb button:focus-visible { outline:2px solid var(--olive); outline-offset:1px; }
     .msg.streaming .fb, .msg.from-parent .fb { display:none; }
     @media (hover:none) { .fb button { opacity:.6; } }
@@ -4162,7 +4163,8 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
      the server each file a reply, and only those two travel with both. */
   var FB_T = { up: {{ t('chat.feedback.up') | tojson }}, down: {{ t('chat.feedback.down') | tojson }},
                ask: {{ t('chat.feedback.ask') | tojson }}, send: {{ t('chat.feedback.send') | tojson }},
-               thanks: {{ t('chat.feedback.thanks') | tojson }}, failed: {{ t('chat.feedback.failed') | tojson }} };
+               thanks: {{ t('chat.feedback.thanks') | tojson }}, failed: {{ t('chat.feedback.failed') | tojson }},
+               reply: {{ t('chat.reply') | tojson }} };
   function feedbackBar(div, timeSpan, textSpan, ts, saved) {
     var bar = document.createElement('span'); bar.className = 'fb';
     var state = { rating: (saved && saved.rating) || '' };
@@ -4174,6 +4176,15 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       bar.appendChild(b); return b;
     }
     var up = btn('up', '👍'), down = btn('down', '👎');
+    // Reply, beside the rating: the same thing as swiping the message left,
+    // for a hand that does not think of swiping. Not a rating, so it never
+    // shows as pressed.
+    var rep = document.createElement('button'); rep.type = 'button'; rep.className = 'fb-reply';
+    rep.textContent = '↩'; rep.title = FB_T.reply; rep.setAttribute('aria-label', FB_T.reply);
+    rep.addEventListener('click', function(e) {
+      e.stopPropagation(); setReply('assistant', textSpan.textContent);
+    });
+    bar.appendChild(rep);
     function paint() {
       up.setAttribute('aria-pressed', state.rating === 'up' ? 'true' : 'false');
       down.setAttribute('aria-pressed', state.rating === 'down' ? 'true' : 'false');
