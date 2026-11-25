@@ -1595,6 +1595,8 @@ def generate(pid: str, body: dict, me: Who = Depends(who)):
                 continue
             kind = kind_of(item)
             params = {k: item.get(k) for k in ("prompt", "lyrics", "style", "seconds", "bpm", "text", "size")}
+            if kind == "image":
+                params["seed"] = item.get("seed", -1)
             params["language"] = item.get("language") or doc["settings"].get("language", "es")
             if kind == "voice" and item.get("speaker"):
                 # Said by one of the cast: its own sample is cloned (the
@@ -1669,7 +1671,8 @@ def images_generations(body: dict, me: Who = Depends(who)):
     doc = projects.default(me.login)
     item = projects.append(me.login, doc["id"], "images", [{
         "prompt": prompt, "title": prompt[:60],
-        "size": _nearest_size(int(body.get("width") or 1024), int(body.get("height") or 1024))}])[0]
+        "size": _nearest_size(int(body.get("width") or 1024), int(body.get("height") or 1024)),
+        **({"seed": body["seed"]} if body.get("seed") is not None else {})}])[0]
     job_id = generate(doc["id"], {"items": [item["id"]]}, me)["queued"][0]["id"]
     deadline = time.time() + IMAGE_WAIT_S
     while time.time() < deadline:

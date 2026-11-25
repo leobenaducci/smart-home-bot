@@ -1240,6 +1240,14 @@ check("  nothing a parent does, nothing about the card, no characters, no histor
 check("  a made-up token opens nothing",
       c.get("/api/projects", headers={"Authorization": "Bearer nope"}).status_code == 401)
 check("  the card token is not a service token", c.get("/api/projects", headers=tok).status_code == 401)
+seeded = c.post(f"/api/projects/{spid}/items", json={"section": "images", "generate": True, "items": [
+    {"prompt": "a facade", "seed": 42}, {"prompt": "a facade"}, {"prompt": "a facade", "seed": "soon"}]},
+    headers=st).json()
+sj = {j["target"]: j for j in A.store.active() if j["project"] == spid}
+seeds = [sj[i]["params"].get("seed") for i in seeded["items"]]
+check("  an image item's seed reaches its job, and none or a bad one is a new picture", seeds == [42, -1, -1], seeds)
+check("  and WanGP is given it",
+      recipes.settings_for("image", {**sj[seeded["items"][0]]["params"], "prompt": "a facade"})["seed"] == 42)
 check("  the service deletes its own project", c.delete(f"/api/projects/{spid}", headers=st).status_code == 200)
 check("  a parent can end the lease",
       c.delete(f"/api/gpu/reservations/{ls['id']}", headers=h(MORA, "Mora", admin=True)).status_code == 200)
