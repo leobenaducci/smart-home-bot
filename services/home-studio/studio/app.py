@@ -54,6 +54,20 @@ GPU_TOKEN = os.environ.get("STUDIO_GPU_TOKEN", "")
 GPU_DEVICE = os.environ.get("STUDIO_GPU_DEVICE", "")
 NOTIFY_URL = os.environ.get("STUDIO_NOTIFY_URL", "")
 IDLE_S = float(os.environ.get("STUDIO_IDLE_S", "600"))
+# A program holding a lease (gpu.py, `card: false`) works here as this one
+# login, never a parent's, and only on SERVICE_ROUTES: its own projects, the
+# files in them, its jobs and the queue. Every holder is the same login, so a
+# service sees what another service made -- and never a person's.
+SERVICE_LOGIN = "service"
+SERVICE_ROUTES = frozenset({
+    ("GET", "/api/queue"), ("GET", "/api/jobs"), ("POST", "/api/jobs"), ("DELETE", "/api/jobs/{job_id}"),
+    ("GET", "/api/jobs/{job_id}/preview"),
+    ("GET", "/api/projects"), ("POST", "/api/projects"), ("GET", "/api/projects/{pid}"),
+    ("DELETE", "/api/projects/{pid}"), ("GET", "/api/default-project"),
+    ("POST", "/api/projects/{pid}/upload"), ("DELETE", "/api/projects/{pid}/uploads/{name}"),
+    ("POST", "/api/projects/{pid}/items"), ("GET", "/api/projects/{pid}/file/{rel:path}"),
+    ("POST", "/v1/images/generations"),
+})
 MAX_UPLOAD = 200 * 1024 * 1024
 
 store = Store(DATA / "queue" / "jobs.db")
@@ -82,7 +96,7 @@ def _notify(job: dict) -> None:
         _auto_step(job)
     except Exception:                                      # noqa: BLE001 -- never the queue's problem
         log.exception("explainer auto step failed")
-    if not NOTIFY_URL:
+    if not NOTIFY_URL or job.get("owner") == SERVICE_LOGIN:   # a program: nobody to tell
         return
     what = recipes.estimate_note(job["kind"], job["params"])
     text = (f"Listo: {what}" + (f" — {job['title']}" if job["title"] else "")) if job.get("ok") else \
@@ -149,11 +163,23 @@ class Who:
         self.login, self.name, self.admin, self.via = login, name, admin, via
 
 
-def who(x_studio_secret: str = Header(""), x_studio_user: str = Header(""),
+def who(request: Request, x_studio_secret: str = Header(""), x_studio_user: str = Header(""),
         x_studio_name: str = Header(""), x_studio_admin: str = Header(""),
-        x_studio_via: str = Header("")) -> Who:
+        x_studio_via: str = Header(""), authorization: str = Header("")) -> Who:
     """The person asking. `X-Studio-Via` names their assistant when it is
-    the one asking on their behalf -- the history says so."""
+    the one asking on their behalf -- the history says so.
+
+    Or a program holding a lease, by its `studio_token`: the service login,
+    on SERVICE_ROUTES only, and only while the lease lives."""
+    if not x_studio_secret and authorization:
+        scheme, _, token = authorization.partition(" ")
+        lease = manager.gpu.lease_of(token.strip()) if scheme.lower() == "bearer" else None
+        if lease is None:
+            raise HTTPException(401, "not authorised")
+        route = request.scope.get("route")
+        if (request.method, getattr(route, "path", "")) not in SERVICE_ROUTES:
+            raise HTTPException(403, "a service token reaches its own projects, files and jobs only")
+        return Who(SERVICE_LOGIN, f"{lease['holder']} (service)", False, "")
     if not SECRET or not hmac.compare_digest(x_studio_secret, SECRET):
         raise HTTPException(401, "not authorised")
     if not x_studio_user:
@@ -385,6 +411,8 @@ def _reservation(r: dict, with_id: bool = True, with_card: bool = True) -> dict:
     `starts_in` includes the Studio job still on the card, which finishes
     first."""
     card, out = _card(), manager.gpu.public(r, with_id=with_id)
+    if out["state"] == "lease":
+        return out
     if out["state"] == "waiting":
         if not manager.gpu.granted():
             out["starts_in"] += card["studio"]["ends_in"]
@@ -413,6 +441,15 @@ def gpu_reserve(body: dict | None = None, me: GpuClient = Depends(gpu_client)):
     except (TypeError, ValueError):
         raise HTTPException(400, "wait is seconds")
     now = bool(body.get("now"))
+    card = body.get("card", True) is not False
+    if not card:
+        # A lease: no line, nothing stopped, and its token said once, here.
+        try:
+            r = manager.gpu.reserve(holder, body.get("minutes"), body.get("purpose", ""), by=me.name, card=False)
+        except ReservationError as exc:
+            raise HTTPException(400, str(exc))
+        return {**_reservation(r, with_card=False), "studio_token": r["studio_token"], "expires_with": r["id"],
+                "login": SERVICE_LOGIN}
     if now and not me.trusted:
         raise HTTPException(403, "only the house's own tools may stop a job for the card; wait for it")
     try:

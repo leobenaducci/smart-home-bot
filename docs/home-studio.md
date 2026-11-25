@@ -100,6 +100,18 @@ nothing else: `./home-stack card --token` prints it (derived from
 | `POST /api/gpu/reservations/<id>/heartbeat` | `{"minutes"?}`: still here, and optionally how much longer from now |
 | `DELETE /api/gpu/reservations/<id>` | give the card back |
 
+A **lease** is the same request with `"card": false`: the same minutes,
+heartbeat and fifteen-minute expiry, but no place in the line and no claim on
+the card, so it never holds a Studio job back. Its answer -- and only that one
+-- carries `studio_token` and `expires_with` (the lease's id). Sent as
+`Authorization: Bearer <studio_token>`, it works as one fixed service login
+(`service`, never a parent's) on that login's own projects, uploads, items,
+jobs, files and the queue (`SERVICE_ROUTES` in `studio/app.py`), and nowhere
+else; using it is a heartbeat, and it dies with the lease. That is how a
+program queues pictures: a lease while its jobs are in the Studio's queue,
+and a card reservation only after they are done -- never both, or it waits
+for itself. Only the token's hash is kept on disk.
+
 404 on a reservation means it ended -- released, expired, or ended by a
 parent -- and the holder should stop using the card. The id is the only
 handle on it; the list shows ids only to a parent's tool.

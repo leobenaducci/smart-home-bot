@@ -206,6 +206,30 @@ check("  releasing is by id", again.release(c_["id"]) and not again.release(c_["
 ok_wait = again.grant_next()
 check("  waiting for a reservation already granted answers at once",
       again.wait(b["id"], 30)["state"] == "granted" and ok_wait["id"] == b["id"])
+lease = again.reserve("Street model", 60, "facade pictures", card=False)
+check("  a lease never waits in the line and never holds the card",
+      lease["state"] == "lease" and lease["studio_token"] and again.public(lease)["card"] is False
+      and "position" not in again.public(lease))
+check("  its token is not kept, only its hash",
+      lease["studio_token"] not in (tmp / "gpu" / "r.json").read_text()
+      and "token_sha256" not in again.public(lease, with_id=True))
+check("  the token finds its lease, and nothing else does",
+      again.lease_of(lease["studio_token"])["id"] == lease["id"] and again.lease_of("nope") is None
+      and again.lease_of("") is None)
+again.release(b["id"])
+check("  a lease alone is no reservation: the Studio keeps the card",
+      not again.active() and again.grant_next() is None, again.all())
+behind = again.reserve("After", 5)
+check("  and the card's line does not count it", again.public(behind)["position"] == 1
+      and again.public(behind)["starts_in"] == 0, again.public(behind))
+again.release(behind["id"])
+clock[0] += 10 * 60
+again.lease_of(lease["studio_token"])
+clock[0] += 10 * 60
+check("  using the token is a heartbeat", again.lease_of(lease["studio_token"]) is not None)
+clock[0] += 16 * 60
+check("  fifteen minutes unused and the token is dead", again.lease_of(lease["studio_token"]) is None
+      and again.all() == [])
 for bad in (0, 721, "soon"):
     try:
         again.reserve("x", bad)
@@ -1180,6 +1204,46 @@ check("  the queue's status says the card is spoken for",
       c.get("/api/queue", headers=h(JUANA, "Juana")).json()["status"]["lent_waiting"] == 1)
 check("  released, it is gone", c.delete(f"/api/gpu/reservations/{rv['id']}", headers=tok).status_code == 200
       and c.get(f"/api/gpu/reservations/{rv['id']}", headers=tok).status_code == 404)
+print("\na lease and its service token")
+r = c.post("/api/gpu/reservations", json={"holder": "Street model", "minutes": 60, "card": False,
+                                          "purpose": "facades"}, headers=tok)
+ls = r.json()
+st = {"Authorization": "Bearer " + ls.get("studio_token", "")}
+check("  a lease answers with a token, its id and the login it works as",
+      r.status_code == 201 and ls["studio_token"] and ls["expires_with"] == ls["id"] and ls["state"] == "lease"
+      and ls["login"] == A.SERVICE_LOGIN and "token_sha256" not in ls, ls)
+check("  and keeps no Studio job off the card",
+      c.get("/api/queue", headers=h(JUANA, "Juana")).json()["status"]["lent_waiting"] == 0
+      and not A.manager.gpu.active())
+sp = c.post("/api/projects", json={"name": "Facades"}, headers=st)
+check("  the token makes a project of the service's own", sp.status_code in (200, 201), sp.text)
+spid = sp.json().get("id", "")
+check("  and reads it, and lists it",
+      c.get(f"/api/projects/{spid}", headers=st).status_code == 200
+      and [p["id"] for p in c.get("/api/projects", headers=st).json()["projects"]] == [spid])
+up = c.post(f"/api/projects/{spid}/upload", files={"file": ("street.png", b"\x89PNG fake", "image/png")},
+            headers=st)
+check("  uploads into it", up.status_code == 200, up.text)
+check("  queues work in it",
+      c.post(f"/api/projects/{spid}/items", json={"section": "images", "items": [{"prompt": "a facade"}]},
+             headers=st).status_code == 200
+      and c.get("/api/jobs", headers=st).status_code == 200 and c.get("/api/queue", headers=st).status_code == 200)
+check("  and works as the service, never as a person",
+      c.get(f"/api/projects/{pj['id']}", headers=st).status_code == 404
+      and spid not in [p["id"] for p in c.get("/api/projects", headers=h(JUANA, "Juana")).json()["projects"]])
+check("  nothing a parent does, nothing about the card, no characters, no history",
+      c.post("/api/admin/pause", json={}, headers=st).status_code == 403
+      and c.get("/api/gpu", headers=st).status_code == 401
+      and c.get(f"/api/projects/{spid}/characters", headers=st).status_code == 403
+      and c.get(f"/api/projects/{spid}/history", headers=st).status_code == 403
+      and c.put(f"/api/projects/{spid}", json={"name": "x"}, headers=st).status_code == 403)
+check("  a made-up token opens nothing",
+      c.get("/api/projects", headers={"Authorization": "Bearer nope"}).status_code == 401)
+check("  the card token is not a service token", c.get("/api/projects", headers=tok).status_code == 401)
+check("  the service deletes its own project", c.delete(f"/api/projects/{spid}", headers=st).status_code == 200)
+check("  a parent can end the lease",
+      c.delete(f"/api/gpu/reservations/{ls['id']}", headers=h(MORA, "Mora", admin=True)).status_code == 200)
+check("  and its token dies with it", c.get("/api/projects", headers=st).status_code == 401)
 A.GPU_TOKEN = ""
 check("  with no token configured, the token door is shut",
       c.get("/api/gpu", headers=tok).status_code == 401)
