@@ -44,6 +44,14 @@ class Store:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        # Write-ahead log: a read never waits for a write. In the default
+        # journal a commit stuck behind the disk -- a model's weights loading
+        # from the same drive -- held every reader for the whole 30 s timeout,
+        # and the page and the API answered 500 (2026-11-25). Kept in the file,
+        # so once is enough; the backup reads it through SQLite's backup API
+        # (manifest: sqlite_backup).
+        with self._conn() as c:
+            c.execute("PRAGMA journal_mode=WAL")
         with self._conn() as c:
             c.executescript("""
                 CREATE TABLE IF NOT EXISTS jobs (
@@ -74,7 +82,10 @@ class Store:
                       "WHERE state='running'")
 
     def _conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=30)
+        conn = sqlite3.connect(self.path, timeout=getattr(self, "_conn_timeout", 30))
+        # In WAL a commit is durable at the next checkpoint, not at each
+        # write: a crash can lose the last moment of progress, never the queue.
+        conn.execute("PRAGMA synchronous=NORMAL")
         conn.row_factory = sqlite3.Row
         return conn
 

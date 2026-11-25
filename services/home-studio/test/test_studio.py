@@ -103,6 +103,23 @@ a = store.add(owner=MORA, owner_name="Mora", kind="video_shot", model="h3", para
 b = store.add(owner=MORA, owner_name="Mora", kind="video_shot", model="h3", params={}, title="m2", after=a["id"])
 order = [j["title"] for j in store.order()]
 check("  a shot never runs before the one it continues", order.index("m1") < order.index("m2"), order)
+import sqlite3 as _sq  # noqa: E402
+held = _sq.connect(store.path, timeout=1)
+held.execute("BEGIN EXCLUSIVE")   # a commit on its way to the disk
+held.execute("UPDATE jobs SET progress=0.5")
+t0 = time.time()
+store._conn_timeout = 2
+try:
+    seen = len(store.order())
+except _sq.OperationalError as exc:
+    seen = str(exc)
+store._conn_timeout = 30
+check("  a read does not wait for a write still in progress (WAL)", seen == 7 and time.time() - t0 < 1,
+      (seen, time.time() - t0))
+held.rollback()
+held.close()
+check("  and the queue says so in its file",
+      _sq.connect(store.path).execute("PRAGMA journal_mode").fetchone()[0] == "wal")
 rr = Store(tmp / "rr.db")
 for i in range(6):
     rr.add(owner=TOMI, owner_name="Tomi", kind="board", model="flux", params={}, title=f"T{i}")
