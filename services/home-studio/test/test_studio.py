@@ -1248,6 +1248,34 @@ seeds = [sj[i]["params"].get("seed") for i in seeded["items"]]
 check("  an image item's seed reaches its job, and none or a bad one is a new picture", seeds == [42, -1, -1], seeds)
 check("  and WanGP is given it",
       recipes.settings_for("image", {**sj[seeded["items"][0]]["params"], "prompt": "a facade"})["seed"] == 42)
+street = up.json()["file"]
+c.post(f"/api/projects/{spid}/upload", files={"file": ("b.png", b"\x89PNG b", "image/png")}, headers=st)
+c.post(f"/api/projects/{spid}/upload", files={"file": ("c.png", b"\x89PNG c", "image/png")}, headers=st)
+ups = [u["file"] for u in c.get(f"/api/projects/{spid}", headers=st).json().get("uploads") or []]
+reffed = c.post(f"/api/projects/{spid}/items", json={"section": "images", "generate": True, "items": [
+    {"prompt": "the facade, frontal", "refs": [street]},
+    {"prompt": "three", "refs": ups[:3]},
+    {"prompt": "outside", "refs": ["../../999000333/x/uploads/a.png", "/etc/passwd"]}]}, headers=st).json()
+rj = {j["target"]: j for j in A.store.active() if j["project"] == spid}
+one, three, out_ = (rj[i] for i in reffed["items"])
+check("  an image item with an upload of its own is drawn from it, on klein",
+      one["model"] == recipes.REF_IMAGE_MODEL and one["params"]["ref_shot"] == [street]
+      and one["params"]["ref_chars"] == [] and one["params"]["ref_files"] == [], one["params"])
+check("  two at most", len(three["params"]["ref_shot"]) == recipes.MAX_SHOT_REFS and len(ups) == 3,
+      (three["params"], ups))
+check("  and a path that is not an upload of its own is no reference: Z-Image from the words",
+      out_["model"] == recipes.IMAGE_MODEL and not out_["params"].get("with_refs"), out_["params"])
+files_, said_ = A.manager._refs(A.SERVICE_LOGIN, spid, one["params"], "image")
+check("  the file is found under its own project, and the prompt says what it is",
+      len(files_) == 1 and files_[0].endswith(street.split("/")[-1]) and "this picture's reference" in said_,
+      (files_, said_))
+files_, _ = A.manager._refs(A.SERVICE_LOGIN, spid, {"ref_shot": ["uploads/not-here.png"]}, "image")
+check("  one that is not there is left out", files_ == [])
+smuggled = c.post(f"/api/jobs?pid={spid}", json={"kind": "image", "params": {
+    "prompt": "x", "with_refs": True, "image_refs": ["/etc/passwd"], "ref_shot": ["uploads/x"]}}, headers=st)
+sm = [j for j in A.store.active() if j["project"] == spid and j["params"].get("prompt") == "x"]
+check("  and the generic door still strips the resolved params",
+      all(not j["params"].get("image_refs") and not j["params"].get("with_refs") for j in sm), (smuggled.text, sm))
 check("  the service deletes its own project", c.delete(f"/api/projects/{spid}", headers=st).status_code == 200)
 check("  a parent can end the lease",
       c.delete(f"/api/gpu/reservations/{ls['id']}", headers=h(MORA, "Mora", admin=True)).status_code == 200)

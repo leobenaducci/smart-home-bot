@@ -1597,6 +1597,14 @@ def generate(pid: str, body: dict, me: Who = Depends(who)):
             params = {k: item.get(k) for k in ("prompt", "lyrics", "style", "seconds", "bpm", "text", "size")}
             if kind == "image":
                 params["seed"] = item.get("seed", -1)
+                # Its own uploads only, by relative path (projects._clean); the
+                # files are found under this project when the job runs. The
+                # cast and the project's style pictures are a film's, not a
+                # loose picture's, so they are not added.
+                own = [str(r) for r in item.get("refs") or [] if str(r).startswith("uploads/")]
+                if own:
+                    params.update(with_refs=True, ref_chars=[], ref_files=[],
+                                  ref_shot=own[:recipes.MAX_SHOT_REFS])
             params["language"] = item.get("language") or doc["settings"].get("language", "es")
             if kind == "voice" and item.get("speaker"):
                 # Said by one of the cast: its own sample is cloned (the

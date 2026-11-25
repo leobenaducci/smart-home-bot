@@ -63,8 +63,10 @@ EDITABLE = {
     "audio": ("kind", "title", "lyrics", "style", "language", "seconds", "voice", "text", "chosen", "bpm",
               "speaker", "alone", "point"),
     # `seed`: the same picture again from the same words; -1 (or none) draws
-    # a new one each time.
-    "images": ("prompt", "size", "chosen", "title", "seed"),
+    # a new one each time. `refs`: pictures of this project's own uploads it
+    # is drawn from (FLUX.2 klein, recipes.MAX_SHOT_REFS of them) -- a street
+    # photo for a frontal facade; none is Z-Image from the words alone.
+    "images": ("prompt", "size", "chosen", "title", "seed", "refs"),
 }
 TRASH_DAYS = 14
 # Where an item taken out of the timeline keeps its full record -- versions
