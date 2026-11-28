@@ -1448,6 +1448,35 @@ def _writing_day(day):
     return today
 
 
+def _conversation_day(username, day, conv, space=None):
+    """The day a message in conversation *conv* is filed under, when *day* is
+    today: yesterday if the conversation started yesterday and is still going
+    -- its last message there less than CHAT_SESSION_GAP_MS ago -- else *day*.
+
+    A conversation running past midnight used to be cut in two. The reply
+    to a message sent at 00:10 went into the new day's file, so the
+    conversation, opened from the day it started, showed the question with no
+    answer (2026-11-28). Worse, the day is part of the model's session id
+    (`homeweb:<user>:<day>:<conv>`), so the assistant continued in a new,
+    empty session. A conversation keeps its day while it lasts; one picked up
+    again later still files under today, as `_writing_day` says.
+    """
+    try:
+        conv = int(conv or 0)
+        yesterday = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    except (TypeError, ValueError):
+        return day
+    if conv <= 0 or day != _tasks_today().isoformat():
+        return day
+    space = _valid_space(space)
+    with _history_lock((username, yesterday, space)):
+        mine = [m for m in load_user_history(username, yesterday, space) if m.get('conv') == conv]
+    last = max((m.get('ts') or 0 for m in mine), default=0)
+    if last and time.time() * 1000 - last < CHAT_SESSION_GAP_MS:
+        return yesterday
+    return day
+
+
 # --- Chat spaces — "Profesiones" ----------------------------------------------
 # A "space" is a dedicated chat context that shares nothing with the normal
 # conversation: not its history, not its model session. Finanzas was the first —
@@ -2599,7 +2628,11 @@ def append_chat_history():
     project = _valid_project(body, _valid_space(body.get('space')))
     if project:
         entry['project'] = project
-    append_user_history(session['user'], entry, body.get('date'), body.get('space'))
+    # The page names today; a conversation still going from yesterday stays
+    # there, where its turn files the reply (`_conversation_day`).
+    day = _conversation_day(session['user'], _valid_day(body.get('date')), entry.get('conv'),
+                            body.get('space'))
+    append_user_history(session['user'], entry, day, body.get('space'))
     return jsonify(ok=True)
 
 
@@ -6625,6 +6658,7 @@ def chat_send():
         conv_req = int(body.get('conv') or 0)
     except (TypeError, ValueError):
         conv_req = 0
+    day = _conversation_day(username, day, conv_req, space)
     conv, _ = _conv_resolve(username, day, requested=conv_req if conv_req > 0 else None,
                             space=space)
 
@@ -6738,6 +6772,7 @@ def _queue_conv(username, body):
         conv = 0
     if conv <= 0:
         conv = _conv_peek(username, day, space) or 0
+    day = _conversation_day(username, day, conv, space)
     return day, conv, space, _conv_chat_id(username, day, conv, space)
 
 
@@ -8529,7 +8564,7 @@ def improve_request_convert():
         conn.close()
     # Written today, like anything sent now (`_writing_day`): the same day a
     # message the person typed in this conversation would be filed under.
-    day = _writing_day(body.get('date'))
+    day = _conversation_day(username, _writing_day(body.get('date')), conv, OPENCODE_SPACE)
     started = _improve_into(username, rid,
                             _improve_prompt((rid, problem, ''), username, converted=True),
                             day, conv)
