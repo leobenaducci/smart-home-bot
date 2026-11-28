@@ -197,9 +197,8 @@ def _work(fn):
         return 1
 
 
-NOT_FILED = ("there is no fix request #{rid}. Only the person can file one: ask them to press "
-             "\"🛠 Make it a fix request\" beside the project selector in this conversation (or to "
-             "ask Alfred in the chat), then start with the number it gets. Work under a number "
+NOT_FILED = ("there is no fix request #{rid}. Only the person can file one: ask them to ask "
+             "Alfred for it in the chat, then start with the number it gets. Work under a number "
              "nobody filed has no conversation to read an approval from, so it can never be "
              "published.")
 

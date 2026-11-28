@@ -125,7 +125,7 @@ for prefix, page in (("profiles", "Correos de Alfred"),
           "the page loads and then fails every fetch")
 
 # And every API a page calls by an absolute path. Nothing links to these, so
-# neither loop above saw them: "Make it a fix request" POSTed to /improve,
+# neither loop above saw them: a Programmer button POSTed to /improve,
 # the proxy 404'd it, and the button did nothing in the app while working in
 # a browser on the LAN (2026-10-04). Read from every template, since any page
 # can be opened in the app.
