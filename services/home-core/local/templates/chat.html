@@ -3975,8 +3975,22 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
      scanned, so the block still becomes its button and the ``` lines stop being
      part of the conversation. */
   var FENCED_UI_RE = /(^|\n)[ \t]*```[A-Za-z0-9_+#.-]*[ \t]*\n(:::[\s\S]*?\n[ \t]*:::)[ \t]*\n?[ \t]*```[ \t]*(?=\n|$)/g;
+  /* The other half of the same slip: the fence is opened and never closed,
+     usually at the end of a reply. Left alone, the unclosed ``` turns the
+     buttons into code *and* everything after them, including the retry offer
+     the portal appends. An opener directly above a block is dropped when no
+     fence line follows it anywhere, so a real code block that only happens to
+     show the syntax, closed further down, is still a code block. */
+  var OPEN_FENCE_UI_RE = /(^|\n)[ \t]*```[A-Za-z0-9_+#.-]*[ \t]*\n(?=:::[A-Za-z])/g;
+  var FENCE_LINES_RE = /(^|\n)[ \t]*```/g;
+  function fenceLines(s) { return (s.match(FENCE_LINES_RE) || []).length; }
   function unwrapFencedUiBlocks(text) {
-    return text.replace(FENCED_UI_RE, '$1$2');
+    text = text.replace(FENCED_UI_RE, '$1$2');
+    return text.replace(OPEN_FENCE_UI_RE, function (whole, lead, at, all) {
+      // An odd count above means this line *closes* a code block.
+      var opens = fenceLines(all.slice(0, at)) % 2 === 0;
+      return opens && !fenceLines(all.slice(at + whole.length)) ? lead : whole;
+    });
   }
 
   // Remove skill-invocation plumbing the server did not manage to take out.

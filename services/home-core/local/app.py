@@ -2088,7 +2088,7 @@ def _professions_hint_block():
 # had been typed and nothing has to be remembered between turns.
 #
 # Carried on *every* turn, professions and normal chat alike, so it is written
-# to be short — about 190 tokens. The rules that cost the most are the two that
+# to be short — about 210 tokens. The rules that cost the most are the two that
 # stop it being annoying: never ask what you can look up, and never ask twice.
 _ASK_BLOCK = (
     '[Asking without making anybody type]\n'
@@ -2097,6 +2097,8 @@ _ASK_BLOCK = (
     'written. The chat draws it as buttons and answering is one tap.\n'
     '```\n:::ask\nq: Which year group is the guide for?\n- Year 4\n- Year 6\n'
     '- Year 8\n:::\n```\n'
+    'Write it as bare lines, never inside ``` (that fence only marks the '
+    'example): fenced, it shows as text.\n'
     'Rules:\n'
     '1. **Only if it changes what you are going to deliver.** The level of a '
     "piece of material, the format, who it is for. The colour of a heading "
