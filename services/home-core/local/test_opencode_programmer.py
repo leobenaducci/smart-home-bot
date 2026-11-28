@@ -1189,9 +1189,13 @@ A._studio_holds_card = _saved_holds
 check("a local turn that finishes is not a failure", err is None and not t.get("go"), err)
 check("  and one that has to wait for the Studio's card says so, rather than nothing",
       any(ev.get("hint") == A.t_for(LOGIN, "programmer.waiting_card") for ev in emitted), emitted)
-check("  and offers no Go button: Go is for when the person asks",
-      _label not in t["text"], t["text"])
-check("  and nothing to retry exists any more", not hasattr(A, "_retry_on_go_offer"))
+check("  and, its last step having worked, offers no Go button",
+      t.get("last_step_failed") is False and A._retry_on_go_offer(t) == "" and _label not in t["text"],
+      t["text"])
+t["last_step_failed"] = True
+_offer = A._retry_on_go_offer(t)
+check("  one whose last step failed ends with a button to try it on Go",
+      ":::ask" in _offer and _label in _offer and _label in t["text"], _offer)
 A._turn_emit = _saved_emit
 
 # The worker: a hand-over is tried again at once, even after the local model

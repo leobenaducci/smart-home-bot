@@ -7394,9 +7394,9 @@ def _opencode_on_go(username, conv, pin=False):
     return _opencode_seen(key) is not None
 
 
-# The person asking for Go in their own words. The chat no longer offers a
-# "Retry on OpenCode Go" button under every local answer (2026-11-28: Go is
-# spent only when somebody asks), so asking is typing it: "retry on Go",
+# The person asking for Go in their own words. The chat offers a "Retry on
+# OpenCode Go" button only under a local answer whose last step failed
+# (`_retry_on_go_offer`, 2026-11-28); otherwise asking is typing it: "retry on Go",
 # "hacelo con Go", "use OpenCode Go". Narrow on purpose -- "on/with/con/en Go",
 # never a bare "go", which is English for half the messages anybody sends.
 _ASKED_GO_RE = re.compile(
@@ -7621,6 +7621,24 @@ def _local_failed(turn, base, why, reason):
         _turn_emit(turn, {'text': '\n\n---\n\n'})
     _turn_emit(turn, {'hint': t_for(username, 'programmer.local_to_go', why=said)})
     return f'the local model {why}; OpenCode Go takes the turn', True
+
+
+def _retry_on_go_offer(turn):
+    """A local turn whose last step failed is offered again on Go, as a
+    button. Only then (2026-11-28): under every answer it was a way to spend
+    Go that nobody had asked for, and a turn that ended on a failed command is
+    the one where the person, reading it, most likely wants another go at it.
+    Otherwise Go is had by asking (`_ASKED_GO_RE`)."""
+    if (turn.get('engine') != 'local' or turn.get('cancelled') or _go_is_out()
+            or not turn.get('last_step_failed')):
+        return ''
+    username = turn['user']
+    block = '\n'.join(['', '', ':::ask', f"q: {t_for(username, 'programmer.retry_go_q')}",
+                       f"- {t_for(username, 'programmer.retry_go')}", ':::'])
+    with turn['cond']:
+        turn['text'] += block
+    _turn_emit(turn, {'text': block})
+    return block
 
 
 def _oc(path):
@@ -8860,6 +8878,8 @@ def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key
                            turn['id'], username)
         return ('opencode stopped answering part way through -- its server went '
                 'away mid-turn. Nothing was lost; ask again.'), True
+    if watch:
+        turn['last_step_failed'] = watch.errors > 0
     if watch and watch.at_end(turn['text']):
         return _local_failed(turn, base, watch.why, watch.reason)
     return None, False
@@ -9164,6 +9184,8 @@ def _turn_attempt_opencode(turn, msg_content):
                            turn['id'], username)
         return ('opencode stopped answering part way through -- its server went '
                 'away mid-turn. Nothing was lost; ask again.'), True
+    if watch:
+        turn['last_step_failed'] = watch.errors > 0
     if watch and not turn['cancelled'] and watch.at_end(turn['text']):
         return _local_failed(turn, base, watch.why, watch.reason)
     return None, False
@@ -9343,6 +9365,7 @@ def _turn_worker(turn, api, nanobot_id, msg_content, powerful, profile):
             # Before filing, so what is stored is what was shown: the buttons
             # the Programmer was asked to end with, when it did not.
             _offers_fallback(turn)
+            _retry_on_go_offer(turn)
             _turn_finish(turn)
     finally:
         # Delivery happens inside `_turn_finish`, which every exit path above

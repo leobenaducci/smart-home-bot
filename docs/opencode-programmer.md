@@ -294,7 +294,8 @@ takes a turn from the start when:
   job, up to ~25 minutes; with Go there, that wait buys nothing.
 - **the conversation is already on Go**: the local model failed in it once, or
   the person asked for it ("retry on Go", "hacelo con Go"; `_ASKED_GO_RE`).
-  There is no button for it under local answers any more (2026-11-28): Go is
+  Since 2026-11-28 the *Retry on OpenCode Go* button is
+  offered only under a local answer whose last step failed; otherwise Go is
   spent when somebody asks. It stays there, so an issue the 9B
   could not do is not retried on it every turn.
 
