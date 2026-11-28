@@ -2141,8 +2141,8 @@ _OFFERS_BLOCK = (
     'a programmer and does not know what to ask for; the buttons are how they '
     'find out. Two to four options, the obvious next thing first, and always one '
     'that carries on:\n'
-    '```\n:::ask\nq: Listo. ¿Sigo?\n- Abrir una vista previa\n- Publicar en master\n'
-    '- Publicar y desplegar\n- Seguir trabajando\n:::\n```\n'
+    '```\n:::ask\nq: Done. Shall I carry on?\n- Open a preview\n- Publish to master\n'
+    '- Publish and deploy\n- Keep working\n:::\n```\n'
     'Only what applies: no preview for something without a page, no deploy for a '
     'project with no deploy script, no merge for work already on master. Say what '
     'you did above the block in plain words; the block is the question, so do not '
@@ -2173,22 +2173,23 @@ def _offers_fallback(turn):
 
     What it offers is only what can be offered honestly from here. Home-core
     cannot see the checkout, so it does not claim to know whether the work is
-    merged; «Publicar en master» goes through `merge_branch`, which answers
+    merged; «Publish to master» goes through `merge_branch`, which answers
     "already there" truthfully when it is. The deploy option appears only when
     the project has a deploy script -- the one fact this side does hold.
-    «Seguir trabajando» is always there; it is the option the person asked for.
+    «Keep working» is always there; it is the option the person asked for.
     """
     if turn.get('backend') != 'opencode' or turn.get('space') not in PROJECT_SPACES:
         return ''
     # Not on Alfred himself: a fix request's turns end with a question of their
-    # own -- "shall I apply it?", "shall I publish?" -- and «Publicar en master»
+    # own -- "shall I apply it?", "shall I publish?" -- and «Publish to master»
     # under an investigation offered the one step it must not take yet.
     if turn.get('project') == IMPROVE_PROJECT:
         return ''
     text = (turn.get('text') or '').rstrip()
     if not text or ':::' in text:
         return ''
-    options = ['Publicar en master']
+    login = turn.get('user')
+    options = [t_for(login, 'programmer.offer_merge')]
     project = turn.get('project')
     if project:
         try:
@@ -2196,9 +2197,10 @@ def _offers_fallback(turn):
         except Exception:                                         # noqa: BLE001
             row = None
         if row and row.get('has_deploy_script'):
-            options.append('Publicar y desplegar')
-    options.append('Seguir trabajando')
-    lines = ['', '', ':::ask', 'q: ¿Sigo?'] + [f'- {o}' for o in options] + [':::']
+            options.append(t_for(login, 'programmer.offer_deploy'))
+    options.append(t_for(login, 'programmer.offer_continue'))
+    lines = (['', '', ':::ask', f"q: {t_for(login, 'programmer.offer_q')}"]
+             + [f'- {o}' for o in options] + [':::'])
     block = '\n'.join(lines)
     with turn['cond']:
         turn['text'] += block

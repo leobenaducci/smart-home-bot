@@ -286,7 +286,7 @@ check("filed in the conversation when nothing else was said",
 filed.clear()
 A._turn_deliver({"user": CODER, "text": "", "space": "", "day": "2026-09-29", "conv": 5, "id": "x"}, err)
 check("the ordinary chat keeps its own behaviour", filed == [], filed)
-check("no generic «Publicar en master» under a fix request's answer",
+check("no generic «Publish to master» under a fix request's answer",
       A._offers_fallback({"backend": "opencode", "space": "programmer", "project": "alfred-self",
                           "text": "¿Aplico el cambio?"}) == "")
 

@@ -281,16 +281,16 @@ the ones that go unanswered are the ones that were work to answer:
 
 ```
 :::yes-no
-q: ¿La abro para que la revises?
+q: Shall I open it so you can look?
 :::
 ```
 
 ```
 :::ask
-q: La vista previa se ve bien. ¿Sigo?
-- Publicar en master
-- Publicar y desplegar
-- Seguir trabajando
+q: The preview looks right. Shall I carry on?
+- Publish to master
+- Publish and deploy
+- Keep working
 :::
 ```
 
