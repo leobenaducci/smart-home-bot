@@ -2163,7 +2163,6 @@
   "programmer.local_why_tests": "sus tests seguían fallando",
   "programmer.local_why_leaked": "escribió una llamada a una herramienta como texto en vez de hacerla",
   "programmer.local_why_error": "su modelo dejó de responder",
-  "programmer.retry_go_q": "Respondió el modelo de la casa.",
   "programmer.retry_go": "Reintentar con OpenCode Go",
   "programmer.offer_q": "¿Sigo?",
   "programmer.offer_merge": "Publicar en master",

@@ -293,7 +293,9 @@ takes a turn from the start when:
 - **the Studio is rendering.** Lending the card means waiting for the running
   job, up to ~25 minutes; with Go there, that wait buys nothing.
 - **the conversation is already on Go**: the local model failed in it once, or
-  the person tapped *Retry on OpenCode Go*. It stays there, so an issue the 9B
+  the person asked for it ("retry on Go", "hacelo con Go"; `_ASKED_GO_RE`).
+  There is no button for it under local answers any more (2026-11-28): Go is
+  spent when somebody asks. It stays there, so an issue the 9B
   could not do is not retried on it every turn.
 
 What counts as failing (`_LocalWatch`), because a 9B in trouble rarely errors --

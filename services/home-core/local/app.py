@@ -7394,13 +7394,27 @@ def _opencode_on_go(username, conv, pin=False):
     return _opencode_seen(key) is not None
 
 
+# The person asking for Go in their own words. The chat no longer offers a
+# "Retry on OpenCode Go" button under every local answer (2026-11-28: Go is
+# spent only when somebody asks), so asking is typing it: "retry on Go",
+# "hacelo con Go", "use OpenCode Go". Narrow on purpose -- "on/with/con/en Go",
+# never a bare "go", which is English for half the messages anybody sends.
+_ASKED_GO_RE = re.compile(
+    r'\bopencode[\s-]*go\b|\b(?:on|with|using|via|con|en|por|usando)\s+go\b', re.I)
+
+
 def _opencode_asked_for_go(username, msg_content):
-    """Whether this message is the "Retry on Go" button's."""
+    """Whether this message asks for Go: in words, or the old button's label,
+    which conversations from before still have on screen to tap."""
     if isinstance(msg_content, list):
         msg_content = ' '.join(p.get('text') or '' for p in msg_content if isinstance(p, dict))
     said = (msg_content or '').strip()
-    return any(said.endswith(label) for label in
-               {t_for(username, 'programmer.retry_go'), t_for('', 'programmer.retry_go')} if label)
+    # A message carries the handover and context ahead of what was typed: only
+    # its last paragraph is the person's.
+    typed = said.rsplit('\n\n', 1)[-1]
+    return bool(_ASKED_GO_RE.search(typed)) or any(
+        said.endswith(label) for label in
+        {t_for(username, 'programmer.retry_go'), t_for('', 'programmer.retry_go')} if label)
 
 
 def _studio_card():
@@ -7607,21 +7621,6 @@ def _local_failed(turn, base, why, reason):
         _turn_emit(turn, {'text': '\n\n---\n\n'})
     _turn_emit(turn, {'hint': t_for(username, 'programmer.local_to_go', why=said)})
     return f'the local model {why}; OpenCode Go takes the turn', True
-
-
-def _retry_on_go_offer(turn):
-    """A local turn that finished is offered again on Go, as a button: a model
-    that answers wrongly without erring is the failure no watch catches, and the
-    person reading it is the one who can tell."""
-    if turn.get('engine') != 'local' or turn.get('cancelled') or _go_is_out():
-        return ''
-    username = turn['user']
-    block = '\n'.join(['', '', ':::ask', f"q: {t_for(username, 'programmer.retry_go_q')}",
-                       f"- {t_for(username, 'programmer.retry_go')}", ':::'])
-    with turn['cond']:
-        turn['text'] += block
-    _turn_emit(turn, {'text': block})
-    return block
 
 
 def _oc(path):
@@ -8941,8 +8940,8 @@ def _turn_attempt_opencode(turn, msg_content):
         if engine == 'go' and (turn.get('escalated') or asked_go):
             note = (f"this house's local model took it first and {turn['escalated']}, so it was "
                     "stopped" if turn.get('escalated') else
-                    "the person pressed \"Retry on OpenCode Go\": the local model's last answer did "
-                    "not do, so redo their previous request yourself")
+                    "the person asked for OpenCode Go: if their message is only that, the local "
+                    "model's last answer did not do, so redo their previous request yourself")
             msg_content = (f"[Note from HomeCore: {note}. It may have changed files -- check the "
                            "worktree (git status, git diff) before relying on anything.]\n\n"
                            + msg_content)
@@ -9344,7 +9343,6 @@ def _turn_worker(turn, api, nanobot_id, msg_content, powerful, profile):
             # Before filing, so what is stored is what was shown: the buttons
             # the Programmer was asked to end with, when it did not.
             _offers_fallback(turn)
-            _retry_on_go_offer(turn)
             _turn_finish(turn)
     finally:
         # Delivery happens inside `_turn_finish`, which every exit path above
