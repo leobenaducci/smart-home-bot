@@ -1093,6 +1093,20 @@ def _strip_skill_invocation_text(content: str | None) -> str:
     return re.sub(r"\n{3,}", "\n\n", out).strip()
 
 
+def strip_written_calls(content: str | None) -> str:
+    """`content` with every tool call written as text taken out -- DSML,
+    Qwen3.5 ``<function=...>`` and skill blocks -- for a reply that is shown
+    and never parsed: the answer asked for with the tools off after the
+    repeated-call guard stopped a turn. On 2026-11-28 deepseek-v4.1-flash
+    answered that request with ``<｜DSML｜ calls>...echo ok...`` and it went to
+    the chat as it was, after the light had been switched off."""
+    if not content:
+        return ""
+    if "DSML" in content:
+        content = _dsml_as_qwen35(content)
+    return _strip_skill_invocation_text(content)
+
+
 def _without_skill_invocation_text(response: LLMResponse) -> LLMResponse:
     """The same response with any skill-invocation block taken out of its text."""
     if not response.content:
