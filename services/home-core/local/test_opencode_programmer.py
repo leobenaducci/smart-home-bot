@@ -535,7 +535,8 @@ check("another session's text is not delivered",
       "NOT YOURS" not in turn["text"], repr(turn["text"]))
 check("nothing after the run ends is read",
       "AFTER THE END" not in turn["text"], repr(turn["text"]))
-_steps = [e["step"]["name"] for e in turn["events"] if "step" in e]
+_steps = [e["step"]["name"] for e in turn["events"]
+          if "step" in e and e["step"]["type"] == "tool"]
 check("a household tool shows by its own name, and `execute` not at all",
       _steps == ["list_projects"], _steps)
 
@@ -563,6 +564,88 @@ def run_v2(events, chat="homeweb:999000111:2026-09-02:dev"):
     t = A._turn_new(LOGIN, chat, "2026-09-02", None, "programmer")
     return t, A._turn_attempt_opencode(t, "go")
 
+
+print("\neach step says what it is working on")
+_t, (err, _r) = run_v2([
+    ev("session.execution.started", sessionID=V2SID),
+    ev("session.tool.input.started", sessionID=V2SID, id="r1", name="read"),
+    ev("session.tool.called", sessionID=V2SID, id="r1",
+       input={"filePath": "/mnt/data/work/smart-home-bot/deploy/deploy.py", "offset": 10}),
+    ev("session.tool.success", sessionID=V2SID, id="r1",
+       content=[{"type": "text", "text": "line\n" * 240}]),
+    ev("session.reasoning.delta", sessionID=V2SID, assistantMessageID="m5", ordinal=0,
+       delta="Now I see how the "),
+    ev("session.reasoning.delta", sessionID=V2SID, assistantMessageID="m5", ordinal=0,
+       delta="deployer works."),
+    ev("session.tool.input.started", sessionID=V2SID, id="b1", name="shell"),
+    ev("session.tool.called", sessionID=V2SID, id="b1",
+       input={"command": "cd /mnt/data/work/smart-home-bot && pytest -q tests/\necho done",
+              "workdir": "/mnt/data/work"}),
+    ev("session.tool.success", sessionID=V2SID, id="b1", metadata={"exit": 1},
+       content=[{"type": "text", "text": "x" * 3000 + "\nFAILED tests/test_a.py::test_b\n"
+                 "1 failed, 11 passed in 3.10s\ndone\n"}]),
+    ev("session.tool.input.started", sessionID=V2SID, id="e1", name="edit"),
+    ev("session.tool.called", sessionID=V2SID, id="e1",
+       input={"filePath": "app.py", "oldString": "SECRET OLD", "newString": "SECRET NEW"}),
+    ev("session.tool.input.started", sessionID=V2SID, id="d1", name="todowrite"),
+    ev("session.tool.called", sessionID=V2SID, id="d1", input={"todos": [
+        {"content": "Read the deployer", "status": "completed"},
+        {"content": "Add the test", "status": "in_progress"},
+        {"content": "Run it", "status": "pending"}]}),
+    ev("session.tool.input.started", sessionID=V2SID, id="g1", name="grep"),
+    # No `called`: the result still announces it, once.
+    ev("session.tool.failed", sessionID=V2SID, id="g1",
+       content=[{"type": "text", "text": "ripgrep: bad pattern"}]),
+    ev("session.tool.input.started", sessionID=V2SID, id="x1", name="execute"),
+    ev("session.tool.progress", sessionID=V2SID, id="x1", metadata={"toolCalls": [
+        {"tool": "alfred.checkout_project", "input": {"project": "smart-home-bot"}}]}),
+    ev("session.execution.succeeded", sessionID=V2SID)])
+_steps = [(e["step"]["name"], e["step"].get("detail", "")) for e in _t["events"]
+          if "step" in e and e["step"]["type"] == "tool"]
+_res = {e["step"]["id"]: e["step"] for e in _t["events"]
+        if "step" in e and e["step"]["type"] == "result"}
+check("a read names the file, by its last parts",
+      ("read", "smart-home-bot/deploy/deploy.py") in _steps, _steps)
+check("a command (OpenCode 2's `shell`) is its first line, without the cd in front",
+      ("shell", "pytest -q tests/") in _steps, _steps)
+check("an edit names the file and never shows the change",
+      ("edit", "app.py") in _steps and "SECRET" not in repr(_steps), _steps)
+check("the task list says how far along and what is next",
+      ("todowrite", "1/3 Add the test") in _steps, _steps)
+check("a call whose input never came is still announced, without a detail",
+      ("grep", "") in _steps, _steps)
+check("a household tool inside `execute` names its project",
+      ("checkout_project", "smart-home-bot") in _steps, _steps)
+check("each call once", len(_steps) == len(set(_steps)) == 6, _steps)
+print("\nand what the harness answered, beside each step")
+check("a read says how long the file was", _res.get("r1", {}).get("summary") == "240 lines", _res.get("r1"))
+_b = _res.get("b1", {})
+check("a test run says how it went, with the exit code",
+      _b.get("summary") == "exit 1 · 1 failed, 11 passed in 3.10s", _b.get("summary"))
+check("  and opens to the end of its output, capped",
+      _b.get("output", "").startswith("…\n") and "11 passed" in _b.get("output", "")
+      and len(_b.get("output", "")) <= A.OC2_RESULT_MAX + 2, len(_b.get("output", "")))
+check("a failed call is marked failed, with why",
+      _res.get("g1", {}).get("ok") is False and "bad pattern" in _res["g1"]["summary"], _res.get("g1"))
+check("the task list has no response line", "d1" not in _res, _res.keys())
+print("\nthe model's working notes, between the steps")
+_notes = [e["step"] for e in _t["events"] if "step" in e and e["step"]["type"] == "note"]
+check("its reasoning arrives as one note per paragraph, batched",
+      "".join(n["text"] for n in _notes) == "Now I see how the deployer works."
+      and {n["id"] for n in _notes} == {"m5:0"}, _notes)
+_order = [e["step"].get("type") + ":" + str(e["step"].get("id")) for e in _t["events"] if "step" in e]
+check("  before the step that followed it",
+      _order.index("note:m5:0") < _order.index("tool:b1"), _order)
+check("  and never in the answer", "deployer works" not in _t["text"], _t["text"])
+_g, _ = run_v2([ev("session.tool.input.started", sessionID=V2SID, id="s1", name="grep"),
+                ev("session.tool.called", sessionID=V2SID, id="s1", input={"pattern": "x"}),
+                ev("session.tool.success", sessionID=V2SID, id="s1", metadata={"matches": 40},
+                   content=[{"type": "text", "text": "Found 40 matches\na\nb"}]),
+                ev("session.execution.succeeded", sessionID=V2SID)])
+_gr = [e["step"] for e in _g["events"] if "step" in e and e["step"]["type"] == "result"]
+check("a search's count is OpenCode's own", _gr and _gr[0]["summary"] == "40 matches", _gr)
+check("each response names the call it answers",
+      set(_res) <= {"r1", "b1", "e1", "g1"}, _res.keys())
 
 _, (err, retry) = run_v2([ev("session.execution.started", sessionID=V2SID),
                           ev("session.step.failed", sessionID=V2SID,

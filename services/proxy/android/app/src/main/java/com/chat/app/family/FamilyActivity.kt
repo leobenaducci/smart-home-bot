@@ -7,8 +7,11 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.content.Context
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.HorizontalScrollView
@@ -39,7 +42,12 @@ class FamilyActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var urgentToggle: TextView
     private lateinit var status: TextView
+    private lateinit var replyBar: LinearLayout
+    private lateinit var replyWho: TextView
+    private lateinit var replyLine: TextView
     private var urgent = false
+    /** The message being answered: (name, one line of it), or null. */
+    private var reply: Pair<String, String>? = null
     private var threads: List<Pair<String, String>> = emptyList()
     private var thread: String? = null
     private val main = Handler(Looper.getMainLooper())
@@ -120,10 +128,35 @@ class FamilyActivity : Activity() {
         }
         root.addView(View(this).apply { setBackgroundColor(line) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        replyWho = TextView(this).apply {
+            textSize = 12f; setTextColor(accent); setTypeface(typeface, Typeface.BOLD)
+        }
+        replyLine = TextView(this).apply {
+            textSize = 13f; setTextColor(muted); maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        replyBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            background = quoteBackground()
+            setPadding(dp(10), dp(6), dp(6), dp(6))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(replyWho); addView(replyLine)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(TextView(context).apply {
+                text = "✕"; textSize = 16f; setTextColor(muted); gravity = Gravity.CENTER
+                contentDescription = "Cancelar la respuesta"
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                setOnClickListener { setReply(null) }
+            })
+        }
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(card)
             setPadding(dp(12), dp(8), dp(12), dp(12))
+            addView(replyBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
             addView(urgentToggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
             addView(LinearLayout(context).apply {
@@ -147,6 +180,24 @@ class FamilyActivity : Activity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         intent.getStringExtra(FamilyAlert.EXTRA_THREAD)?.let { loadThreads(it) }
+    }
+
+    /** A thin bar in the house colour down the left: what a quote looks like here. */
+    private fun quoteBackground() = android.graphics.drawable.LayerDrawable(arrayOf(
+        round(Color.argb(0x14, 0, 0, 0), 8),
+        GradientDrawable().apply { setColor(accent) },
+    )).apply { setLayerWidth(1, dp(3)); setLayerGravity(1, Gravity.START or Gravity.FILL_VERTICAL) }
+
+    private fun setReply(r: Pair<String, String>?) {
+        reply = r
+        replyBar.visibility = if (r == null) View.GONE else View.VISIBLE
+        if (r != null) {
+            replyWho.text = r.first
+            replyLine.text = r.second
+            input.requestFocus()
+            getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                ?.showSoftInput(input, 0)
+        }
     }
 
     private fun paintUrgent() {
@@ -185,6 +236,7 @@ class FamilyActivity : Activity() {
     }
 
     private fun open(t: String) {
+        if (thread != t) setReply(null)
         thread = t
         paintChips()
         // Looking at it is seeing it: stop the alert here, and everywhere else via the portal.
@@ -261,6 +313,20 @@ class FamilyActivity : Activity() {
             text = "‼ URGENTE"; textSize = 11f; setTextColor(if (m.mine) plaster else red)
             setTypeface(typeface, Typeface.BOLD)
         })
+        if (m.replyText.isNotBlank()) box.addView(TextView(this).apply {
+            text = android.text.SpannableStringBuilder().apply {
+                val n = m.replyName.ifBlank { "?" }
+                append(n, android.text.style.StyleSpan(Typeface.BOLD), 0)
+                append("  ")
+                append(m.replyText)
+            }
+            textSize = 13f; setTextColor(fg); alpha = 0.8f; maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxWidth = (resources.displayMetrics.widthPixels * 0.72).toInt()
+            background = quoteBackground()
+            setPadding(dp(10), dp(4), dp(8), dp(4))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) })
         box.addView(TextView(this).apply {
             text = m.text; textSize = 16f; setTextColor(fg)
             maxWidth = (resources.displayMetrics.widthPixels * 0.72).toInt()
@@ -271,11 +337,68 @@ class FamilyActivity : Activity() {
             textSize = 11f; setTextColor(fg); alpha = 0.6f
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.END; topMargin = dp(2) })
-        return LinearLayout(this).apply {
+        val who = if (m.mine) "Vos" else m.fromName
+        return SwipeRow(this) { setReply(who to m.text.replace(Regex("\\s+"), " ").trim().take(140)) }.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = if (m.mine) Gravity.END else Gravity.START
             setPadding(if (m.mine) dp(40) else 0, dp(3), if (m.mine) 0 else dp(40), dp(3))
             addView(box)
+        }
+    }
+
+    /**
+     * A message row that slides left under the finger and, past a threshold,
+     * answers that message -- the same gesture as the web chat. Vertical wins,
+     * so scrolling the conversation never turns into a reply, and the text
+     * inside stays selectable: the row only takes the touch once it is
+     * clearly a sideways drag.
+     */
+    private class SwipeRow(ctx: Context, val onReply: () -> Unit) : LinearLayout(ctx) {
+        private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+        private val threshold = 56 * ctx.resources.displayMetrics.density
+        private val maxDrag = 80 * ctx.resources.displayMetrics.density
+        private var downX = 0f
+        private var downY = 0f
+        private var dragging = false
+
+        override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; dragging = false }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.x - downX; val dy = e.y - downY
+                    if (!dragging && dx < -slop && -dx > Math.abs(dy) * 1.5f) {
+                        dragging = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                }
+            }
+            return dragging
+        }
+
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; return true }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.x - downX
+                    if (!dragging && dx < -slop) {
+                        dragging = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    if (dragging) translationX = dx.coerceIn(-maxDrag, 0f)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val fire = dragging && e.actionMasked == MotionEvent.ACTION_UP && translationX <= -threshold
+                    dragging = false
+                    animate().translationX(0f).setDuration(150).start()
+                    if (fire) {
+                        performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                        onReply()
+                    }
+                    return true
+                }
+            }
+            return super.onTouchEvent(e)
         }
     }
 
@@ -284,10 +407,12 @@ class FamilyActivity : Activity() {
         val text = input.text.toString().trim()
         if (text.isEmpty()) return
         val isUrgent = urgent
+        val (replyName, replyText) = reply ?: ("" to "")
         val cid = "a" + UUID.randomUUID().toString().replace("-", "").take(20)
         input.setText("")
         urgent = false
         paintUrgent()
+        setReply(null)
         status.text = "Enviando…"
         val app = applicationContext
         Thread {
@@ -295,22 +420,28 @@ class FamilyActivity : Activity() {
             val me = dir.me?.let { FamilyDirectory.person(app, it) }
             val online = (t.startsWith("g:") || t.startsWith("dm:")) &&
                 FamilyApi.post("/family-chat/api/send", JSONObject().put("thread", t).put("text", text)
-                    .put("urgent", isUrgent).put("client_id", cid)) != null
+                    .put("urgent", isUrgent).put("client_id", cid)
+                    .apply {
+                        if (replyText.isNotBlank()) put("reply", JSONObject()
+                            .put("name", replyName).put("text", replyText))
+                    }) != null
             var note = "Enviado."
             if (!online) {
                 // No portal: every recipient with a number gets it from this SIM now.
-                val body = FamilySms.format(FamilyDirectory.threadName(app, t), me?.name ?: "Familia", text, isUrgent, cid)
+                val body = FamilySms.format(FamilyDirectory.threadName(app, t), me?.name ?: "Familia",
+                    FamilySms.withQuote(text, replyName, replyText), isUrgent, cid)
                 val rcpts = FamilyDirectory.recipients(app, if (t.startsWith("p:") && dir.me != null)
                     FamilyDirectory.dm(dir.me, t.removePrefix("p:")) else t)
                     .ifEmpty { listOfNotNull(FamilyDirectory.person(app, t.removePrefix("p:"))) }
                 val sent = rcpts.count { FamilySms.send(app, it.phone, body) }
                 val noNumber = rcpts.count { it.phone.isBlank() }
-                FamilyStore.queue(app, cid, t, text, isUrgent)
+                FamilyStore.queue(app, cid, t, text, isUrgent, replyName, replyText)
                 note = "Sin conexión: enviado por SMS a $sent" +
                     (if (noNumber > 0) " ($noNumber sin número)" else "") + "."
             }
             FamilyStore.add(app, FamilyStore.Msg(cid, t, me?.name ?: "Yo", text, isUrgent,
-                System.currentTimeMillis() / 1000, mine = true, via = if (online) "app" else "sms"))
+                System.currentTimeMillis() / 1000, mine = true, via = if (online) "app" else "sms",
+                replyName = replyName, replyText = replyText))
             main.post { status.text = note; render() }
         }.start()
     }

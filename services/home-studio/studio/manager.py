@@ -621,7 +621,7 @@ class Manager:
                 self.audio.wait_idle()
 
     # -- before and after ---------------------------------------------------
-    def _refs(self, owner: str, pid: str, p: dict) -> tuple[list[str], str]:
+    def _refs(self, owner: str, pid: str, p: dict, kind: str = "") -> tuple[list[str], str]:
         """The reference pictures of a picture drawn from them, read now, and
         its prompt with each one's part in it: a character's chosen picture
         (its portrait, or the photo it was given) for each one cast, then the
@@ -661,7 +661,11 @@ class Manager:
                         + ": draw each of them as that picture shows them -- face, hair, build, age -- "
                           "even when the picture is a photograph, in the style below. Where a picture has more "
                           "than one person, the character is the main one; nobody else in it is drawn")
-        if own:
+        if own and kind == "image":
+            said.append(("images " + " and ".join(str(n) for n in own) if len(own) > 1 else f"image {own[0]}")
+                        + " are this picture's reference: draw its subject, setting and composition from "
+                          "them, as the words above ask")
+        elif own:
             said.append(("images " + " and ".join(str(n) for n in own) if len(own) > 1 else f"image {own[0]}")
                         + " are this shot's own reference: draw its setting, objects and composition from "
                           "them, in the film's style")
@@ -709,7 +713,7 @@ class Manager:
             # The approved storyboard frame: what the shot starts from.
             p["start_image"] = str(self.projects.file(owner, pid, p["start_board"]))
         if p.get("with_refs"):
-            p["image_refs"], p["prompt"] = self._refs(owner, pid, p)
+            p["image_refs"], p["prompt"] = self._refs(owner, pid, p, job.get("kind", ""))
         if p.get("from_take"):
             # The version a retouch starts from, read when it runs: deleted in
             # the meantime is a clear failure, not a retouch of another one.

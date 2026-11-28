@@ -23,8 +23,15 @@ RUN uv pip install torch==2.10.0 torchvision==0.25.0 torchaudio==2.10.0 \
 ARG WANGP_REF=91301f0e
 RUN git clone https://github.com/deepbeepmeep/Wan2GP.git /opt/wangp && \
     git -C /opt/wangp checkout -q ${WANGP_REF} && rm -rf /opt/wangp/.git
-RUN uv pip install -r /opt/wangp/requirements.txt --index-strategy unsafe-best-match && \
-    uv pip install "fastapi>=0.115" "uvicorn>=0.30" requests python-multipart
+# Its requirements must not move torch: on 2026-11-25 a rebuild without cache
+# let one of them pull torch 2.11 from PyPI beside torchaudio 2.10, and every
+# job failed on libtorchaudio.so while the API answered. The constraint keeps
+# the three above; the import below fails the build instead of the worker.
+RUN printf 'torch==2.10.0\ntorchvision==0.25.0\ntorchaudio==2.10.0\n' > /opt/torch-pins.txt && \
+    uv pip install -r /opt/wangp/requirements.txt --constraint /opt/torch-pins.txt \
+        --index-strategy unsafe-best-match && \
+    uv pip install --constraint /opt/torch-pins.txt "fastapi>=0.115" "uvicorn>=0.30" requests python-multipart && \
+    python -c "import torch, torchaudio, torchvision; assert torch.__version__.startswith('2.10.0'), torch.__version__"
 # LivePortrait, for eye contact on a recording's camera (studio/eyes.py): its
 # code only -- what it imports WanGP's requirements already bring. Its weights
 # (~630 MB) download on first use onto the checkpoints volume, beside WanGP's.

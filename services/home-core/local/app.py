@@ -3554,13 +3554,66 @@ def chat_transcribe():
 MAX_VOICE_TEXT_CHARS = 2000
 
 
-def _voice_deliver(username, text, day):
+# Replies the assist overlay is waiting to speak, by the id /chat/voice handed it.
+# In memory on purpose: this app is one process, a reply is wanted for the minute
+# or two the overlay stays open, and the chat history already keeps the text for
+# good. An id nobody fetches expires; the push below covers that case.
+VOICE_REPLY_TTL_S = 300
+# How long a finished reply waits for the overlay before it is pushed instead.
+# The overlay polls every second, so a few seconds means it has gone away.
+VOICE_REPLY_PICKUP_S = 4
+_voice_replies: dict = {}
+_voice_replies_lock = threading.Lock()
+
+
+def _voice_reply_open(username):
+    rid = secrets.token_urlsafe(12)
+    now = time.time()
+    with _voice_replies_lock:
+        for k in [k for k, v in _voice_replies.items() if now - v['at'] > VOICE_REPLY_TTL_S]:
+            del _voice_replies[k]
+        _voice_replies[rid] = {'user': username, 'at': now, 'done': False, 'text': None,
+                               'fetched': threading.Event()}
+    return rid
+
+
+def _voice_reply_get(rid, username):
+    with _voice_replies_lock:
+        entry = _voice_replies.get(rid or '')
+    if not entry or entry['user'] != username or time.time() - entry['at'] > VOICE_REPLY_TTL_S:
+        return None
+    return entry
+
+
+def _voice_reply_settle(rid, text):
+    with _voice_replies_lock:
+        entry = _voice_replies.get(rid)
+        if entry:
+            entry['text'] = text
+            entry['done'] = True
+
+
+def _speakable(text):
+    """Alfred's reply as something a voice can read: no chat blocks, markdown,
+    code or links. The Python twin of the chat page's ttsPlain()."""
+    t = _strip_ui_blocks(text or '') or ''
+    t = re.sub(r'```[\s\S]*?```', ' ', t)
+    t = re.sub(r'!?\[([^\]]*)\]\(([^)]*)\)', r'\1', t)
+    t = re.sub(r'https?://\S+', ' ', t)
+    t = re.sub(r'[*_`#>|]', '', t)
+    return re.sub(r'\s+', ' ', t).strip()[:1200]
+
+
+def _voice_deliver(username, text, day, reply_id=None):
     """Hand a voice message to the user's Alfred and push the answer.
 
     Runs on a daemon thread so /chat/voice can answer the phone as soon as the
     transcript exists: the LLM turn takes seconds to minutes, and waiting for it
     inside the request is what made the assist overlay hang on "Enviando…" (and
     time out client-side at 45s on a reply that had actually been delivered).
+
+    With `reply_id` the overlay is still open and polling /chat/voice/reply to
+    speak the answer; the push is then only for an overlay that went away.
 
     Being off the request thread, this must never touch Flask's `request` or
     `session` — everything it needs is passed in, and every function it calls is
@@ -3569,9 +3622,15 @@ def _voice_deliver(username, text, day):
     try:
         reply = _alfred_notify(username, text, day)  # appends the reply to the day's chat
     except Exception:
-        return
+        reply = None
+    if reply_id:
+        _voice_reply_settle(reply_id, reply)
     if not reply or _user_watching(username):
         return
+    if reply_id:
+        entry = _voice_reply_get(reply_id, username)
+        if entry and entry['fetched'].wait(VOICE_REPLY_PICKUP_S):
+            return
     topic = _ntfy_topic(username)
     if topic:
         send_ntfy(topic, _strip_ui_blocks(reply)[:200], title='Alfred', tags='speech_balloon',
@@ -3619,8 +3678,55 @@ def chat_voice():
     conv, conv_fresh = _conv_resolve(username, day)
     append_user_history(username, {'role': 'user', 'text': text, 'conv': conv,
                                    'ts': conv if conv_fresh else int(time.time() * 1000)}, day)
-    threading.Thread(target=_voice_deliver, args=(username, text, day), daemon=True).start()
-    return jsonify(ok=True, text=text)
+    # `reply=voice`: the overlay stays open to speak the answer, and polls for it
+    # with this id. An app that does not send it gets the old shape, unchanged.
+    reply_id = _voice_reply_open(username) if request.form.get('reply') == 'voice' else None
+    threading.Thread(target=_voice_deliver, args=(username, text, day, reply_id),
+                     daemon=True).start()
+    return jsonify(ok=True, text=text, **({'reply_id': reply_id} if reply_id else {}))
+
+
+@app.route('/chat/voice/reply')
+@_geo_native_auth
+def chat_voice_reply():
+    """Alfred's answer to one voice message, for the overlay that is waiting.
+
+    202 while he is still working, then 200 with the text (empty when he had
+    nothing to say). Fetching it is what tells _voice_deliver not to push it.
+    """
+    entry = _voice_reply_get(request.args.get('id'), session['user'])
+    if not entry:
+        return jsonify(error='unknown or expired'), 404
+    if not entry['done']:
+        return jsonify(pending=True), 202
+    entry['fetched'].set()
+    text = entry['text'] or ''
+    return jsonify(pending=False, text=_strip_ui_blocks(text) or '', say=_speakable(text))
+
+
+@app.route('/chat/voice/reply/audio')
+@_geo_native_auth
+def chat_voice_reply_audio():
+    """That answer spoken by the house's voice gateway, as WAV.
+
+    Speaks only the stored reply, never text the caller supplies: the gateway's
+    token stays here, and this endpoint cannot be turned into a speaker for
+    arbitrary words. CSRF-exempt like /chat/voice -- the overlay has no page.
+    """
+    entry = _voice_reply_get(request.args.get('id'), session['user'])
+    say = _speakable(entry['text']) if entry and entry['done'] else ''
+    if not say:
+        return jsonify(error='nothing to say'), 404
+    try:
+        r = requests.post(f'{VOICE_GATEWAY_URL.rstrip("/")}/v1/tts', json={'text': say},
+                          headers=_voice_gateway_headers(), timeout=60)
+    except Exception as ex:
+        app.logger.warning('voice reply: gateway unreachable: %s', ex)
+        return jsonify(error='voice gateway unreachable'), 502
+    if r.status_code != 200 or not r.content:
+        app.logger.warning('voice reply: gateway HTTP %s', r.status_code)
+        return jsonify(error=f'gateway HTTP {r.status_code}'), 502
+    return Response(r.content, mimetype=r.headers.get('Content-Type') or 'audio/wav')
 
 
 MAX_ASK_ANSWER_CHARS = 120
@@ -8743,6 +8849,129 @@ def _oc2_shown(name):
     return name
 
 
+def _oc2_short_path(path):
+    """The end of a path, which is the part that says which file: the
+    workspace prefix is the same on every line and pushes the name off a phone."""
+    parts = [x for x in str(path or '').replace('\\', '/').split('/') if x]
+    return '/'.join(parts[-3:]) if len(parts) > 3 else '/'.join(parts)
+
+
+def _oc2_detail(name, args):
+    """What a tool call is working on, in a few words, for the step line:
+    `read · deploy/deploy.py`, `bash · pytest -q`, `todo · 2/5 Add the test`.
+    Empty when there is nothing worth saying. Never file contents or edits:
+    the line is a progress report, not a diff."""
+    if not isinstance(args, dict):
+        return ''
+    name = _oc2_shown(name)
+
+    def cut(text, n=70):
+        text = ' '.join(str(text or '').split())
+        return text if len(text) <= n else text[:n - 1] + '…'
+
+    if name in ('read', 'write', 'edit', 'patch', 'apply_patch', 'multiedit'):
+        path = args.get('filePath') or args.get('path') or args.get('file_path')
+        if not path and name in ('patch', 'apply_patch'):
+            m = re.search(r'\*\*\* (?:Update|Add|Delete) File: (\S+)', str(args.get('patchText') or ''))
+            path = m.group(1) if m else ''
+        return cut(_oc2_short_path(path))
+    if name in ('bash', 'shell'):     # OpenCode 2 calls it `shell`
+        cmd = str(args.get('description') or args.get('command') or args.get('cmd') or '')
+        first = cmd.strip().splitlines()[0] if cmd.strip() else ''
+        # `cd <workspace> && pytest` says pytest; the cd is the same every time.
+        first = re.sub(r'^cd\s+\S+\s*&&\s*', '', first)
+        return cut(first)
+    if name in ('grep', 'glob'):
+        where = _oc2_short_path(args.get('path') or '')
+        return cut(str(args.get('pattern') or '') + (f'  in {where}' if where else ''))
+    if name in ('list', 'ls'):
+        return cut(_oc2_short_path(args.get('path') or ''))
+    if name == 'webfetch':
+        return cut(re.sub(r'^https?://', '', str(args.get('url') or '')))
+    if name == 'websearch':
+        return cut(args.get('query') or '')
+    if name == 'task':
+        return cut(args.get('description') or args.get('prompt') or '')
+    if name == 'todowrite':
+        todos = args.get('todos')
+        if isinstance(todos, str):
+            try:
+                todos = json.loads(todos)
+            except ValueError:
+                todos = None
+        if not isinstance(todos, list) or not todos:
+            return ''
+        todos = [x for x in todos if isinstance(x, dict)]
+        done = sum(1 for x in todos if x.get('status') == 'completed')
+        now = next((x for x in todos if x.get('status') == 'in_progress'), None) \
+            or next((x for x in todos if x.get('status') == 'pending'), None)
+        return cut(f'{done}/{len(todos)}' + (f' {now.get("content")}' if now else ''))
+    for key in ('project', 'name', 'message', 'query', 'path'):
+        if args.get(key):
+            return cut(args[key], 50)
+    return ''
+
+
+# The model's working notes (its reasoning stream) reach the step list in
+# batches: deltas are a few characters each, and one event apiece would spend
+# the turn's event budget on a single paragraph.
+OC2_NOTE_FLUSH_S = 1.0
+OC2_NOTE_MAX = 4000
+
+# How much of a tool's response the step can show when tapped open. Enough
+# for a test run's tail or a few dozen matches; a whole file read is not a
+# progress report, and every byte rides in the turn's event list.
+OC2_RESULT_MAX = 1500
+_OC2_TEST_SUMMARY_RE = re.compile(
+    r'(\d+ (?:passed|failed|error|errors|skipped)(?:[, ]+\d+ \w+)*(?: in [\d.]+s)?'
+    r'|all checks passed|\d+ checks? failed|Tests?: .*|BUILD (?:SUCCESSFUL|FAILED).*)', re.I)
+
+
+def _oc2_result(name, output, failed, metadata=None):
+    """A tool's response as (summary, shown): a few words for the step line,
+    and the text the step opens to -- its end when it is long, which is where
+    a command says how it went."""
+    name = _oc2_shown(name)
+    out = str(output or '').strip()
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    meta = metadata if isinstance(metadata, dict) else {}
+    exit_code = meta.get('exit', meta.get('exitCode'))
+
+    def cut(text, n=60):
+        text = ' '.join(str(text or '').split())
+        return text if len(text) <= n else text[:n - 1] + '…'
+
+    if failed:
+        summary = 'failed' + (f': {cut(lines[-1] if lines else meta.get("error"), 50)}'
+                              if lines or meta.get('error') else '')
+    elif name == 'read':
+        summary = f'{len(out.splitlines())} lines'
+    elif name in ('grep', 'glob', 'list', 'ls'):
+        # OpenCode 2 counts them itself (`matches`, `count`); else count lines.
+        n = meta.get('matches', meta.get('count'))
+        if not isinstance(n, int):
+            n = len([ln for ln in lines if not ln.lower().startswith(('found ', 'no files'))])
+        summary = 'nothing found' if not n else f'{n} {"match" if n == 1 else "matches"}'
+    elif name in ('edit', 'write', 'patch', 'apply_patch', 'multiedit'):
+        summary = 'done'
+    elif name in ('bash', 'shell'):
+        found = None
+        for ln in reversed(lines[-15:]):
+            m = _OC2_TEST_SUMMARY_RE.search(ln)
+            if m:
+                found = m.group(1)
+                break
+        summary = cut(found or (lines[-1] if lines else 'no output'))
+        if exit_code not in (None, 0, '0'):
+            summary = f'exit {exit_code} · {summary}'
+    elif name == 'todowrite':
+        return '', ''
+    else:
+        summary = cut(lines[0]) if lines else 'done'
+    shown = out if len(out) <= OC2_RESULT_MAX else '…\n' + out[-OC2_RESULT_MAX:]
+    return summary, shown
+
+
 def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key):
     """The v2 half of `_turn_attempt_opencode`: same contract."""
     username = turn['user']
@@ -8753,6 +8982,23 @@ def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key
     last_block = None   # (message id, ordinal) of the text being streamed
     step_error = ''
     ended = False
+    # What the model says to itself while it works. Some models put every
+    # word between tool calls here and none in the answer, and a step list of
+    # bare tool calls is then all anybody sees of an hour's run. Shown as notes
+    # beside the steps; never part of the answer.
+    note = {'block': None, 'buf': '', 'at': time.time(), 'sent': {}}
+
+    def flush_note():
+        if note['buf'] and note['block'] is not None:
+            key = f'{note["block"][0]}:{note["block"][1]}'
+            sent = note['sent'].get(key, 0)
+            room = OC2_NOTE_MAX - sent
+            if room > 0:
+                text = note['buf'][:room]
+                note['sent'][key] = sent + len(text)
+                _turn_emit(turn, {'step': {'type': 'note', 'id': key, 'text': text}})
+        note['buf'] = ''
+        note['at'] = time.time()
 
     def opened(r):
         with turn['cond']:
@@ -8761,6 +9007,19 @@ def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key
 
     try:
         for kind, d in _oc2_stream(base, session_id, msg_content, opened=opened):
+            if kind == 'session.reasoning.delta':
+                if d.get('delta'):
+                    block = (d.get('assistantMessageID'), d.get('ordinal'))
+                    if note['block'] not in (None, block):
+                        flush_note()
+                    note['block'] = block
+                    note['buf'] += d['delta']
+                    if time.time() - note['at'] >= OC2_NOTE_FLUSH_S:
+                        flush_note()
+                continue
+            # Anything else happening ends the note's current batch, so a note
+            # always lands before the step that followed it.
+            flush_note()
             if kind == 'prompted':
                 # This engine has now been told everything up to here.
                 if conv:
@@ -8780,24 +9039,46 @@ def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key
                     turn['text'] += text
                 _turn_emit(turn, {'text': text})
             elif kind == 'session.tool.input.started':
+                # Not announced yet: its input is still streaming, and the line
+                # is worth more with what it is working on. That arrives with
+                # `session.tool.called`, a moment later.
                 tools[d.get('id')] = {'name': d.get('name') or '', 'input': {}}
-                name = d.get('name') or ''
-                if name and name != OC2_CODE_TOOL and d.get('id') not in shown:
-                    shown.add(d.get('id'))
-                    _turn_emit(turn, {'step': {'type': 'tool', 'name': _oc2_shown(name)}})
             elif kind == 'session.tool.progress':
                 calls = ((d.get('metadata') or {}).get('toolCalls') or [])
                 for i, call in enumerate(calls):
                     key = f"{d.get('id')}:{i}"
                     if key not in shown and isinstance(call, dict) and call.get('tool'):
                         shown.add(key)
-                        _turn_emit(turn, {'step': {'type': 'tool',
-                                                   'name': _oc2_shown(call['tool'])}})
+                        step = {'type': 'tool', 'name': _oc2_shown(call['tool'])}
+                        detail = _oc2_detail(call['tool'], call.get('input') or call.get('args'))
+                        if detail:
+                            step['detail'] = detail
+                        _turn_emit(turn, {'step': step})
             elif kind in ('session.tool.called', 'session.tool.success',
                           'session.tool.failed'):
                 tool = tools.setdefault(d.get('id'), {'name': d.get('name') or '', 'input': {}})
                 if kind == 'session.tool.called':
                     tool['input'] = d.get('input') or {}
+                # Said once per call, with what it is working on. On `called`
+                # normally; on its result when `called` never came, so a step
+                # is never silent.
+                if tool['name'] and tool['name'] != OC2_CODE_TOOL and d.get('id') not in shown:
+                    shown.add(d.get('id'))
+                    step = {'type': 'tool', 'name': _oc2_shown(tool['name']), 'id': d.get('id')}
+                    detail = _oc2_detail(tool['name'], tool['input'])
+                    if detail:
+                        step['detail'] = detail
+                    _turn_emit(turn, {'step': step})
+                # What the harness answered, beside the step it answers.
+                if kind != 'session.tool.called' and tool['name'] != OC2_CODE_TOOL:
+                    failed = kind == 'session.tool.failed' or bool((d.get('metadata') or {}).get('error'))
+                    summary, text = _oc2_result(tool['name'], _oc2_tool_output(d), failed,
+                                                d.get('metadata'))
+                    if summary or text:
+                        _turn_emit(turn, {'step': {'type': 'result', 'id': d.get('id'),
+                                                   'name': _oc2_shown(tool['name']),
+                                                   'ok': not failed, 'summary': summary,
+                                                   'output': text}})
                 if not watch:
                     continue
                 # In the shape `_LocalWatch` reads -- v1's tool part -- so the
@@ -22978,6 +23259,12 @@ FC_REPUSH_S = 60                # an unconfirmed push is sent again this often..
 FC_REPUSH_MAX = 10              # ...this many times, and then only SMS is left
 FC_SMS_AFTER_S = 3 * 60         # undelivered this long: the sender's phone texts it
 FC_TEXT_MAX = 2000
+# A reply carries a copy of what it answers, not just its id: the phones keep
+# their own history, a message sent by SMS has no portal id yet, and the quote
+# has to read the same on every screen and in a text. A line is enough to say
+# which message; the whole of it is one scroll away.
+FC_REPLY_NAME_MAX = 60
+FC_REPLY_TEXT_MAX = 140
 FC_TICK_S = 15
 
 
@@ -23024,6 +23311,10 @@ def init_family_chat_db():
                 at INTEGER NOT NULL
             );
         ''')
+        cols = {r[1] for r in conn.execute('PRAGMA table_info(fc_messages)')}
+        for col in ('reply_name', 'reply_text'):
+            if col not in cols:
+                conn.execute(f'ALTER TABLE fc_messages ADD COLUMN {col} TEXT')
     finally:
         conn.close()
 
@@ -23127,6 +23418,8 @@ def _fc_alert(recipient, msg, thread_name, sender_name):
         # The sender's own id for it: a phone that already got it as an SMS
         # (keyed by this) files the push as the same message.
         'client_id': msg.get('client_id') or '',
+        **({'reply_name': msg['reply']['name'], 'reply_text': msg['reply']['text']}
+           if msg.get('reply') else {}),
     })
 
 
@@ -23140,8 +23433,25 @@ def _fc_stop(recipient, thread, reason='seen'):
 
 
 def _fc_row(r):
-    return {'id': r[0], 'thread': r[1], 'sender': r[2], 'text': r[3],
-            'urgent': bool(r[4]), 'ts': r[5]}
+    m = {'id': r[0], 'thread': r[1], 'sender': r[2], 'text': r[3],
+         'urgent': bool(r[4]), 'ts': r[5]}
+    if len(r) > 7 and r[7]:
+        m['reply'] = {'name': r[6] or '', 'text': r[7]}
+    return m
+
+
+def _fc_reply(data):
+    """The quoted message from a send, trimmed, or None."""
+    rep = data.get('reply')
+    if not isinstance(rep, dict):
+        return None
+    text = ' '.join(str(rep.get('text') or '').split())
+    if not text:
+        return None
+    if len(text) > FC_REPLY_TEXT_MAX:
+        text = text[:FC_REPLY_TEXT_MAX - 1].rstrip() + '…'
+    name = ' '.join(str(rep.get('name') or '').split())[:FC_REPLY_NAME_MAX]
+    return {'name': name, 'text': text}
 
 
 @app.route('/family-chat/api/directory')
@@ -23208,8 +23518,8 @@ def family_chat_messages():
     people = _fc_people()
     conn = _fc_conn()
     try:
-        rows = conn.execute('SELECT id, thread, sender, text, urgent, ts FROM fc_messages '
-                            'WHERE thread=? AND id>? ORDER BY id DESC LIMIT 200',
+        rows = conn.execute('SELECT id, thread, sender, text, urgent, ts, reply_name, reply_text '
+                            'FROM fc_messages WHERE thread=? AND id>? ORDER BY id DESC LIMIT 200',
                             (thread, after)).fetchall()
         ids = [r[0] for r in rows]
         receipts = {}
@@ -23246,6 +23556,7 @@ def family_chat_send():
     if not text:
         return jsonify(error=t('family_chat.empty')), 400
     urgent = bool(data.get('urgent'))
+    reply = _fc_reply(data)
     client_id = str(data.get('client_id') or '')[:64] or None
     now = int(time.time())
     conn = _fc_conn()
@@ -23254,8 +23565,10 @@ def family_chat_send():
             dup = conn.execute('SELECT id FROM fc_messages WHERE client_id=?', (client_id,)).fetchone()
             if dup:
                 return jsonify(ok=True, id=dup[0], duplicate=True)
-        cur = conn.execute('INSERT INTO fc_messages (thread, sender, text, urgent, ts, client_id) '
-                           'VALUES (?,?,?,?,?,?)', (thread, me, text, int(urgent), now, client_id))
+        cur = conn.execute('INSERT INTO fc_messages (thread, sender, text, urgent, ts, client_id, '
+                           'reply_name, reply_text) VALUES (?,?,?,?,?,?,?,?)',
+                           (thread, me, text, int(urgent), now, client_id,
+                            reply['name'] if reply else None, reply['text'] if reply else None))
         msg_id = cur.lastrowid
         recipients = [r for r in members if r != me]
         # Sent by SMS already -- the sender's phone had no data and is syncing
@@ -23268,6 +23581,8 @@ def family_chat_send():
         conn.close()
     msg = {'id': msg_id, 'thread': thread, 'sender': me, 'text': text, 'urgent': urgent, 'ts': now,
            'client_id': client_id}
+    if reply:
+        msg['reply'] = reply
     people = _fc_people()
     sender_name = (people.get(me) or {}).get('name') or me
     for r in recipients:
@@ -23366,7 +23681,8 @@ def _fc_tick(now=None):
     try:
         rows = conn.execute(
             'SELECT r.msg_id, r.recipient, r.delivered_at, r.snoozed_until, r.last_alert_at, '
-            'r.alerts, r.sms_requested_at, m.thread, m.sender, m.text, m.urgent, m.ts, m.client_id '
+            'r.alerts, r.sms_requested_at, m.thread, m.sender, m.text, m.urgent, m.ts, m.client_id, '
+            'm.reply_name, m.reply_text '
             'FROM fc_receipts r JOIN fc_messages m ON m.id=r.msg_id '
             'WHERE r.seen_at IS NULL AND m.ts > ?', (now - 7 * 86400,)).fetchall()
     finally:
@@ -23376,9 +23692,11 @@ def _fc_tick(now=None):
     people = _fc_people()
     sms_for = {}
     for (msg_id, rcpt, delivered, snoozed, last_alert, alerts, sms_at,
-         thread, sender, text, urgent, ts, client_id) in rows:
+         thread, sender, text, urgent, ts, client_id, reply_name, reply_text) in rows:
         msg = {'id': msg_id, 'thread': thread, 'sender': sender, 'text': text,
                'urgent': urgent, 'ts': ts, 'client_id': client_id}
+        if reply_text:
+            msg['reply'] = {'name': reply_name or '', 'text': reply_text}
         sender_name = (people.get(sender) or {}).get('name') or sender
         again = None
         if snoozed and now >= snoozed and (last_alert or 0) < snoozed:
@@ -23421,6 +23739,8 @@ def _fc_tick(now=None):
             'id': msg_id, 'thread': msg['thread'],
             'thread_name': _fc_thread_name(msg['thread'], sender, people),
             'from_name': sender_name, 'text': msg['text'][:500], 'urgent': bool(msg['urgent']),
+            **({'reply_name': msg['reply']['name'], 'reply_text': msg['reply']['text']}
+               if msg.get('reply') else {}),
             'to': [{'login': r, 'name': people[r]['name'], 'phone': people[r]['phone']}
                    for r in rcpts],
         })

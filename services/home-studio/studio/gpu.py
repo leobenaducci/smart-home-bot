@@ -26,9 +26,19 @@ its own -- and the flag lived in memory, so a Studio restart ended every loan
 under the borrower (2026-10-01). Reservations are kept on disk; after a
 restart each gets a fresh LEASE, because the time the Studio was down is not
 time its holder failed to show up.
+
+A **lease** (`card: false`) follows the same rules without asking for the
+card: a program that only queues Studio jobs -- pictures for a model of a
+street -- holds one, and with it a token for the Studio's own routes, as one
+fixed service login (app.py, SERVICE_LOGIN). It is never granted, never in
+the line, and never keeps a Studio job off the card: a borrower that queued
+pictures and also held the card would wait for itself. The token is random,
+lives only in this file -- as its hash -- and dies with the lease.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -43,6 +53,10 @@ LEASE = 900
 MAX_MINUTES = 720
 # How long a request may wait for its turn before it is answered "waiting".
 MAX_WAIT = 60
+
+
+def _digest(token: str) -> str:
+    return hashlib.sha256(str(token).encode()).hexdigest()
 
 
 class ReservationError(ValueError):
@@ -80,7 +94,7 @@ class Reservations:
             return []
         now, out = self.clock(), []
         for r in raw if isinstance(raw, list) else []:
-            if isinstance(r, dict) and r.get("id") and r.get("state") in ("waiting", "granted"):
+            if isinstance(r, dict) and r.get("id") and r.get("state") in ("waiting", "granted", "lease"):
                 r["heartbeat"] = now
                 out.append(r)
         return out
@@ -94,17 +108,41 @@ class Reservations:
         os.replace(tmp, self.path)
 
     # -- asking ----------------------------------------------------------------
-    def reserve(self, holder: str, minutes, purpose: str = "", preempt: bool = False, by: str = "") -> dict:
+    def reserve(self, holder: str, minutes, purpose: str = "", preempt: bool = False, by: str = "",
+                card: bool = True) -> dict:
         """A new reservation at the back of the line. Its id is the only
-        handle on it: whoever holds the id holds the reservation."""
+        handle on it: whoever holds the id holds the reservation.
+
+        Without the card (`card=False`) it is a lease: no line, and the
+        answer -- only this one -- carries its `studio_token`."""
         m = minutes_of(minutes)
         now = self.clock()
         r = {"id": secrets.token_urlsafe(18), "holder": _clean(holder, 40) or "unnamed",
-             "purpose": _clean(purpose, 120), "by": _clean(by, 40), "state": "waiting",
-             "preempt": bool(preempt), "minutes": m, "created": now, "granted_at": None, "heartbeat": now}
+             "purpose": _clean(purpose, 120), "by": _clean(by, 40), "state": "waiting" if card else "lease",
+             "preempt": bool(preempt) and card, "minutes": m, "created": now, "granted_at": None, "heartbeat": now}
+        token = ""
+        if not card:
+            token = secrets.token_urlsafe(32)
+            r["token_sha256"] = _digest(token)
         with self._cv:
             self.expire()
             self._items.append(r)
+            self._save()
+            return {**r, "studio_token": token} if token else dict(r)
+
+    def lease_of(self, token: str) -> dict | None:
+        """The live lease a Studio token belongs to -- and a heartbeat for it,
+        since using it says its holder is still there. None once it ended."""
+        if not token:
+            return None
+        want = _digest(token)
+        with self._cv:
+            self.expire()
+            r = next((r for r in self._items if r["state"] == "lease"
+                      and hmac.compare_digest(r.get("token_sha256", ""), want)), None)
+            if r is None:
+                return None
+            r["heartbeat"] = self.clock()
             self._save()
             return dict(r)
 
@@ -120,7 +158,7 @@ class Reservations:
             now = self.clock()
             r["heartbeat"] = now
             if m is not None:
-                r["minutes"] = m if r["state"] == "waiting" else round((now - r["granted_at"]) / 60) + m
+                r["minutes"] = m if r["state"] != "granted" else round((now - r["granted_at"]) / 60) + m
             self._save()
             return dict(r)
 
@@ -129,7 +167,7 @@ class Reservations:
         deadline = time.monotonic() + max(0.0, min(float(seconds or 0), MAX_WAIT))
         with self._cv:
             r = self.heartbeat(rid)
-            while r is not None and r["state"] == "waiting":
+            while r is not None and r["state"] == "waiting":  # a lease is answered at once
                 left = deadline - time.monotonic()
                 if left <= 0:
                     break
@@ -160,9 +198,10 @@ class Reservations:
             return gone
 
     def active(self) -> bool:
+        """Anybody holding or waiting for the card. Leases do not count."""
         with self._cv:
             self.expire()
-            return bool(self._items)
+            return any(r["state"] != "lease" for r in self._items)
 
     def granted(self) -> dict | None:
         with self._cv:
@@ -208,6 +247,8 @@ class Reservations:
             for x in self._items:
                 if x["id"] == r["id"]:
                     break
+                if x["state"] == "lease":
+                    continue
                 ahead += self._left(x, now)
                 line.append(x)
         out = {"holder": r["holder"], "purpose": r["purpose"], "state": r["state"], "minutes": r["minutes"],
@@ -215,6 +256,8 @@ class Reservations:
         if r["state"] == "granted":
             out.update(ends_in=round(self._left(r, now)),
                        overdue=now > r["granted_at"] + r["minutes"] * 60)
+        elif r["state"] == "lease":
+            out.update(card=False, ends_in=round(max(0.0, r["created"] + r["minutes"] * 60 - now)))
         else:
             out.update(position=sum(x["state"] == "waiting" for x in line) + 1, starts_in=round(ahead))
         if with_id:

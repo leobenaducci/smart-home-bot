@@ -77,15 +77,19 @@ def show() -> int:
     print(f"card {st['device'] or '?'}: " + (
         "the Studio is working" + (f", {_mins(studio['ends_in'])} to go" if studio["ends_in"] else "")
         if studio["running"] else "the Studio is idle") + f", {studio['queued']} queued")
+    held = [r for r in st["reservations"] if r["state"] != "lease"]
     for r in st["reservations"]:
         what = f" ({r['purpose']})" if r["purpose"] else ""
-        if r["state"] == "granted":
+        if r["state"] == "lease":
+            # Queues Studio jobs without the card (`card: false`): not in the line.
+            print(f"  lease    {r['holder']}{what}: queues Studio jobs, does not hold the card")
+        elif r["state"] == "granted":
             print(f"  has it   {r['holder']}{what}: " +
                   ("over its estimate" if r["overdue"] else f"{_mins(r['ends_in'])} left of {r['minutes']}"))
         else:
             print(f"  waits #{r['position']} {r['holder']}{what}: {r['minutes']} min, "
                   f"starts in {_mins(r['starts_in'])}{_why(r)}")
-    if not st["reservations"]:
+    if not held:
         print("  nobody has reserved it")
     return 0
 

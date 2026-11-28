@@ -23,9 +23,10 @@ class MicWaveView(context: Context) : View(context) {
     companion object {
         private const val LEVEL_HOLD_MS = 160L
         private const val PARTIAL_LINES = 3
+        private const val REPLY_LINES = 5
     }
 
-    enum class State { LISTENING, THINKING, SENDING, DENIED }
+    enum class State { LISTENING, THINKING, SENDING, DENIED, WAITING, SPEAKING }
 
     private val accent = 0xFFF4C15A.toInt()        // warm gold
     private val accent2 = 0xFFE8863A.toInt()       // amber
@@ -59,6 +60,9 @@ class MicWaveView(context: Context) : View(context) {
     private var state = State.LISTENING
     private var running = true
     private var partial: String? = null
+    // Alfred's answer rather than the live transcript: read from its start, so
+    // the first lines are kept instead of the newest words.
+    private var replyMode = false
     private var secure = false
     // Level sustain: the frame loop runs at ~60 fps and decays `target` every
     // frame, but a recognizer only reports level ~10x/s — without holding the
@@ -113,6 +117,14 @@ class MicWaveView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** Alfred's answer, shown from the top. Same lock-screen rule as setPartial. */
+    fun setReply(text: String?) {
+        if (secure) return
+        replyMode = true
+        partial = text?.trim()?.takeIf { it.isNotEmpty() }
+        invalidate()
+    }
+
     fun setSecure(v: Boolean) {
         secure = v
         if (v) partial = null
@@ -147,7 +159,8 @@ class MicWaveView(context: Context) : View(context) {
 
         drawMic(c, cx, micY, dp(20f))
 
-        if (state != State.DENIED) drawWave(c, w, h * 0.64f)
+        // The answer takes the wave's place: up to five lines need the room.
+        if (state != State.DENIED && !(replyMode && partial != null)) drawWave(c, w, h * 0.64f)
 
         val p = partial
         val hasPartial = p != null && state != State.DENIED
@@ -158,6 +171,8 @@ class MicWaveView(context: Context) : View(context) {
             State.THINKING -> "Un momento…"
             State.SENDING -> "Enviando…"
             State.DENIED -> "Toca para permitir el micrófono"
+            State.WAITING -> "Alfred está pensando…"
+            State.SPEAKING -> "Alfred"
         }
         c.drawText(label, cx, if (hasPartial) h * 0.94f else h * 0.86f, textPaint)
     }
@@ -178,12 +193,19 @@ class MicWaveView(context: Context) : View(context) {
             }
         }
         if (line.isNotEmpty()) lines.add(line.toString())
-        val truncated = lines.size > PARTIAL_LINES
-        val shown = if (truncated) lines.takeLast(PARTIAL_LINES) else lines
+        val maxLines = if (replyMode) REPLY_LINES else PARTIAL_LINES
+        val truncated = lines.size > maxLines
+        val shown = if (!truncated) lines
+            else if (replyMode) lines.take(maxLines) else lines.takeLast(maxLines)
         val lineH = partialPaint.textSize * 1.25f
         var y = topY - (shown.size - 1) * lineH
         shown.forEachIndexed { i, l ->
-            c.drawText(if (truncated && i == 0) "…$l" else l, cx, y, partialPaint)
+            val t = when {
+                !truncated -> l
+                replyMode -> if (i == shown.size - 1) "$l…" else l
+                else -> if (i == 0) "…$l" else l
+            }
+            c.drawText(t, cx, y, partialPaint)
             y += lineH
         }
     }

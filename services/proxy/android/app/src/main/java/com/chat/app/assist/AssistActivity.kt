@@ -9,6 +9,8 @@ import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +20,8 @@ import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -30,6 +34,7 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.pow
@@ -96,6 +101,11 @@ class AssistActivity : Activity() {
         // words would be drawn and cleared in the same breath.
         private const val TRANSCRIPT_HOLD_MS = 1400L
         private const val MIN_TEXT_CHARS = 3     // shorter than this is noise, not speech
+        // Waiting for Alfred's answer. Most turns take seconds; a slow one can
+        // take a minute and more, and past this the push notification has it.
+        private const val REPLY_WAIT_MS = 120_000L
+        private const val REPLY_POLL_MS = 1000L
+        private const val REPLY_HOLD_MS = 1200L  // answer stays on screen after it is spoken
 
         // Error codes added in API 33/34. Written as literals so the app still
         // builds and runs against older devices without @RequiresApi noise.
@@ -110,9 +120,13 @@ class AssistActivity : Activity() {
         // The text path is ~50 bytes and the server no longer waits for Alfred's
         // LLM turn before answering, so 45 s would only ever hide a real failure.
         private val httpText = http.newBuilder().callTimeout(15, TimeUnit.SECONDS).build()
+        // The house voice costs ~7 s per answer measured (Piper behind the
+        // gateway). Past this the phone's own voice reads it instead of the
+        // overlay sitting silent with the words already on screen.
+        private val httpAudio = http.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
     }
 
-    private enum class St { PROBE, STT, REC, SENDING, DONE }
+    private enum class St { PROBE, STT, REC, SENDING, WAITING, SPEAKING, DONE }
 
     private val handler = Handler(Looper.getMainLooper())
     private var waveView: MicWaveView? = null
@@ -124,6 +138,14 @@ class AssistActivity : Activity() {
     private var spoke = false
     private var sending = false
     private var sendingSince = 0L
+
+    // Alfred's spoken answer. Asked for only when the phone is unlocked: the
+    // lock screen shows no words, and it should not read his answers aloud to
+    // whoever is holding the phone either -- there the push still delivers it.
+    private var wantsReply = false
+    @Volatile private var replyCancelled = false
+    private var player: MediaPlayer? = null
+    private var tts: TextToSpeech? = null
 
     // Recognizer path
     private var recognizer: SpeechRecognizer? = null
@@ -568,6 +590,7 @@ class AssistActivity : Activity() {
     // Delivery
     // ---------------------------------------------------------------------
     private fun beginSending() {
+        wantsReply = !isLocked()
         st = St.SENDING
         sending = true
         sendingSince = SystemClock.elapsedRealtime()
@@ -580,21 +603,26 @@ class AssistActivity : Activity() {
     private fun sendText(text: String) {
         Thread {
             var code = -1
+            var replyId: String? = null
             try {
                 val cookie = CookieManager.getInstance().getCookie(BASE)
                 val body = MultipartBody.Builder().setType(MultipartBody.FORM)
                     .addFormDataPart("text", text)
                     .addFormDataPart("src", if (onDevice) "ondevice" else "network")
                     .addFormDataPart("lang", lang)
+                    .apply { if (wantsReply) addFormDataPart("reply", "voice") }
                     .build()
                 val b = okhttp3.Request.Builder().url("$BASE/chat/voice").post(body)
                 if (!cookie.isNullOrBlank()) b.header("Cookie", cookie)
-                httpText.newCall(b.build()).execute().use { resp -> code = resp.code }
-                AppLog.report(applicationContext, TAG, "voice(text) HTTP $code src=${if (onDevice) "ondevice" else "network"}")
+                httpText.newCall(b.build()).execute().use { resp ->
+                    code = resp.code
+                    if (resp.isSuccessful) replyId = replyIdOf(resp.body?.string())
+                }
+                AppLog.report(applicationContext, TAG, "voice(text) HTTP $code src=${if (onDevice) "ondevice" else "network"} reply=${replyId != null}")
             } catch (e: Exception) {
                 AppLog.report(applicationContext, TAG, "voice(text) send failed", e)
             } finally {
-                finishAfterSend(code)
+                finishAfterSend(code, replyId = replyId)
             }
         }.start()
     }
@@ -603,11 +631,13 @@ class AssistActivity : Activity() {
         Thread {
             var code = -1
             var transcript: String? = null
+            var replyId: String? = null
             try {
                 val cookie = CookieManager.getInstance().getCookie(BASE)
                 val body = MultipartBody.Builder().setType(MultipartBody.FORM)
                     .addFormDataPart("file", "audio.m4a", f.asRequestBody("audio/mp4".toMediaType()))
                     .addFormDataPart("lang", lang)
+                    .apply { if (wantsReply) addFormDataPart("reply", "voice") }
                     .build()
                 val b = okhttp3.Request.Builder().url("$BASE/chat/voice").post(body)
                 if (!cookie.isNullOrBlank()) b.header("Cookie", cookie)
@@ -620,9 +650,11 @@ class AssistActivity : Activity() {
                     // what was heard. The recognizer routes have shown their
                     // text since the first partial; this is the same courtesy.
                     if (resp.isSuccessful) {
+                        val raw = resp.body?.string()
                         transcript = runCatching {
-                            org.json.JSONObject(resp.body?.string().orEmpty()).optString("text")
+                            org.json.JSONObject(raw.orEmpty()).optString("text")
                         }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                        replyId = replyIdOf(raw)
                     }
                 }
                 // Length, never the words: /debug/applog is readable over HTTP,
@@ -634,7 +666,8 @@ class AssistActivity : Activity() {
             } finally {
                 f.delete()
                 finishAfterSend(code, transcript,
-                                heardNothing = code in 200..299 && transcript == null)
+                                heardNothing = code in 200..299 && transcript == null,
+                                replyId = replyId)
             }
         }.start()
     }
@@ -651,7 +684,8 @@ class AssistActivity : Activity() {
      *   partial, and re-showing them would only delay the dismissal.
      * @param heardNothing a 2xx that carried no transcript at all.
      */
-    private fun finishAfterSend(code: Int, revealed: String? = null, heardNothing: Boolean = false) {
+    private fun finishAfterSend(code: Int, revealed: String? = null, heardNothing: Boolean = false,
+                                replyId: String? = null) {
         val ok = code in 200..299
         // setPartial is a no-op behind the lock screen on purpose — the
         // waveform gives nothing away, readable words would — so there is
@@ -668,6 +702,10 @@ class AssistActivity : Activity() {
         }
         handler.postDelayed({
             sending = false
+            if (ok && !heardNothing && replyId != null && !replyCancelled) {
+                awaitReply(replyId)
+                return@postDelayed
+            }
             st = St.DONE
             if (!ok) {
                 Toast.makeText(applicationContext, "No se pudo enviar", Toast.LENGTH_SHORT).show()
@@ -686,6 +724,13 @@ class AssistActivity : Activity() {
     // ---------------------------------------------------------------------
     /** Give up on this utterance: release everything, send nothing. */
     private fun cancelAll() {
+        if (st == St.WAITING || st == St.SPEAKING) {
+            // Tapped away while Alfred was thinking or talking. The server sees
+            // the answer was never collected and pushes it instead.
+            AppLog.report(this, TAG, "reply dismissed in state $st")
+            endReply()
+            return
+        }
         if (st == St.SENDING) return
         if (st == St.REC) {
             AppLog.report(this, TAG, "recording cancelled spoke=$spoke peak=$peak floor=${floor.toInt()}")
@@ -719,11 +764,169 @@ class AssistActivity : Activity() {
             releaseMic()
             if (!isFinishing) finishAndRemoveTask()
         }
+        if ((st == St.WAITING || st == St.SPEAKING) && !isFinishing) endReply()
         waveView?.stop()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         destroyRecognizer()
+        releaseReplyAudio()
+    }
+
+    // ---------------------------------------------------------------------
+    // Alfred's answer, spoken
+    // ---------------------------------------------------------------------
+    private fun replyIdOf(body: String?): String? = runCatching {
+        org.json.JSONObject(body.orEmpty()).optString("reply_id")
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    private fun getWithCookie(url: String, client: OkHttpClient = httpText): okhttp3.Response {
+        val cookie = CookieManager.getInstance().getCookie(BASE)
+        val b = okhttp3.Request.Builder().url(url).get()
+        if (!cookie.isNullOrBlank()) b.header("Cookie", cookie)
+        return client.newCall(b.build()).execute()
+    }
+
+    /** Stay up, say Alfred is thinking, and poll until his answer exists. */
+    private fun awaitReply(id: String) {
+        st = St.WAITING
+        waveView?.setPartial(null)
+        waveView?.setState(MicWaveView.State.WAITING)
+        val q = java.net.URLEncoder.encode(id, "UTF-8")
+        Thread {
+            val until = SystemClock.elapsedRealtime() + REPLY_WAIT_MS
+            var text: String? = null
+            var say: String? = null
+            var outcome = "timeout"
+            while (!replyCancelled && SystemClock.elapsedRealtime() < until) {
+                try {
+                    getWithCookie("$BASE/chat/voice/reply?id=$q").use { resp ->
+                        when (resp.code) {
+                            202 -> Unit
+                            200 -> {
+                                val j = org.json.JSONObject(resp.body?.string().orEmpty())
+                                text = j.optString("text").trim()
+                                say = j.optString("say").trim()
+                                outcome = "ok"
+                            }
+                            else -> outcome = "HTTP ${resp.code}"
+                        }
+                    }
+                } catch (e: Exception) {
+                    outcome = "error ${e.javaClass.simpleName}"   // a blip: keep trying
+                }
+                if (outcome == "ok" || outcome.startsWith("HTTP")) break
+                try { Thread.sleep(REPLY_POLL_MS) } catch (e: InterruptedException) { break }
+            }
+            if (replyCancelled) return@Thread
+            AppLog.report(applicationContext, TAG,
+                "reply $outcome chars=${text?.length ?: 0}")
+            val words = say
+            if (outcome != "ok" || words.isNullOrEmpty()) {
+                handler.post {
+                    if (outcome != "ok") {
+                        Toast.makeText(applicationContext, "Alfred te responde en el chat",
+                                       Toast.LENGTH_SHORT).show()
+                    }
+                    endReply()
+                }
+                return@Thread
+            }
+            handler.post {
+                if (replyCancelled) return@post
+                st = St.SPEAKING
+                waveView?.setReply(text)
+                waveView?.setState(MicWaveView.State.SPEAKING)
+            }
+            speakReply(q, words)
+        }.start()
+    }
+
+    /** The house's voice first (the same gateway the chat page speaks with);
+     *  the phone's own TTS if that cannot be had. Runs on a worker thread. */
+    private fun speakReply(q: String, words: String) {
+        val wav = try {
+            getWithCookie("$BASE/chat/voice/reply/audio?id=$q", httpAudio).use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.bytes()?.takeIf { it.isNotEmpty() }
+            }
+        } catch (e: Exception) {
+            null
+        }
+        if (replyCancelled) return
+        if (wav == null) {
+            AppLog.report(applicationContext, TAG, "reply audio unavailable; phone TTS")
+            handler.post { speakOnPhone(words) }
+            return
+        }
+        val f = File(cacheDir, "alfred-reply.wav")
+        try { f.writeBytes(wav) } catch (e: Exception) {
+            handler.post { speakOnPhone(words) }
+            return
+        }
+        handler.post {
+            if (replyCancelled) return@post
+            try {
+                val mp = MediaPlayer()
+                player = mp
+                mp.setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                mp.setDataSource(f.absolutePath)
+                mp.setOnCompletionListener { handler.postDelayed({ endReply() }, REPLY_HOLD_MS) }
+                mp.setOnErrorListener { _, what, extra ->
+                    AppLog.report(applicationContext, TAG, "reply playback error $what/$extra; phone TTS")
+                    releaseReplyAudio()
+                    speakOnPhone(words)
+                    true
+                }
+                mp.prepare()
+                mp.start()
+            } catch (e: Exception) {
+                AppLog.report(applicationContext, TAG, "reply playback failed; phone TTS", e)
+                releaseReplyAudio()
+                speakOnPhone(words)
+            }
+        }
+    }
+
+    private fun speakOnPhone(words: String) {
+        if (replyCancelled) return
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(applicationContext) { status ->
+            val t = engine
+            if (status != TextToSpeech.SUCCESS || t == null || replyCancelled) {
+                handler.post { endReply() }
+                return@TextToSpeech
+            }
+            t.language = Locale.forLanguageTag(if (lang.isBlank()) "es" else lang)
+            t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) {
+                    handler.postDelayed({ endReply() }, REPLY_HOLD_MS)
+                }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) { handler.post { endReply() } }
+            })
+            t.speak(words, TextToSpeech.QUEUE_FLUSH, null, "alfred-reply")
+        }
+        tts = engine
+    }
+
+    private fun releaseReplyAudio() {
+        player?.let { p -> try { p.stop() } catch (e: Exception) {}; try { p.release() } catch (e: Exception) {} }
+        player = null
+        tts?.let { t -> try { t.stop() } catch (e: Exception) {}; try { t.shutdown() } catch (e: Exception) {} }
+        tts = null
+    }
+
+    /** Done with the answer, whichever way: spoken, dismissed, or never came. */
+    private fun endReply() {
+        if (st == St.DONE) return
+        replyCancelled = true
+        st = St.DONE
+        handler.removeCallbacksAndMessages(null)
+        releaseReplyAudio()
+        finishAndRemoveTask()
     }
 }

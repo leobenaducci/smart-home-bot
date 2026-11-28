@@ -239,7 +239,24 @@ const DAY = FIRST.concat(SECOND);
   check('it stays empty', p.allMsgs.length === 0, p.allMsgs);
   check('and it keeps its own id', p.curSessionId === TODAY + ':' + (SECOND_START + 999),
         p.curSessionId);
-  check('it does not even ask the server', p.fetched.length === 0, p.fetched);
+  check('and it is still fresh', p.freshChat === true, p.freshChat);
+
+  /* 2026-11-23: a voice message sent through the Android assistant with the
+     app open never appeared. The app had launched into a new chat, the
+     overlay filed the message on the server -- which knows nothing of an
+     unwritten chat on this page -- and the guard above kept the view empty.
+     Something said AFTER the empty chat began is not the abandoned
+     conversation coming back; it is where the conversation went. */
+  const FRESH = SECOND_START + 999;
+  const spoken = DAY.concat([msg(FRESH + MIN, 'qué hora es', SECOND_START),
+                             msg(FRESH + 2 * MIN, 'las nueve', SECOND_START, 'bot')]);
+  p = await makePage(spoken, { freshChat: true, allMsgs: [], curSessionId: TODAY + ':' + FRESH });
+  check('a message that arrived after it is followed', p.painted === 1
+        && p.allMsgs.length === 3 && p.allMsgs[1].text === 'qué hora es', p.allMsgs);
+  check('into the conversation the server filed it in',
+        p.curSessionId === `${TODAY}:${SECOND_START}`, p.curSessionId);
+  check('which is no longer an empty chat', p.freshChat === false, p.freshChat);
+  check('and the stream follows it', p.reconnected === 1, p.reconnected);
 
   p = await makePage(DAY, {
     freshChat: false, allMsgs: [], curSessionId: TODAY + ':' + (SECOND_START + 999),

@@ -103,6 +103,23 @@ a = store.add(owner=MORA, owner_name="Mora", kind="video_shot", model="h3", para
 b = store.add(owner=MORA, owner_name="Mora", kind="video_shot", model="h3", params={}, title="m2", after=a["id"])
 order = [j["title"] for j in store.order()]
 check("  a shot never runs before the one it continues", order.index("m1") < order.index("m2"), order)
+import sqlite3 as _sq  # noqa: E402
+held = _sq.connect(store.path, timeout=1)
+held.execute("BEGIN EXCLUSIVE")   # a commit on its way to the disk
+held.execute("UPDATE jobs SET progress=0.5")
+t0 = time.time()
+store._conn_timeout = 2
+try:
+    seen = len(store.order())
+except _sq.OperationalError as exc:
+    seen = str(exc)
+store._conn_timeout = 30
+check("  a read does not wait for a write still in progress (WAL)", seen == 7 and time.time() - t0 < 1,
+      (seen, time.time() - t0))
+held.rollback()
+held.close()
+check("  and the queue says so in its file",
+      _sq.connect(store.path).execute("PRAGMA journal_mode").fetchone()[0] == "wal")
 rr = Store(tmp / "rr.db")
 for i in range(6):
     rr.add(owner=TOMI, owner_name="Tomi", kind="board", model="flux", params={}, title=f"T{i}")
@@ -206,6 +223,30 @@ check("  releasing is by id", again.release(c_["id"]) and not again.release(c_["
 ok_wait = again.grant_next()
 check("  waiting for a reservation already granted answers at once",
       again.wait(b["id"], 30)["state"] == "granted" and ok_wait["id"] == b["id"])
+lease = again.reserve("Street model", 60, "facade pictures", card=False)
+check("  a lease never waits in the line and never holds the card",
+      lease["state"] == "lease" and lease["studio_token"] and again.public(lease)["card"] is False
+      and "position" not in again.public(lease))
+check("  its token is not kept, only its hash",
+      lease["studio_token"] not in (tmp / "gpu" / "r.json").read_text()
+      and "token_sha256" not in again.public(lease, with_id=True))
+check("  the token finds its lease, and nothing else does",
+      again.lease_of(lease["studio_token"])["id"] == lease["id"] and again.lease_of("nope") is None
+      and again.lease_of("") is None)
+again.release(b["id"])
+check("  a lease alone is no reservation: the Studio keeps the card",
+      not again.active() and again.grant_next() is None, again.all())
+behind = again.reserve("After", 5)
+check("  and the card's line does not count it", again.public(behind)["position"] == 1
+      and again.public(behind)["starts_in"] == 0, again.public(behind))
+again.release(behind["id"])
+clock[0] += 10 * 60
+again.lease_of(lease["studio_token"])
+clock[0] += 10 * 60
+check("  using the token is a heartbeat", again.lease_of(lease["studio_token"]) is not None)
+clock[0] += 16 * 60
+check("  fifteen minutes unused and the token is dead", again.lease_of(lease["studio_token"]) is None
+      and again.all() == [])
 for bad in (0, 721, "soon"):
     try:
         again.reserve("x", bad)
@@ -1180,6 +1221,82 @@ check("  the queue's status says the card is spoken for",
       c.get("/api/queue", headers=h(JUANA, "Juana")).json()["status"]["lent_waiting"] == 1)
 check("  released, it is gone", c.delete(f"/api/gpu/reservations/{rv['id']}", headers=tok).status_code == 200
       and c.get(f"/api/gpu/reservations/{rv['id']}", headers=tok).status_code == 404)
+print("\na lease and its service token")
+r = c.post("/api/gpu/reservations", json={"holder": "Street model", "minutes": 60, "card": False,
+                                          "purpose": "facades"}, headers=tok)
+ls = r.json()
+st = {"Authorization": "Bearer " + ls.get("studio_token", "")}
+check("  a lease answers with a token, its id and the login it works as",
+      r.status_code == 201 and ls["studio_token"] and ls["expires_with"] == ls["id"] and ls["state"] == "lease"
+      and ls["login"] == A.SERVICE_LOGIN and "token_sha256" not in ls, ls)
+check("  and keeps no Studio job off the card",
+      c.get("/api/queue", headers=h(JUANA, "Juana")).json()["status"]["lent_waiting"] == 0
+      and not A.manager.gpu.active())
+sp = c.post("/api/projects", json={"name": "Facades"}, headers=st)
+check("  the token makes a project of the service's own", sp.status_code in (200, 201), sp.text)
+spid = sp.json().get("id", "")
+check("  and reads it, and lists it",
+      c.get(f"/api/projects/{spid}", headers=st).status_code == 200
+      and [p["id"] for p in c.get("/api/projects", headers=st).json()["projects"]] == [spid])
+up = c.post(f"/api/projects/{spid}/upload", files={"file": ("street.png", b"\x89PNG fake", "image/png")},
+            headers=st)
+check("  uploads into it", up.status_code == 200, up.text)
+check("  queues work in it",
+      c.post(f"/api/projects/{spid}/items", json={"section": "images", "items": [{"prompt": "a facade"}]},
+             headers=st).status_code == 200
+      and c.get("/api/jobs", headers=st).status_code == 200 and c.get("/api/queue", headers=st).status_code == 200)
+check("  and works as the service, never as a person",
+      c.get(f"/api/projects/{pj['id']}", headers=st).status_code == 404
+      and spid not in [p["id"] for p in c.get("/api/projects", headers=h(JUANA, "Juana")).json()["projects"]])
+check("  nothing a parent does, nothing about the card, no characters, no history",
+      c.post("/api/admin/pause", json={}, headers=st).status_code == 403
+      and c.get("/api/gpu", headers=st).status_code == 401
+      and c.get(f"/api/projects/{spid}/characters", headers=st).status_code == 403
+      and c.get(f"/api/projects/{spid}/history", headers=st).status_code == 403
+      and c.put(f"/api/projects/{spid}", json={"name": "x"}, headers=st).status_code == 403)
+check("  a made-up token opens nothing",
+      c.get("/api/projects", headers={"Authorization": "Bearer nope"}).status_code == 401)
+check("  the card token is not a service token", c.get("/api/projects", headers=tok).status_code == 401)
+seeded = c.post(f"/api/projects/{spid}/items", json={"section": "images", "generate": True, "items": [
+    {"prompt": "a facade", "seed": 42}, {"prompt": "a facade"}, {"prompt": "a facade", "seed": "soon"}]},
+    headers=st).json()
+sj = {j["target"]: j for j in A.store.active() if j["project"] == spid}
+seeds = [sj[i]["params"].get("seed") for i in seeded["items"]]
+check("  an image item's seed reaches its job, and none or a bad one is a new picture", seeds == [42, -1, -1], seeds)
+check("  and WanGP is given it",
+      recipes.settings_for("image", {**sj[seeded["items"][0]]["params"], "prompt": "a facade"})["seed"] == 42)
+street = up.json()["file"]
+c.post(f"/api/projects/{spid}/upload", files={"file": ("b.png", b"\x89PNG b", "image/png")}, headers=st)
+c.post(f"/api/projects/{spid}/upload", files={"file": ("c.png", b"\x89PNG c", "image/png")}, headers=st)
+ups = [u["file"] for u in c.get(f"/api/projects/{spid}", headers=st).json().get("uploads") or []]
+reffed = c.post(f"/api/projects/{spid}/items", json={"section": "images", "generate": True, "items": [
+    {"prompt": "the facade, frontal", "refs": [street]},
+    {"prompt": "three", "refs": ups[:3]},
+    {"prompt": "outside", "refs": ["../../999000333/x/uploads/a.png", "/etc/passwd"]}]}, headers=st).json()
+rj = {j["target"]: j for j in A.store.active() if j["project"] == spid}
+one, three, out_ = (rj[i] for i in reffed["items"])
+check("  an image item with an upload of its own is drawn from it, on klein",
+      one["model"] == recipes.REF_IMAGE_MODEL and one["params"]["ref_shot"] == [street]
+      and one["params"]["ref_chars"] == [] and one["params"]["ref_files"] == [], one["params"])
+check("  two at most", len(three["params"]["ref_shot"]) == recipes.MAX_SHOT_REFS and len(ups) == 3,
+      (three["params"], ups))
+check("  and a path that is not an upload of its own is no reference: Z-Image from the words",
+      out_["model"] == recipes.IMAGE_MODEL and not out_["params"].get("with_refs"), out_["params"])
+files_, said_ = A.manager._refs(A.SERVICE_LOGIN, spid, one["params"], "image")
+check("  the file is found under its own project, and the prompt says what it is",
+      len(files_) == 1 and files_[0].endswith(street.split("/")[-1]) and "this picture's reference" in said_,
+      (files_, said_))
+files_, _ = A.manager._refs(A.SERVICE_LOGIN, spid, {"ref_shot": ["uploads/not-here.png"]}, "image")
+check("  one that is not there is left out", files_ == [])
+smuggled = c.post(f"/api/jobs?pid={spid}", json={"kind": "image", "params": {
+    "prompt": "x", "with_refs": True, "image_refs": ["/etc/passwd"], "ref_shot": ["uploads/x"]}}, headers=st)
+sm = [j for j in A.store.active() if j["project"] == spid and j["params"].get("prompt") == "x"]
+check("  and the generic door still strips the resolved params",
+      all(not j["params"].get("image_refs") and not j["params"].get("with_refs") for j in sm), (smuggled.text, sm))
+check("  the service deletes its own project", c.delete(f"/api/projects/{spid}", headers=st).status_code == 200)
+check("  a parent can end the lease",
+      c.delete(f"/api/gpu/reservations/{ls['id']}", headers=h(MORA, "Mora", admin=True)).status_code == 200)
+check("  and its token dies with it", c.get("/api/projects", headers=st).status_code == 401)
 A.GPU_TOKEN = ""
 check("  with no token configured, the token door is shut",
       c.get("/api/gpu", headers=tok).status_code == 401)

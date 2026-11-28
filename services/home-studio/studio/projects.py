@@ -62,7 +62,11 @@ EDITABLE = {
     # point's picture or clip is on screen.
     "audio": ("kind", "title", "lyrics", "style", "language", "seconds", "voice", "text", "chosen", "bpm",
               "speaker", "alone", "point"),
-    "images": ("prompt", "size", "chosen", "title"),
+    # `seed`: the same picture again from the same words; -1 (or none) draws
+    # a new one each time. `refs`: pictures of this project's own uploads it
+    # is drawn from (FLUX.2 klein, recipes.MAX_SHOT_REFS of them) -- a street
+    # photo for a frontal facade; none is Z-Image from the words alone.
+    "images": ("prompt", "size", "chosen", "title", "seed", "refs"),
 }
 TRASH_DAYS = 14
 # Where an item taken out of the timeline keeps its full record -- versions
@@ -1046,6 +1050,12 @@ def _clean(key: str, value: Any, item: dict) -> Any:
             return max(0.0, min(3600.0, round(float(value), 4)))
         except (TypeError, ValueError):
             return None
+    if key == "seed":
+        try:
+            v = int(value)
+        except (TypeError, ValueError):
+            return -1
+        return v if 0 <= v < 2 ** 32 else -1
     if key == "bpm":
         try:
             return max(30, min(300, int(value)))

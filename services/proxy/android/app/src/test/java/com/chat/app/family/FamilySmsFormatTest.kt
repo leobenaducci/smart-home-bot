@@ -36,6 +36,22 @@ class FamilySmsFormatTest {
         assertEquals("Tomi", p.fromName)
     }
 
+    @Test fun `a reply carries its quote and reads back apart from the text`() {
+        val text = FamilySms.withQuote("Yo voy", "Tomi", "¿Alguien pasa\npor el súper?")
+        val p = FamilySms.parse(FamilySms.format("Familia", "Mora", text, false, "a9"))!!
+        assertEquals("Mora", p.fromName)
+        val (body, name, quote) = FamilySms.splitQuote(p.text)
+        assertEquals("Yo voy", body)
+        assertEquals("Tomi", name)
+        assertEquals("¿Alguien pasa por el súper?", quote)
+    }
+
+    @Test fun `a message without a quote is left alone`() {
+        assertEquals("hola", FamilySms.withQuote("hola", "Tomi", " "))
+        assertEquals(Triple("↩ no es una cita", "", ""), FamilySms.splitQuote("↩ no es una cita"))
+        assertEquals(Triple("dos\nlíneas", "", ""), FamilySms.splitQuote("dos\nlíneas"))
+    }
+
     @Test fun `an ordinary text is not a family message`() {
         assertNull(FamilySms.parse("Hola, ¿venís a cenar?"))
         assertNull(FamilySms.parse("[Alfred] Familia | Tomi: sin clave"))

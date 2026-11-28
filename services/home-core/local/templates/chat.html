@@ -139,7 +139,11 @@
        and the snap-back is animated -- doing both with one rule makes the drag
        feel like it is lagging behind the thumb. */
     .msg.rb-dragging { transition: none; }
-    .msg { transition: transform .18s ease; }
+    /* pan-y: on a phone the WebView otherwise takes any finger movement as a
+       scroll, cancels the pointer (pointercancel) a few pixels in, and the
+       drag never reaches the handler -- the swipe worked with a mouse and not
+       at all with a thumb. Vertical scrolling and pinch stay the browser's. */
+    .msg { transition: transform .18s ease; touch-action: pan-y pinch-zoom; }
     .msg.rb-armed { transform: translateX(-44px); }
     /* The arrow that appears in the gap the swipe opens. Behind the bubble
        rather than inside it: a child would move with the transform. */
@@ -401,6 +405,21 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     .code-bubble .cb-step { font-family:var(--mono); font-size:.74rem; color:var(--ink);
                             overflow-wrap:anywhere; }
     .code-bubble .cb-step .cb-detail { color:var(--ink-soft); }
+    /* What the harness answered: on the step's own line, red when it failed.
+       A line with a response opens to it on a tap. */
+    .code-bubble .cb-step .cb-result { color:var(--olive); }
+    .code-bubble .cb-step .cb-result.bad { color:var(--brick, #c0392b); }
+    .code-bubble .cb-step.has-out { cursor:pointer; }
+    /* The model's own words while it works, between the steps they explain.
+       Three lines unless tapped: a note is often a paragraph, and the steps
+       around it are what show the run moving. */
+    .code-bubble .cb-note { font-size:.86rem; line-height:1.4; color:var(--ink);
+      white-space:pre-wrap; overflow-wrap:anywhere; margin:.55rem 0 .25rem; cursor:pointer;
+      display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+    .code-bubble .cb-note.open { display:block; }
+    .code-bubble .cb-out { margin:.15rem 0 .3rem 1.2rem; padding:.35rem .5rem; max-height:14rem; overflow:auto;
+      font-family:var(--mono); font-size:.68rem; white-space:pre-wrap; overflow-wrap:anywhere;
+      background:var(--plaster); border-radius:6px; color:var(--ink-soft); }
     /* Finished work folds away: the answer is what matters once it exists, and
        eight tool calls above it is a wall to scroll past on every re-read. The
        head stays tappable, so it is put away rather than lost. */
@@ -444,8 +463,10 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     .fb { display:inline-flex; gap:2px; margin-left:8px; vertical-align:middle; }
     .fb button { background:none; border:0; padding:2px 4px; cursor:pointer; font-size:.8rem;
       line-height:1; border-radius:6px; opacity:.35; filter:grayscale(1); transition:opacity .15s; }
-    .msg.bot:hover .fb button, .fb button:focus-visible { opacity:.75; }
+    .msg:hover .fb button, .fb button:focus-visible { opacity:.75; }
     .fb button[aria-pressed="true"] { opacity:1; filter:none; background:rgba(87,99,63,.12); }
+    .fb .fb-reply { font-size:.95rem; font-weight:600; color:var(--ink); }
+    .msg.user .fb .fb-reply { color:#fff8ea; }
     .fb button:focus-visible { outline:2px solid var(--olive); outline-offset:1px; }
     .msg.streaming .fb, .msg.from-parent .fb { display:none; }
     @media (hover:none) { .fb button { opacity:.6; } }
@@ -801,6 +822,20 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     .fc-msg.mine { margin-left:auto; background:var(--paper-2); }
     .fc-msg.urgent { border:2px solid var(--brick, #c0392b); }
     .fc-msg .fc-meta { font-size:.72rem; color:var(--ink-soft); margin-top:4px; }
+    /* Swipe a family message left to reply, the same gesture as Alfred's
+       messages above (right is the browser's back gesture). */
+    .fc-msg { position:relative; transition:transform .18s ease; touch-action:pan-y pinch-zoom; }
+    .fc-msg.rb-dragging { transition:none; }
+    .fc-msg::after { content:'\21A9'; position:absolute; right:-26px; top:50%; transform:translateY(-50%);
+      opacity:0; transition:opacity .15s ease; color:var(--olive); pointer-events:none; }
+    .fc-msg.rb-dragging::after { opacity:.8; }
+    .fc-quote { display:block; margin:0 0 4px; padding:3px 8px; border-left:3px solid var(--olive);
+      background:var(--plaster); border-radius:6px; font-size:.78rem; color:var(--ink-soft);
+      white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
+    .fc-quote b { color:var(--olive); font-weight:600; }
+    #family-reply-bar { display:flex; align-items:center; gap:.5rem; margin:0 14px; padding:.4rem .6rem;
+      border-left:3px solid var(--olive); background:var(--plaster); border-radius:var(--r-sm); flex-shrink:0; }
+    #family-reply-bar[hidden] { display:none; }
     #family-compose { display:none; gap:8px; padding:10px 14px; border-top:1px solid var(--line); background:var(--paper); flex-shrink:0; align-items:center; }
     #family-compose.on { display:flex; }
     #family-input { flex:1; padding:9px 12px; border:1px solid var(--line); border-radius:12px; background:var(--plaster); color:var(--ink); }
@@ -1668,6 +1703,14 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
       </div>
       <div id="family-threads"></div>
       <div id="family-log" style="display:none"></div>
+      <div id="family-reply-bar" hidden>
+        <div class="rb-body">
+          <span class="rb-who" id="family-rb-who"></span>
+          <span class="rb-text" id="family-rb-text"></span>
+        </div>
+        <button class="tool-btn" id="family-rb-cancel" title="{{ t('family_chat.reply_cancel') }}"
+                aria-label="{{ t('family_chat.reply_cancel') }}">&#10005;</button>
+      </div>
       <div id="family-compose">
         <input id="family-input" placeholder="{{ t('family_chat.placeholder') }}" autocomplete="off" maxlength="2000">
         <label id="family-urgent" title="{{ t('family_chat.urgent_help') }}"><input type="checkbox" id="family-urgent-box"> {{ t('family_chat.urgent') }}</label>
@@ -4061,6 +4104,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     if (opts.fromParent) div.classList.add('from-parent');
     div.appendChild(timeSpan);
     if (role === 'bot' && !opts.noFeedback) feedbackBar(div, timeSpan, textSpan, ts, opts.feedback);
+    else if (role === 'user') replyOnly(timeSpan, textSpan);
     messagesEl.appendChild(div); scrollBottom();
     return { div:div, textSpan:textSpan };
   }
@@ -4101,7 +4145,24 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
      the server each file a reply, and only those two travel with both. */
   var FB_T = { up: {{ t('chat.feedback.up') | tojson }}, down: {{ t('chat.feedback.down') | tojson }},
                ask: {{ t('chat.feedback.ask') | tojson }}, send: {{ t('chat.feedback.send') | tojson }},
-               thanks: {{ t('chat.feedback.thanks') | tojson }}, failed: {{ t('chat.feedback.failed') | tojson }} };
+               thanks: {{ t('chat.feedback.thanks') | tojson }}, failed: {{ t('chat.feedback.failed') | tojson }},
+               reply: {{ t('chat.reply') | tojson }} };
+  /* Reply, beside the rating (and alone on your own messages): the same thing
+     as swiping the message left, for a hand that does not think of swiping.
+     Not a rating, so it never shows as pressed. */
+  function replyButton(role, textSpan) {
+    var rep = document.createElement('button'); rep.type = 'button'; rep.className = 'fb-reply';
+    rep.textContent = '↩'; rep.title = FB_T.reply; rep.setAttribute('aria-label', FB_T.reply);
+    rep.addEventListener('click', function(e) {
+      e.stopPropagation(); setReply(role, textSpan.textContent);
+    });
+    return rep;
+  }
+  function replyOnly(timeSpan, textSpan) {
+    var bar = document.createElement('span'); bar.className = 'fb';
+    bar.appendChild(replyButton('user', textSpan));
+    timeSpan.appendChild(bar);
+  }
   function feedbackBar(div, timeSpan, textSpan, ts, saved) {
     var bar = document.createElement('span'); bar.className = 'fb';
     var state = { rating: (saved && saved.rating) || '' };
@@ -4113,6 +4174,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       bar.appendChild(b); return b;
     }
     var up = btn('up', '👍'), down = btn('down', '👎');
+    bar.appendChild(replyButton('assistant', textSpan));
     function paint() {
       up.setAttribute('aria-pressed', state.rating === 'up' ? 'true' : 'false');
       down.setAttribute('aria-pressed', state.rating === 'down' ? 'true' : 'false');
@@ -4223,6 +4285,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
 
   function addHint(text) { var d=document.createElement('div');d.className='hint-line';d.textContent=text;messagesEl.appendChild(d);scrollBottom(); }
   function addStep(step) {
+    if (step.type==='result' || step.type==='note') return;   // Programmer-only; they belong in its code bubble
     var d=document.createElement('div'); d.className='hint-line';
     var icons={exec:'⚡',read_file:'📖',write_file:'✏️',edit_file:'✏️',delete_file:'🗑',web_fetch:'🌐',web_search:'🔍',grep:'🔍',glob:'📂',message:'💬',cron:'⏰',spawn:'🤖'};
     var t='';
@@ -4363,16 +4426,20 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
   function codeBubbleStep(turnId, step) {
     var b = codeBubble(turnId);
     if (b.done) return;
+    if (step.type === 'result') { codeBubbleResult(b, step); return; }
+    if (step.type === 'note') { codeBubbleNote(b, step); return; }
     b.steps += 1;
     var line = document.createElement('div');
     line.className = 'cb-step';
+    if (step.id) { b.calls = b.calls || {}; b.calls[step.id] = line; }
     var icons = {read:'\ud83d\udcd6', write:'\u270f\ufe0f', edit:'\u270f\ufe0f',
-                 bash:'\u26a1', glob:'\ud83d\udcc2', grep:'\ud83d\udd0d',
+                 bash:'\u26a1', shell:'\u26a1', glob:'\ud83d\udcc2', grep:'\ud83d\udd0d',
                  webfetch:'\ud83c\udf10', websearch:'\ud83d\udd0d',
                  list_projects:'\ud83d\udccb', checkout_project:'\ud83d\udce5',
                  project_status:'\ud83d\udd0e', create_branch:'\ud83c\udf3f',
                  commit_changes:'\ud83d\udcbe', push_branch:'\u2b06\ufe0f',
-                 deploy_project:'\ud83d\ude80'};
+                 deploy_project:'\ud83d\ude80', todowrite:'\ud83d\udccb', task:'\ud83e\udd16',
+                 list:'\ud83d\udcc2', patch:'\u270f\ufe0f', apply_patch:'\u270f\ufe0f'};
     /* textContent throughout: a tool name and its detail come from the model,
        and a path with a `<` in it would be parsed as a tag if this were built
        by interpolating strings into innerHTML. */
@@ -4386,6 +4453,49 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     b.stepsEl.appendChild(line);
     codeBubbleTick(b);
     scrollBottom();
+  }
+
+  /* A working note arrives in batches under one id per paragraph: the first
+     opens a note, the rest extend it. */
+  function codeBubbleNote(b, step) {
+    b.notes = b.notes || {};
+    var el = b.notes[step.id];
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'cb-note';
+      el.addEventListener('click', function() { el.classList.toggle('open'); });
+      b.notes[step.id] = el;
+      b.stepsEl.appendChild(el);
+    }
+    el.textContent = (el.textContent + (step.text || '')).replace(/^\s+/, '');
+    codeBubbleTick(b);
+    scrollBottom();
+  }
+
+  /* The response to a step, beside it: "→ 12 passed", "→ 3 matches". The full
+     text (the server keeps the end of a long one) opens under the line. */
+  function codeBubbleResult(b, step) {
+    var line = b.calls && b.calls[step.id];
+    if (!line || line.__result) return;
+    line.__result = true;
+    if (step.summary) {
+      var r = document.createElement('span');
+      r.className = 'cb-result' + (step.ok === false ? ' bad' : '');
+      r.textContent = ' \u2192 ' + step.summary;
+      line.appendChild(r);
+    }
+    if (step.output) {
+      line.classList.add('has-out');
+      line.title = 'Show the response';
+      line.addEventListener('click', function() {
+        if (line.__out) { line.__out.remove(); line.__out = null; return; }
+        var pre = document.createElement('pre');
+        pre.className = 'cb-out';
+        pre.textContent = step.output;
+        line.after(pre);
+        line.__out = pre;
+      });
+    }
   }
 
   function codeBubbleTick(b) {
@@ -5655,6 +5765,13 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       if (v) { connectEvents(); catchUp(); resumeTurns(); pumpQueue(); }
     });
     window.addEventListener('pagehide', function() { reportPresence(false); });
+    // The Android app, coming back to the front. Its assistant overlay is a
+    // translucent window over this one, so closing it fires no visibilitychange
+    // -- the page was never hidden -- and the message just spoken into it, filed
+    // on the server, would not appear until something else woke the page.
+    window.onNativeResume = function() {
+      connectEvents(); catchUp(); resumeTurns(); pumpQueue();
+    };
     // bfcache restore fires pageshow without visibilitychange.
     //
     // `backToCurrentChat` for the same reason the panels call it, through a
@@ -5691,9 +5808,13 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     // that is what was asked for, not because it has fallen behind. This is the
     // guard that stops the button being silently undone: without it the day's
     // last conversation is taken as the tail, repainted, and its id restored.
-    if (catchingUp || busy || freshChat || curDay !== TODAY) return;
+    // Empty, that is, of what was there BEFORE: something said after the button
+    // (a voice message from the Android assistant, a reminder) is not the
+    // abandoned conversation coming back, and is let through below.
+    if (catchingUp || busy || curDay !== TODAY) return;
     catchingUp = true;
     var epoch = viewEpoch;
+    var freshSince = freshChat ? convStart() : null;
     try {
       var r = await fetch('/chat/history?date=' + encodeURIComponent(TODAY) + spaceQ('&'));
       if (r.ok) {
@@ -5707,6 +5828,17 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         // reading and what Alfred was told are two different chats.
         if (epoch !== viewEpoch) { catchingUp = false; return; }
         if (!Array.isArray(msgs)) { catchingUp = false; return; }
+        if (freshChat) {
+          // Still empty and nothing new: leave it alone, as asked. Something
+          // newer than the empty chat itself is where the conversation went
+          // -- the assistant overlay files its message on the server, which
+          // knows nothing of an unwritten chat on this page -- so follow it.
+          var arrived = freshSince && msgs.some(function(m) {
+            return (m.ts || 0) > freshSince || (m.conv || 0) > freshSince;
+          });
+          if (!arrived || epoch !== viewEpoch) { catchingUp = false; return; }
+          freshChat = false;
+        }
         // The view normally holds ONE conversation, so what came back has to be
         // split the same way before it can be compared to it. Comparing a whole
         // day against a single conversation differs on any day that held more
@@ -6211,9 +6343,13 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     log: document.getElementById('family-log'), compose: document.getElementById('family-compose'),
     input: document.getElementById('family-input'), urgent: document.getElementById('family-urgent-box'),
     title: document.getElementById('family-panel-title'), thread: null, lastId: 0, seenId: 0, timer: null,
+    reply: null, dragging: false, msgs: {},
+    replyBar: document.getElementById('family-reply-bar'),
+    replyWho: document.getElementById('family-rb-who'), replyText: document.getElementById('family-rb-text'),
     S: {{ {'title': t('nav.family_chat'), 'delivered': t('family_chat.delivered'), 'seen': t('family_chat.seen'),
           'pending': t('family_chat.pending'), 'none': t('family_chat.no_messages'),
-          'urgent_tag': t('family_chat.urgent_tag'), 'failed': t('family_chat.failed')}|tojson }}
+          'urgent_tag': t('family_chat.urgent_tag'), 'failed': t('family_chat.failed'),
+          'you': t('chat.reply_you')}|tojson }}
   };
   async function fcApi(path, body) {
     var opts = { method: body ? 'POST' : 'GET', headers: {} };
@@ -6254,12 +6390,18 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     if (!FC.thread) return;
     var d = await fcApi('messages?thread=' + encodeURIComponent(FC.thread)).catch(function () { return null; });
     if (!d) return;
+    // A poll repainting the list mid-swipe would drop the bubble under the finger.
+    if (FC.dragging) return;
     FC.title.textContent = '👪 ' + d.name;
     var newest = d.messages.length ? d.messages[d.messages.length - 1].id : 0;
+    FC.msgs = {};
     FC.log.innerHTML = d.messages.length ? d.messages.map(function (m) {
       var mine = m.sender === CHAT_USER;
-      return '<div class="fc-msg' + (mine ? ' mine' : '') + (m.urgent ? ' urgent' : '') + '">' +
-        (mine ? '' : '<b>' + fcEsc(m.from_name) + '</b><br>') + fcEsc(m.text) +
+      FC.msgs[m.id] = { name: mine ? FC.S.you : m.from_name, text: m.text };
+      return '<div class="fc-msg' + (mine ? ' mine' : '') + (m.urgent ? ' urgent' : '') + '" data-id="' + m.id + '">' +
+        (mine ? '' : '<b>' + fcEsc(m.from_name) + '</b><br>') +
+        (m.reply ? '<span class="fc-quote"><b>' + fcEsc(m.reply.name) + '</b> ' + fcEsc(m.reply.text) + '</span>' : '') +
+        fcEsc(m.text) +
         '<div class="fc-meta">' + (m.urgent ? FC.S.urgent_tag + ' · ' : '') + fcTime(m.ts) +
         (mine ? ' · ' + fcReceipts(m) : '') + '</div></div>';
     }).join('') : '<p class="fc-meta">' + fcEsc(FC.S.none) + '</p>';
@@ -6274,7 +6416,50 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     }
     FC.lastId = newest;
   }
+  function fcSetReply(id) {
+    var m = FC.msgs[id];
+    if (!m) return;
+    FC.reply = { name: m.name, text: String(m.text || '').replace(/\s+/g, ' ').trim().slice(0, 140) };
+    FC.replyWho.textContent = FC.reply.name;
+    FC.replyText.textContent = FC.reply.text;
+    FC.replyBar.hidden = false;
+    FC.input.focus();
+  }
+  function fcClearReply() { FC.reply = null; FC.replyBar.hidden = true; }
+  document.getElementById('family-rb-cancel').addEventListener('click', fcClearReply);
+  /* Same rules as the Alfred chat's swipe: vertical wins (scrolling is not
+     replying), left only, and a link or button inside keeps its tap. */
+  (function fcWireSwipe() {
+    var startX = 0, startY = 0, target = null;
+    FC.log.addEventListener('pointerdown', function (e) {
+      var msg = e.target.closest('.fc-msg');
+      if (!msg || e.target.closest('a, button')) return;
+      target = msg; startX = e.clientX; startY = e.clientY; FC.dragging = false;
+    });
+    FC.log.addEventListener('pointermove', function (e) {
+      if (!target) return;
+      var dx = e.clientX - startX, dy = e.clientY - startY;
+      if (!FC.dragging && Math.abs(dy) > Math.abs(dx)) { target = null; return; }
+      if (dx > 0) return;
+      if (!FC.dragging && Math.abs(dx) < 8) return;
+      FC.dragging = true;
+      target.classList.add('rb-dragging');
+      target.style.transform = 'translateX(' + Math.max(dx, -70) + 'px)';
+    });
+    function release(e) {
+      if (!target) return;
+      var el = target, dx = (e.clientX || startX) - startX, was = FC.dragging;
+      target = null; FC.dragging = false;
+      el.classList.remove('rb-dragging');
+      el.style.transform = '';
+      if (was && dx <= -44) fcSetReply(el.getAttribute('data-id'));
+    }
+    FC.log.addEventListener('pointerup', release);
+    FC.log.addEventListener('pointercancel', release);
+    FC.log.addEventListener('pointerleave', release);
+  })();
   async function fcOpenThread(thread) {
+    fcClearReply();
     FC.thread = thread; FC.lastId = 0; FC.seenId = 0;
     FC.threads.style.display = 'none'; FC.log.style.display = ''; FC.compose.classList.add('on');
     await fcLoadMessages(true);
@@ -6295,8 +6480,9 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     if (!text || !FC.thread) return;
     var body = {thread: FC.thread, text: text, urgent: FC.urgent.checked,
                 client_id: 'w-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8)};
+    if (FC.reply) body.reply = FC.reply;
     FC.input.value = '';
-    try { await fcApi('send', body); FC.urgent.checked = false; }
+    try { await fcApi('send', body); FC.urgent.checked = false; fcClearReply(); }
     catch (e) { FC.input.value = text; alert(FC.S.failed + ' ' + e.message); }
     fcLoadMessages(true);
   }

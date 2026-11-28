@@ -13,7 +13,9 @@ import java.io.File
  */
 object FamilyStore {
     data class Msg(val key: String, val thread: String, val fromName: String, val text: String,
-                   val urgent: Boolean, val ts: Long, val mine: Boolean, val via: String)
+                   val urgent: Boolean, val ts: Long, val mine: Boolean, val via: String,
+                   // The message this one answers, as a copy: name and one line of it.
+                   val replyName: String = "", val replyText: String = "")
 
     private const val FILE = "family_messages.json"
     private const val OUTBOX = "family_outbox.json"
@@ -34,7 +36,8 @@ object FamilyStore {
         val a = load(ctx, FILE)
         for (i in 0 until a.length()) if (a.optJSONObject(i)?.optString("key") == m.key) return false
         a.put(JSONObject().put("key", m.key).put("thread", m.thread).put("from", m.fromName)
-            .put("text", m.text).put("urgent", m.urgent).put("ts", m.ts).put("mine", m.mine).put("via", m.via))
+            .put("text", m.text).put("urgent", m.urgent).put("ts", m.ts).put("mine", m.mine).put("via", m.via)
+            .put("reply_name", m.replyName).put("reply_text", m.replyText))
         val trimmed = JSONArray()
         for (i in maxOf(0, a.length() - KEEP) until a.length()) trimmed.put(a.get(i))
         save(ctx, FILE, trimmed)
@@ -53,13 +56,16 @@ object FamilyStore {
         return (0 until a.length()).mapNotNull { a.optJSONObject(it) }
             .filter { it.optString("thread") == thread }
             .map { Msg(it.optString("key"), it.optString("thread"), it.optString("from"), it.optString("text"),
-                       it.optBoolean("urgent"), it.optLong("ts"), it.optBoolean("mine"), it.optString("via")) }
+                       it.optBoolean("urgent"), it.optLong("ts"), it.optBoolean("mine"), it.optString("via"),
+                       it.optString("reply_name"), it.optString("reply_text")) }
     }
 
     @Synchronized
-    fun queue(ctx: Context, clientId: String, thread: String, text: String, urgent: Boolean) {
+    fun queue(ctx: Context, clientId: String, thread: String, text: String, urgent: Boolean,
+              replyName: String = "", replyText: String = "") {
         val a = load(ctx, OUTBOX)
-        a.put(JSONObject().put("client_id", clientId).put("thread", thread).put("text", text).put("urgent", urgent))
+        a.put(JSONObject().put("client_id", clientId).put("thread", thread).put("text", text).put("urgent", urgent)
+            .put("reply_name", replyName).put("reply_text", replyText))
         save(ctx, OUTBOX, a)
     }
 
@@ -75,7 +81,11 @@ object FamilyStore {
             val ok = FamilyApi.post("/family-chat/api/send", JSONObject()
                 .put("thread", o.optString("thread")).put("text", o.optString("text"))
                 .put("urgent", o.optBoolean("urgent")).put("client_id", o.optString("client_id"))
-                .put("sms_sent", true))
+                .put("sms_sent", true)
+                .apply {
+                    if (o.optString("reply_text").isNotBlank()) put("reply", JSONObject()
+                        .put("name", o.optString("reply_name")).put("text", o.optString("reply_text")))
+                })
             if (ok == null) left.put(o)
         }
         save(ctx, OUTBOX, left)
