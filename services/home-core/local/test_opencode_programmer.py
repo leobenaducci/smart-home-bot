@@ -1059,6 +1059,13 @@ check("the button's message goes to Go", A._opencode_engine(_lt(), "ctx\n\n" + _
 check("  and keeps the conversation there", A._opencode_engine(_lt(), "otra cosa") == "go")
 _c = A._opencode_conn(); _c.execute("DELETE FROM seen"); _c.commit(); _c.close()
 check("  a conversation with no pin starts on the local model", A._opencode_engine(_lt(), "otra") == "local")
+for _said in ("retry on Go", "hacelo con Go", "probá en go por favor", "use OpenCode Go",
+              "ctx\n\nintentalo usando Go"):
+    check(f"  asked in words, {_said!r}, goes to Go", A._opencode_asked_for_go(LOGIN, _said), _said)
+for _said in ("let's go", "go ahead and deploy", "ready to go", "give it a go", "golang build",
+              "the Go module", "Mentioned Go earlier\n\nnow fix the bug"):
+    check(f"  but not {_said!r}", not A._opencode_asked_for_go(LOGIN, _said), _said)
+_c = A._opencode_conn(); _c.execute("DELETE FROM seen"); _c.commit(); _c.close()
 
 
 def _tool(pid, tool, status="completed", **inp):
@@ -1157,7 +1164,6 @@ prompt = [kw.get("json") for u, kw in posted if u.endswith("/prompt_async")]
 check("the next attempt goes to Go, the agent's own model", prompt and "model" not in prompt[0], prompt)
 check("  told the local model went first and may have changed files",
       "local model took it first" in prompt[0]["parts"][0]["text"], prompt[0]["parts"][0]["text"][:300])
-check("  and it is the same turn: no button offered after Go", A._retry_on_go_offer(t) == "")
 check("the conversation stays on Go", A._opencode_engine(_lt(), "más") == "go")
 
 _c = A._opencode_conn(); _c.execute("DELETE FROM seen"); _c.commit(); _c.close()
@@ -1183,8 +1189,12 @@ A._studio_holds_card = _saved_holds
 check("a local turn that finishes is not a failure", err is None and not t.get("go"), err)
 check("  and one that has to wait for the Studio's card says so, rather than nothing",
       any(ev.get("hint") == A.t_for(LOGIN, "programmer.waiting_card") for ev in emitted), emitted)
+check("  and, its last step having worked, offers no Go button",
+      t.get("last_step_failed") is False and A._retry_on_go_offer(t) == "" and _label not in t["text"],
+      t["text"])
+t["last_step_failed"] = True
 _offer = A._retry_on_go_offer(t)
-check("  and ends with a button to try it on Go",
+check("  one whose last step failed ends with a button to try it on Go",
       ":::ask" in _offer and _label in _offer and _label in t["text"], _offer)
 A._turn_emit = _saved_emit
 

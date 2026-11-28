@@ -65,7 +65,7 @@ check("with the offers block AFTER the ask rules",
       ask_at >= 0 and offers_at > ask_at,
       "placed first it loses to the rule that says not to ask")
 check("the block names the carry-on option",
-      "Seguir trabajando" in text,
+      "Keep working" in text,
       "the one option every offer must have")
 check("and says the ask rule does not apply to finishing",
       "exception to rule 1" in text,
@@ -97,10 +97,12 @@ added = A._offers_fallback(t)
 check("an opencode turn that ended in prose gets a block appended",
       added.startswith('\n\n:::ask') and t['text'].endswith(':::'),
       "the buttons the agent was asked to end with are still missing")
-check("it always offers to carry on", 'Seguir trabajando' in t['text'])
-check("and to put the work on master", 'Publicar en master' in t['text'])
+check("it always offers to carry on",
+      A.t_for('user1', 'programmer.offer_continue') in t['text'])
+check("and to put the work on master",
+      A.t_for('user1', 'programmer.offer_merge') in t['text'])
 check("no deploy offered for a project this side knows nothing about",
-      'desplegar' not in t['text'],
+      A.t_for('user1', 'programmer.offer_deploy') not in t['text'],
       "offering a deploy with no script to run is a button that fails")
 check("the block was also streamed to the page",
       any(e.get('text') == added for e in t['events']),

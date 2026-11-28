@@ -648,7 +648,7 @@ check("a worktree starts only for a request the portal filed",
       cli.filed(state, "3") and not cli.filed(state, "11") and not cli.filed(state, "x; rm")
       and not cli.filed(tmp / "nada", "3"))
 check("and the refusal says how to get one",
-      "Make it a fix request" in cli.NOT_FILED and "#{rid}" in cli.NOT_FILED)
+      "ask Alfred for it in the chat" in cli.NOT_FILED and "#{rid}" in cli.NOT_FILED)
 
 print("\nwhen the checkout moved on while the fix was made")
 mv_wt = W.start(imp, [lrepo], "15", "luces2")

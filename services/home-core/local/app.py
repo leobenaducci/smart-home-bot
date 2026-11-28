@@ -1448,6 +1448,35 @@ def _writing_day(day):
     return today
 
 
+def _conversation_day(username, day, conv, space=None):
+    """The day a message in conversation *conv* is filed under, when *day* is
+    today: yesterday if the conversation started yesterday and is still going
+    -- its last message there less than CHAT_SESSION_GAP_MS ago -- else *day*.
+
+    A conversation running past midnight used to be cut in two. The reply
+    to a message sent at 00:10 went into the new day's file, so the
+    conversation, opened from the day it started, showed the question with no
+    answer (2026-11-28). Worse, the day is part of the model's session id
+    (`homeweb:<user>:<day>:<conv>`), so the assistant continued in a new,
+    empty session. A conversation keeps its day while it lasts; one picked up
+    again later still files under today, as `_writing_day` says.
+    """
+    try:
+        conv = int(conv or 0)
+        yesterday = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    except (TypeError, ValueError):
+        return day
+    if conv <= 0 or day != _tasks_today().isoformat():
+        return day
+    space = _valid_space(space)
+    with _history_lock((username, yesterday, space)):
+        mine = [m for m in load_user_history(username, yesterday, space) if m.get('conv') == conv]
+    last = max((m.get('ts') or 0 for m in mine), default=0)
+    if last and time.time() * 1000 - last < CHAT_SESSION_GAP_MS:
+        return yesterday
+    return day
+
+
 # --- Chat spaces — "Profesiones" ----------------------------------------------
 # A "space" is a dedicated chat context that shares nothing with the normal
 # conversation: not its history, not its model session. Finanzas was the first —
@@ -2059,7 +2088,7 @@ def _professions_hint_block():
 # had been typed and nothing has to be remembered between turns.
 #
 # Carried on *every* turn, professions and normal chat alike, so it is written
-# to be short — about 190 tokens. The rules that cost the most are the two that
+# to be short — about 210 tokens. The rules that cost the most are the two that
 # stop it being annoying: never ask what you can look up, and never ask twice.
 _ASK_BLOCK = (
     '[Asking without making anybody type]\n'
@@ -2068,6 +2097,8 @@ _ASK_BLOCK = (
     'written. The chat draws it as buttons and answering is one tap.\n'
     '```\n:::ask\nq: Which year group is the guide for?\n- Year 4\n- Year 6\n'
     '- Year 8\n:::\n```\n'
+    'Write it as bare lines, never inside ``` (that fence only marks the '
+    'example): fenced, it shows as text.\n'
     'Rules:\n'
     '1. **Only if it changes what you are going to deliver.** The level of a '
     "piece of material, the format, who it is for. The colour of a heading "
@@ -2110,8 +2141,8 @@ _OFFERS_BLOCK = (
     'a programmer and does not know what to ask for; the buttons are how they '
     'find out. Two to four options, the obvious next thing first, and always one '
     'that carries on:\n'
-    '```\n:::ask\nq: Listo. ¿Sigo?\n- Abrir una vista previa\n- Publicar en master\n'
-    '- Publicar y desplegar\n- Seguir trabajando\n:::\n```\n'
+    '```\n:::ask\nq: Done. Shall I carry on?\n- Open a preview\n- Publish to master\n'
+    '- Publish and deploy\n- Keep working\n:::\n```\n'
     'Only what applies: no preview for something without a page, no deploy for a '
     'project with no deploy script, no merge for work already on master. Say what '
     'you did above the block in plain words; the block is the question, so do not '
@@ -2142,22 +2173,23 @@ def _offers_fallback(turn):
 
     What it offers is only what can be offered honestly from here. Home-core
     cannot see the checkout, so it does not claim to know whether the work is
-    merged; «Publicar en master» goes through `merge_branch`, which answers
+    merged; «Publish to master» goes through `merge_branch`, which answers
     "already there" truthfully when it is. The deploy option appears only when
     the project has a deploy script -- the one fact this side does hold.
-    «Seguir trabajando» is always there; it is the option the person asked for.
+    «Keep working» is always there; it is the option the person asked for.
     """
     if turn.get('backend') != 'opencode' or turn.get('space') not in PROJECT_SPACES:
         return ''
     # Not on Alfred himself: a fix request's turns end with a question of their
-    # own -- "shall I apply it?", "shall I publish?" -- and «Publicar en master»
+    # own -- "shall I apply it?", "shall I publish?" -- and «Publish to master»
     # under an investigation offered the one step it must not take yet.
     if turn.get('project') == IMPROVE_PROJECT:
         return ''
     text = (turn.get('text') or '').rstrip()
     if not text or ':::' in text:
         return ''
-    options = ['Publicar en master']
+    login = turn.get('user')
+    options = [t_for(login, 'programmer.offer_merge')]
     project = turn.get('project')
     if project:
         try:
@@ -2165,9 +2197,10 @@ def _offers_fallback(turn):
         except Exception:                                         # noqa: BLE001
             row = None
         if row and row.get('has_deploy_script'):
-            options.append('Publicar y desplegar')
-    options.append('Seguir trabajando')
-    lines = ['', '', ':::ask', 'q: ¿Sigo?'] + [f'- {o}' for o in options] + [':::']
+            options.append(t_for(login, 'programmer.offer_deploy'))
+    options.append(t_for(login, 'programmer.offer_continue'))
+    lines = (['', '', ':::ask', f"q: {t_for(login, 'programmer.offer_q')}"]
+             + [f'- {o}' for o in options] + [':::'])
     block = '\n'.join(lines)
     with turn['cond']:
         turn['text'] += block
@@ -2599,7 +2632,11 @@ def append_chat_history():
     project = _valid_project(body, _valid_space(body.get('space')))
     if project:
         entry['project'] = project
-    append_user_history(session['user'], entry, body.get('date'), body.get('space'))
+    # The page names today; a conversation still going from yesterday stays
+    # there, where its turn files the reply (`_conversation_day`).
+    day = _conversation_day(session['user'], _valid_day(body.get('date')), entry.get('conv'),
+                            body.get('space'))
+    append_user_history(session['user'], entry, day, body.get('space'))
     return jsonify(ok=True)
 
 
@@ -4188,12 +4225,6 @@ def _render_chat(space=None):
                            # covers values *stored* before that rename; a
                            # comparison in a template is not one of those.
                            has_projects=space in PROJECT_SPACES,
-                           # Whether a conversation here can become a fix
-                           # request: only where the Programmer runs on
-                           # opencode for this person, which is where the
-                           # request's work is done (improve_request_convert).
-                           can_convert=bool(space == OPENCODE_SPACE
-                                            and _opencode_url(session['user'])),
                            # Translated here rather than printed raw. The
                            # titles in CHAT_SPACES are English because English
                            # is this stack's source language; what a household
@@ -6625,6 +6656,7 @@ def chat_send():
         conv_req = int(body.get('conv') or 0)
     except (TypeError, ValueError):
         conv_req = 0
+    day = _conversation_day(username, day, conv_req, space)
     conv, _ = _conv_resolve(username, day, requested=conv_req if conv_req > 0 else None,
                             space=space)
 
@@ -6738,6 +6770,7 @@ def _queue_conv(username, body):
         conv = 0
     if conv <= 0:
         conv = _conv_peek(username, day, space) or 0
+    day = _conversation_day(username, day, conv, space)
     return day, conv, space, _conv_chat_id(username, day, conv, space)
 
 
@@ -7361,13 +7394,27 @@ def _opencode_on_go(username, conv, pin=False):
     return _opencode_seen(key) is not None
 
 
+# The person asking for Go in their own words. The chat offers a "Retry on
+# OpenCode Go" button only under a local answer whose last step failed
+# (`_retry_on_go_offer`, 2026-11-28); otherwise asking is typing it: "retry on Go",
+# "hacelo con Go", "use OpenCode Go". Narrow on purpose -- "on/with/con/en Go",
+# never a bare "go", which is English for half the messages anybody sends.
+_ASKED_GO_RE = re.compile(
+    r'\bopencode[\s-]*go\b|\b(?:on|with|using|via|con|en|por|usando)\s+go\b', re.I)
+
+
 def _opencode_asked_for_go(username, msg_content):
-    """Whether this message is the "Retry on Go" button's."""
+    """Whether this message asks for Go: in words, or the old button's label,
+    which conversations from before still have on screen to tap."""
     if isinstance(msg_content, list):
         msg_content = ' '.join(p.get('text') or '' for p in msg_content if isinstance(p, dict))
     said = (msg_content or '').strip()
-    return any(said.endswith(label) for label in
-               {t_for(username, 'programmer.retry_go'), t_for('', 'programmer.retry_go')} if label)
+    # A message carries the handover and context ahead of what was typed: only
+    # its last paragraph is the person's.
+    typed = said.rsplit('\n\n', 1)[-1]
+    return bool(_ASKED_GO_RE.search(typed)) or any(
+        said.endswith(label) for label in
+        {t_for(username, 'programmer.retry_go'), t_for('', 'programmer.retry_go')} if label)
 
 
 def _studio_card():
@@ -7577,10 +7624,13 @@ def _local_failed(turn, base, why, reason):
 
 
 def _retry_on_go_offer(turn):
-    """A local turn that finished is offered again on Go, as a button: a model
-    that answers wrongly without erring is the failure no watch catches, and the
-    person reading it is the one who can tell."""
-    if turn.get('engine') != 'local' or turn.get('cancelled') or _go_is_out():
+    """A local turn whose last step failed is offered again on Go, as a
+    button. Only then (2026-11-28): under every answer it was a way to spend
+    Go that nobody had asked for, and a turn that ended on a failed command is
+    the one where the person, reading it, most likely wants another go at it.
+    Otherwise Go is had by asking (`_ASKED_GO_RE`)."""
+    if (turn.get('engine') != 'local' or turn.get('cancelled') or _go_is_out()
+            or not turn.get('last_step_failed')):
         return ''
     username = turn['user']
     block = '\n'.join(['', '', ':::ask', f"q: {t_for(username, 'programmer.retry_go_q')}",
@@ -8313,16 +8363,12 @@ def _improve_conversation(username, conv):
         conn.close()
 
 
-def _improve_prompt(row, username=None, converted=False):
+def _improve_prompt(row, username=None):
     """What the Programmer is asked, for the person to read and send.
 
     The rules are in the request rather than trusted to the agent's prompt,
     because this is the text the person reviews before sending: what it says
-    it will do is what they are agreeing to.
-
-    *converted*: the request was made from a Programmer conversation already
-    under way (`improve_request_convert`), so the conversation above is its
-    context and the person, not Alfred, said what it is about."""
+    it will do is what they are agreeing to."""
     rid, problem, context = row
     tool = f'{IMPROVE_DIR}/bin/improve' if IMPROVE_DIR else './home-stack improve'
     user = find_user(username) if username else None
@@ -8334,14 +8380,8 @@ def _improve_prompt(row, username=None, converted=False):
              f"and each plugin, with what each provides; recent turns, redacted, "
              f"are in `{IMPROVE_DIR}/inbox/`." if IMPROVE_DIR else
              "Find which repository this belongs to: the stack, or one of its plugins.")
-    lines = [f"Fix request #{rid}, " + ("made from this conversation:" if converted
-                                         else "asked of Alfred:"), "",
+    lines = [f"Fix request #{rid}, asked of Alfred:", "",
              *[f"> {ln}" for ln in problem.splitlines() or [problem]], ""]
-    if converted:
-        lines += ["Everything above in this conversation is its context. From here on it is "
-                  "this fix request, and the rules below apply to it. Anything already changed "
-                  "outside the request's worktree is not part of the fix: make it again there.",
-                  ""]
     if context:
         lines += ["What Alfred had when it was asked -- leads to check, not facts. Alfred "
                   "cannot read a skill's own environment or its code, so part of this may be "
@@ -8362,8 +8402,7 @@ def _improve_prompt(row, username=None, converted=False):
                  "environment is not the assistant's.", ""] if container else []),
               "The house's settings are on the admin page; ask me for a value rather than "
               "reading its files, which are refused.", "",
-              ("If what we worked out above is not yet a proposal, investigate first -- "
-               "change nothing:" if converted else "First, investigate only -- change nothing:"),
+              "First, investigate only -- change nothing:",
               "1. Check each claim above against the running system (the container's "
               "environment, the skill's code, the service answering) and say which held.",
               "2. Find the cause. Then tell me the cause, where it lives (which repository, "
@@ -8449,91 +8488,6 @@ def _improve_similar(a, b):
     wa = set(re.findall(r'\w{4,}', (a or '').lower()))
     wb = set(re.findall(r'\w{4,}', (b or '').lower()))
     return bool(wa and wb) and len(wa & wb) / len(wa | wb) >= 0.3
-
-
-def _improve_into(username, rid, prompt, day, conv):
-    """Put request *rid*'s opening message into the Programmer conversation
-    (*day*, *conv*) that already exists, behind whatever is running there, and
-    record the conversation as the request's. (day, conv), or None when it
-    could not be queued."""
-    try:
-        append_user_history(username, {'role': 'user', 'text': prompt,
-                                       'ts': int(time.time() * 1000), 'conv': conv},
-                            day, OPENCODE_SPACE)
-        chat_id = _conv_chat_id(username, day, conv, OPENCODE_SPACE)
-        if not _queue_add(chat_id, _queue_item(username, day, conv, OPENCODE_SPACE, prompt, [], [],
-                                               project=IMPROVE_PROJECT)):
-            raise RuntimeError("that conversation's queue is full")
-        _queue_advance(username, chat_id)
-    except Exception as exc:  # noqa: BLE001
-        app.logger.warning('improve: #%s not started in %s/%s: %s', rid, day, conv, exc)
-        return None
-    conn = _improve_conn()
-    try:
-        conn.execute("UPDATE improve_requests SET status = 'investigating', day = ?, conv = ? "
-                     'WHERE id = ?', (day, conv, rid))
-        conn.commit()
-    finally:
-        conn.close()
-    return day, conv
-
-
-@app.route('/improve/api/requests/convert', methods=['POST'])
-@api_login_required
-def improve_request_convert():
-    """Make the Programmer conversation the person is in a fix request.
-
-    For work that started as an ordinary conversation -- "why is the lights
-    skill slow?" typed straight into the Programmer -- and turned out to be a
-    fix. In place, not a new conversation seeded with a summary: the opencode
-    session keeps what it already found, and one issue stays one chat. From
-    the next turn it carries the request's number, its rules and its gates,
-    like a request Alfred filed.
-    """
-    username = session['user']
-    body = request.get_json(silent=True) or {}
-    problem = str(body.get('problem') or '').strip()[:IMPROVE_TEXT_MAX]
-    if not problem:
-        return jsonify(error='say what the issue is: problem is empty'), 400
-    try:
-        conv = int(body.get('conv') or 0)
-    except (TypeError, ValueError):
-        conv = 0
-    if conv <= 0:
-        return jsonify(error='no conversation'), 400
-    if not _opencode_url(username):
-        return jsonify(ok=False, error='the Programmer does not run on opencode for this '
-                       'member, so there is nowhere to work on a fix.'), 409
-    # One of this person's Programmer conversations, with something in it:
-    # the day the page has open, where its messages are filed.
-    asked = _valid_day(body.get('date'))
-    if not any(m.get('conv') == conv
-               for m in load_user_history(username, asked, OPENCODE_SPACE)):
-        return jsonify(error='no such conversation'), 404
-    conn = _improve_conn()
-    try:
-        row = conn.execute('SELECT id FROM improve_requests WHERE username = ? AND conv = ?',
-                           (username, conv)).fetchone()
-        if row:
-            return jsonify(ok=False, id=row[0],
-                           error=f'this conversation is already fix request #{row[0]}'), 409
-        # Its own origin, so dedupe never takes it for another request made
-        # without one, and "publish the last fix" from an Alfred chat never
-        # reaches it.
-        rid = conn.execute('INSERT INTO improve_requests (username, created_at, problem, context, '
-                           'origin) VALUES (?,?,?,?,?)',
-                           (username, int(time.time()), problem, '',
-                            f'programmer:{conv}')).lastrowid
-        conn.commit()
-    finally:
-        conn.close()
-    # Written today, like anything sent now (`_writing_day`): the same day a
-    # message the person typed in this conversation would be filed under.
-    day = _writing_day(body.get('date'))
-    started = _improve_into(username, rid,
-                            _improve_prompt((rid, problem, ''), username, converted=True),
-                            day, conv)
-    return jsonify(ok=True, id=rid, investigating=bool(started))
 
 
 def _improve_card(username, rid, started):
@@ -8924,6 +8878,8 @@ def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key
                            turn['id'], username)
         return ('opencode stopped answering part way through -- its server went '
                 'away mid-turn. Nothing was lost; ask again.'), True
+    if watch:
+        turn['last_step_failed'] = watch.errors > 0
     if watch and watch.at_end(turn['text']):
         return _local_failed(turn, base, watch.why, watch.reason)
     return None, False
@@ -9004,8 +8960,8 @@ def _turn_attempt_opencode(turn, msg_content):
         if engine == 'go' and (turn.get('escalated') or asked_go):
             note = (f"this house's local model took it first and {turn['escalated']}, so it was "
                     "stopped" if turn.get('escalated') else
-                    "the person pressed \"Retry on OpenCode Go\": the local model's last answer did "
-                    "not do, so redo their previous request yourself")
+                    "the person asked for OpenCode Go: if their message is only that, the local "
+                    "model's last answer did not do, so redo their previous request yourself")
             msg_content = (f"[Note from HomeCore: {note}. It may have changed files -- check the "
                            "worktree (git status, git diff) before relying on anything.]\n\n"
                            + msg_content)
@@ -9228,6 +9184,8 @@ def _turn_attempt_opencode(turn, msg_content):
                            turn['id'], username)
         return ('opencode stopped answering part way through -- its server went '
                 'away mid-turn. Nothing was lost; ask again.'), True
+    if watch:
+        turn['last_step_failed'] = watch.errors > 0
     if watch and not turn['cancelled'] and watch.at_end(turn['text']):
         return _local_failed(turn, base, watch.why, watch.reason)
     return None, False
