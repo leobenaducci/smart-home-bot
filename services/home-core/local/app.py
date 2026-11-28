@@ -4225,12 +4225,6 @@ def _render_chat(space=None):
                            # covers values *stored* before that rename; a
                            # comparison in a template is not one of those.
                            has_projects=space in PROJECT_SPACES,
-                           # Whether a conversation here can become a fix
-                           # request: only where the Programmer runs on
-                           # opencode for this person, which is where the
-                           # request's work is done (improve_request_convert).
-                           can_convert=bool(space == OPENCODE_SPACE
-                                            and _opencode_url(session['user'])),
                            # Translated here rather than printed raw. The
                            # titles in CHAT_SPACES are English because English
                            # is this stack's source language; what a household

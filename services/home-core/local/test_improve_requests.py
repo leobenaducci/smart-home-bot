@@ -345,10 +345,9 @@ check("a fix request's conversation shows the special project, locked, and sends
       "return m.role === 'user' && /^Fix request #\\d+/.test(m.text || '');" in page
       and "if (fixConv) return IMPROVE_PROJECT;" in page and "markFixConversation(msgs);" in page
       and "markFixConversation([]);" in page and "var IMPROVE_PROJECT = 'alfred-self';" in page)
-check("a conversation made one partway through counts too, and the button to do it hides",
-      "fixConv = (msgs || []).some(" in page
-      and "convertBtn.hidden = fixConv || !(msgs || []).length;" in page
-      and "'/improve/api/requests/convert'" in page)
+check("a conversation made one partway through counts too", "fixConv = (msgs || []).some(" in page)
+check("and the Programmer has no button to make one", "convert-btn" not in page
+      and "'/improve/api/requests/convert'" not in page)
 check("the page and the server name the special project the same", A.IMPROVE_PROJECT == "alfred-self")
 check("which it opens when the investigation started", "a.href += '?date=' + fields.date + '&conv=' + fields.conv" in page)
 check("which becomes ?improve= on the Programmer's link", "a.href += '?improve=' + fields.request" in page)
