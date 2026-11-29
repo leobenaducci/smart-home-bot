@@ -68,7 +68,7 @@ TOOLS = [
             "(covers, value 0-100); target_temperature (climate, value in degrees); identify (blinks "
             "it and leaves it as it was, to tell which lamp is which). Answers with the state "
             "each device ended in. When a request could mean more than one device ('turn off "
-            "Leo's light'), look at their state in `find` first: if exactly one of them is on, "
+            "Tomi's light'), look at their state in `find` first: if exactly one of them is on, "
             "switch that one and name it; if several are, ask which; if none is, say they are "
             "already off. The same, the other way round, for turning on."),
         "inputSchema": {
