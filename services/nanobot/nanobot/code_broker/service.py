@@ -168,9 +168,13 @@ class Broker:
     async def handle_branch(self, request: web.Request) -> web.Response:
         user = self.authenticate(request)
         slug = request.match_info["slug"]
-        await self._registry(f"{self.users[user]}/{slug}")
-        name = (await self._body(request)).get("name", "")
-        return web.json_response(await branch(self.workspace, user, slug, name))
+        body = await self._registry(f"{self.users[user]}/{slug}")
+        asked = await self._body(request)
+        base = str(asked.get("base") or "")
+        return web.json_response(await branch(
+            self.workspace, user, slug, asked.get("name", ""), base=base,
+            credential=(Credential(body.get("auth_kind", "none"), body.get("auth_secret", ""),
+                                   body.get("auth_user", "")) if base else None)))
 
     async def handle_commit(self, request: web.Request) -> web.Response:
         user = self.authenticate(request)

@@ -329,6 +329,64 @@ async def test_a_branch_name_that_is_not_one_is_refused(workspace, origin, name)
     assert exc.value.status == 400
 
 
+@pytest.mark.asyncio
+async def test_a_branch_can_start_from_a_remote_branch_ahead_of_the_trunk(workspace, origin):
+    """A project whose work starts from `staging`, far ahead of `master` (2026-11-28)."""
+    def run(*a):
+        return subprocess.run(a, cwd=origin, check=True, capture_output=True, text=True).stdout
+    path = await _clone(workspace, origin)
+    run("git", "switch", "-qc", "staging")
+    (origin / "staging.txt").write_text("ahead\n", encoding="utf-8")
+    run("git", "add", "-A")
+    run("git", "commit", "-qm", "on staging")
+    ahead = run("git", "rev-parse", "--short", "HEAD").strip()
+    run("git", "switch", "-q", "main")
+    out = await branch(workspace, "user2", "proj", "arreglo", base="staging",
+                       credential=Credential("none", ""))
+    assert out["action"] == "created" and out["base"] == "origin/staging"
+    assert out["branch"] == "alfred/arreglo" and out["head"] == ahead
+    assert (path / "staging.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_origin_slash_is_the_same_base(workspace, origin):
+    subprocess.run(["git", "branch", "staging"], cwd=origin, check=True)
+    await _clone(workspace, origin)
+    out = await branch(workspace, "user2", "proj", "otra", base="origin/staging",
+                       credential=Credential("none", ""))
+    assert out["base"] == "origin/staging"
+
+
+@pytest.mark.asyncio
+async def test_a_base_the_remote_does_not_have_is_a_404(workspace, origin):
+    await _clone(workspace, origin)
+    with pytest.raises(BrokerError) as exc:
+        await branch(workspace, "user2", "proj", "x", base="staging",
+                     credential=Credential("none", ""))
+    assert exc.value.status == 404
+
+
+@pytest.mark.asyncio
+async def test_a_base_never_moves_onto_an_existing_branch(workspace, origin):
+    subprocess.run(["git", "branch", "staging"], cwd=origin, check=True)
+    await _clone(workspace, origin)
+    await branch(workspace, "user2", "proj", "ya")
+    with pytest.raises(BrokerError) as exc:
+        await branch(workspace, "user2", "proj", "ya", base="staging",
+                     credential=Credential("none", ""))
+    assert exc.value.status == 409
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("base", ["--upload-pack=x", "a..b", "con espacio"])
+async def test_a_base_that_is_not_a_branch_name_is_refused(workspace, origin, base):
+    await _clone(workspace, origin)
+    with pytest.raises(BrokerError) as exc:
+        await branch(workspace, "user2", "proj", "x", base=base,
+                     credential=Credential("none", ""))
+    assert exc.value.status == 400
+
+
 # --- commit -----------------------------------------------------------------
 
 @pytest.mark.asyncio

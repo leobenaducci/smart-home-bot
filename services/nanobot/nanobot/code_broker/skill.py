@@ -218,9 +218,11 @@ def project_status(project=None, slug=None, **kw):
 # round names the branch after the project and sends the branch name as the
 # slug, and the broker answers 404 for a project nobody has. That is the same
 # wasted turn `_slug` was added to prevent, so it is worth the extra word.
-def branch(name, project=None, slug=None, **kw):
-    """Crear una rama (o moverse a ella si ya existe) y quedarse ahí."""
-    return _call("POST", f"/v1/projects/{_slug(project, slug)}/branch", {"name": name})
+def branch(name, project=None, slug=None, base=None, **kw):
+    """Crear una rama (o moverse a ella si ya existe) y quedarse ahí.
+    base: la rama remota de la que sale (p. ej. "staging"); sin base, del trunk."""
+    return _call("POST", f"/v1/projects/{_slug(project, slug)}/branch",
+                 {"name": name, **({"base": base} if base else {})})
 
 
 def commit(message, project=None, slug=None, **kw):
