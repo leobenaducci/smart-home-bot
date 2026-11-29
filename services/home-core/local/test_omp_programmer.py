@@ -1,0 +1,256 @@
+"""The Programmer's local-model turns on omp (oh-my-pi), through omp-serve.
+
+Run: python local/test_omp_programmer.py   (needs Flask; skips loudly without it)
+
+Go stays on opencode; only a turn the local model takes goes to the member's
+omp-serve (deploy/host/omp-serve.py), which streams frames it has already
+normalised. What would fail quietly if it were wrong:
+
+- **Which turns go there.** Only local ones, only with the harness switched to
+  omp, only for a member with an omp-serve of their own, and only while it
+  answers. Anything else is the opencode turn it always was.
+- **The watch.** A local turn going nowhere is handed to Go on the signs
+  `_LocalWatch` counts. omp's tool frames have to reach it in the shape it
+  reads, or a stuck model runs until somebody notices.
+- **Stopping.** Closing the stream does not stop omp; the abort has to be sent,
+  on a cancel and on a handover alike.
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+SRC = os.path.dirname(os.path.abspath(__file__))
+
+try:
+    import flask  # noqa: F401
+except ImportError:
+    print("SKIP: Flask is not installed here — run this where app.py can import.")
+    raise SystemExit(0)
+
+tmp = tempfile.mkdtemp(prefix="homecore-omp-")
+dst = os.path.join(tmp, "local")
+shutil.copytree(SRC, dst, ignore=shutil.ignore_patterns(
+    "__pycache__", "backup_data", "history", "certs"))
+os.makedirs(os.path.join(dst, "backup_data"), exist_ok=True)
+_repo_i18n = os.path.join(SRC, "..", "..", "..", "i18n")
+if not os.path.isdir(os.path.join(dst, "i18n")) and os.path.isdir(_repo_i18n):
+    shutil.copytree(_repo_i18n, os.path.join(dst, "i18n"))
+os.chdir(dst)
+
+OMP = "http://127.0.0.1:4196"
+os.environ.update(SECRET_KEY="t" * 32, PROXY_SHARED_SECRET="p" * 32, DEBUG_API_KEY="d" * 32,
+                  OPENCODE_SERVERS="user1=http://127.0.0.1:4096",
+                  OPENCODE_WORKSPACE_ROOT="/state/nanobot-code-workspace",
+                  OPENCODE_API="v2", OPENCODE_PASSWORD="pw",
+                  OPENCODE_FALLBACK="home/model.gguf", OPENCODE_LOCAL_FIRST="1",
+                  PROGRAMMER_LOCAL_HARNESS="omp", OMP_SERVERS=f"user1={OMP}", OMP_PASSWORD="op")
+LOGIN, MEMBER = "999000111", "user1"
+with open(os.path.join(dst, "users.json"), "w", encoding="utf-8") as f:
+    f.write(json.dumps([{"username": LOGIN, "member": MEMBER, "nanobot_id": 2},
+                        {"username": "999000222", "member": "user2", "nanobot_id": 3}]))
+
+sys.path.insert(0, dst)
+import app as A  # noqa: E402
+
+failures = []
+
+
+def check(label, cond, detail=""):
+    print(f"  {'PASS' if cond else 'FAIL'}  {label}{'' if cond else '  <- ' + str(detail)[:600]}")
+    if not cond:
+        failures.append(label)
+
+
+class FakeResp:
+    def __init__(self, ok=True, status=200, payload=None, lines=None):
+        self.ok, self.status_code = ok, status
+        self._payload, self._lines = payload or {}, lines or []
+
+    def json(self):
+        return self._payload
+
+    def raise_for_status(self):
+        if not self.ok:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+    def iter_lines(self):
+        yield from self._lines
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+
+class Fake:
+    """`requests` for one turn: omp-serve's answers, and a record of every call."""
+
+    def __init__(self, frames=(), health=True, turn_status=200, last=None):
+        self.frames, self.health, self.turn_status, self.last = frames, health, turn_status, last
+        self.calls = []
+
+    def get(self, url, **kw):
+        self.calls.append(("GET", url, kw))
+        if url.endswith("/v1/health"):
+            return FakeResp(payload={"healthy": self.health})
+        if url.endswith("/v1/last"):
+            return FakeResp(payload=self.last or {"text": "", "busy": False})
+        if url.endswith("/api/event"):
+            return FakeResp(lines=[])
+        return FakeResp(payload={"data": {"id": "ses_x"}})
+
+    def post(self, url, **kw):
+        self.calls.append(("POST", url, kw))
+        if url.endswith("/v1/turn"):
+            if self.turn_status != 200:
+                return FakeResp(ok=False, status=self.turn_status, payload={"error": "busy"})
+            return FakeResp(lines=[json.dumps(f).encode() for f in self.frames])
+        return FakeResp(payload={"data": {"id": "ses_x"}})
+
+    def to(self, suffix, method="POST"):
+        return [kw for m, u, kw in self.calls if m == method and u.endswith(suffix)]
+
+
+emitted = []
+A._turn_emit = lambda t, ev: emitted.append(ev)
+A._studio_card = lambda: {}
+A._studio_rendering = lambda: False
+
+
+def run(frames=(), turn=None, **kw):
+    emitted.clear()
+    A._omp_health.clear()
+    A.requests = Fake(frames, **kw)
+    t = turn or A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:dev", "2026-09-02", None,
+                            "programmer")
+    t["backend"] = "opencode"
+    return t, A._turn_attempt_opencode(t, "fix the test"), A.requests
+
+
+def steps(kind):
+    return [e["step"] for e in emitted if "step" in e and e["step"].get("type") == kind]
+
+
+GOOD = [
+    {"type": "thinking", "delta": "Let me look."},
+    {"type": "tool", "id": "c1", "name": "read", "args": {"path": "proj/app.py"}},
+    {"type": "result", "id": "c1", "name": "read", "error": False, "output": "1:def f(): pass"},
+    {"type": "tool", "id": "c2", "name": "edit", "args": {"input": "[proj/app.py#0F46]\nPUT 1.:\n+x"}},
+    {"type": "result", "id": "c2", "name": "edit", "error": False, "output": "[proj/app.py#11AA]"},
+    {"type": "tool", "id": "c3", "name": "mcp__alfred_commit_changes", "args": {"project": "proj"}},
+    {"type": "result", "id": "c3", "name": "mcp__alfred_commit_changes", "error": False,
+     "output": "{\"action\": \"committed\"}"},
+    {"type": "step"},
+    {"type": "text", "delta": "Fixed it"},
+    {"type": "text", "delta": " and committed."},
+    {"type": "end", "status": "completed"},
+]
+
+print("a local turn runs on omp")
+t, (err, retry), fake = run(GOOD)
+check("it ends cleanly", err is None and retry is False, (err, retry))
+sent = fake.to("/v1/turn")
+check("it went to this member's omp-serve, with its password", sent and sent[0]["auth"] == ("omp", "op")
+      and fake.calls[[c[1] for c in fake.calls].index(OMP + "/v1/turn")][1] == OMP + "/v1/turn", sent)
+check("keyed on the local engine's own conversation key",
+      sent and sent[0]["json"]["key"] == A.OPENCODE_LOCAL_PREFIX + t["chat_id"], sent)
+check("and the message reaches it", sent and sent[0]["json"]["text"].endswith("fix the test"), sent)
+check("no opencode session was made for it",
+      not [u for m, u, _ in fake.calls if "127.0.0.1:4096" in u], [u for _, u, _ in fake.calls])
+check("the answer is the text, the step break kept out of it", t["text"] == "Fixed it and committed.",
+      t["text"])
+check("the turn knows which harness ran it", t["harness"] == "omp" and t["engine"] == "local", t)
+tool_steps = steps("tool")
+check("each call is a step: read, edit, commit_changes (no mcp__ prefix)",
+      [s["name"] for s in tool_steps] == ["read", "edit", "commit_changes"], tool_steps)
+check("the edit says which file, though omp names it only in the hunk header",
+      "app.py" in (tool_steps[1].get("detail") or ""), tool_steps[1])
+check("its thinking is a note beside the steps, not the answer",
+      steps("note") and "Let me look." in steps("note")[0]["text"] and "Let me" not in t["text"],
+      steps("note"))
+check("the person is told the local model is answering",
+      any("hint" in e for e in emitted), emitted[:3])
+
+print("\na refusal from the guard is a failed step the model can read")
+t, (err, retry), fake = run([
+    {"type": "tool", "id": "g1", "name": "bash", "args": {"command": "cat /etc/hostname"}},
+    {"type": "result", "id": "g1", "name": "bash", "error": True,
+     "output": "refused: /etc/hostname is outside your workspace."},
+    {"type": "text", "delta": "That file is outside my workspace."},
+    {"type": "end", "status": "completed"}])
+res = steps("result")
+check("shown failed, with the reason", res and res[0]["ok"] is False
+      and "outside your workspace" in (res[0].get("output") or res[0].get("summary") or ""), res)
+check("and one refusal does not end the turn", err is None, err)
+check("a turn whose last step failed is offered Go again", t.get("last_step_failed") is True, t)
+
+print("\na local turn going nowhere is handed to Go, and omp is stopped")
+failing = []
+for i in range(A.LOCAL_ERROR_LIMIT + 2):
+    failing += [{"type": "tool", "id": f"x{i}", "name": "bash", "args": {"command": f"make {i}"}},
+                {"type": "result", "id": f"x{i}", "name": "bash", "error": True, "output": "boom"}]
+failing.append({"type": "end", "status": "completed"})
+t, (err, retry), fake = run(failing)
+check("the turn is handed over, to be retried on Go", retry is True and t.get("go") is True, (err, t))
+check("after the failures it counts, not before", len(steps("tool")) == A.LOCAL_ERROR_LIMIT,
+      len(steps("tool")))
+check("omp is told to stop", fake.to("/v1/abort") and fake.to("/v1/abort")[0]["json"]["key"]
+      == A.OPENCODE_LOCAL_PREFIX + t["chat_id"], fake.calls[-3:])
+A._opencode_on_go(LOGIN, t.get("conv"), pin=False)
+
+print("\nomp failing, or going away")
+t, (err, retry), fake = run([{"type": "end", "status": "error", "message": "model server 500"}])
+check("an error end is the local model failing, so Go takes it", retry is True and t.get("go") is True,
+      (err, t))
+A._opencode_on_go(LOGIN, t.get("conv"), pin=False)
+t, (err, retry), fake = run([{"type": "text", "delta": "Half"}])
+check("a stream that stops without an end is retried", retry is True and "part way" in (err or ""),
+      (err, retry))
+t, (err, retry), fake = run(turn_status=503)
+check("omp-serve refusing the turn (no guard, no omp) hands it to Go",
+      retry is True and t.get("go") is True, (err, t))
+A._opencode_on_go(LOGIN, t.get("conv"), pin=False)
+
+print("\na turn already running for the conversation is waited for, not doubled")
+t, (err, retry), fake = run(turn_status=409, last={"text": "The earlier answer.", "busy": False})
+check("its answer is taken", err is None and "The earlier answer." in t["text"], (err, t["text"]))
+
+print("\ncancelling stops omp too")
+t = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:dev", "2026-09-02", None, "programmer")
+t.update(backend="opencode", harness="omp", oc_key=A.OPENCODE_LOCAL_PREFIX + t["chat_id"])
+A.requests = Fake()
+A._turn_cancel(t)
+check("the abort is sent for its key", A.requests.to("/v1/abort")
+      and A.requests.to("/v1/abort")[0]["json"]["key"] == t["oc_key"], A.requests.calls)
+
+print("\nwhen the turn does not go to omp")
+t, _, fake = run(GOOD, health=False)
+check("omp-serve not answering: the local turn runs on opencode", not fake.to("/v1/turn")
+      and t["harness"] == "opencode", [u for _, u, _ in fake.calls])
+A.PROGRAMMER_LOCAL_HARNESS = "opencode"
+t, _, fake = run(GOOD)
+check("the harness switched to opencode: no omp at all",
+      not [u for _, u, _ in fake.calls if u.startswith(OMP)], [u for _, u, _ in fake.calls])
+A.PROGRAMMER_LOCAL_HARNESS = "omp"
+_saved = A.OPENCODE_LOCAL_FIRST
+A.OPENCODE_LOCAL_FIRST = False
+t, _, fake = run(GOOD)
+check("a Go turn is opencode's, whatever the harness", t["engine"] == "go"
+      and not [u for _, u, _ in fake.calls if u.startswith(OMP)], [u for _, u, _ in fake.calls])
+A.OPENCODE_LOCAL_FIRST = _saved
+other = A._turn_new("999000222", "homeweb:999000222:2026-09-02:dev", "2026-09-02", None, "programmer")
+check("a member without an omp-serve of their own is never sent to somebody else's",
+      A._omp_url("999000222") == "", A._omp_url("999000222"))
+
+shutil.rmtree(tmp, ignore_errors=True)
+print()
+if failures:
+    print(f"{len(failures)} FAILED: " + ", ".join(failures))
+    sys.exit(1)
+print("all checks passed")
