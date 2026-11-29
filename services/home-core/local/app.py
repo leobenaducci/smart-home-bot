@@ -7567,7 +7567,7 @@ def _opencode_engine(turn, msg_content=''):
 
     Local first means Go is spent **only when the person asks for it**, in this
     message: in words (`_ASKED_GO_RE`) or with the "Retry on OpenCode Go"
-    button. Nothing else reaches it (Leo, 2026-11-29). Before, Go also took a
+    button. Nothing else reaches it (2026-11-29). Before, Go also took a
     turn when the local model's watch called it stuck, every later turn of
     that conversation (a pin), and any turn while the Studio rendered -- and
     the watch once called a forty-command build stuck and handed a Linux port
