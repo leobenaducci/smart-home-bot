@@ -9460,6 +9460,8 @@ def _turn_attempt_opencode(turn, msg_content):
                                omp_base)
             omp_base = ''
         turn['harness'] = 'omp' if omp_base else 'opencode'
+        # Named in the chat's step box, which said "opencode" for every turn.
+        _turn_emit(turn, {'harness': turn['harness']})
         made = []
         session_id = (None if omp_base else
                       _opencode_session(base, turn['oc_key'], directory, made,

@@ -166,6 +166,8 @@ check("no opencode session was made for it",
 check("the answer is the text, the step break kept out of it", t["text"] == "Fixed it and committed.",
       t["text"])
 check("the turn knows which harness ran it", t["harness"] == "omp" and t["engine"] == "local", t)
+check("and tells the page, whose step box said opencode for every turn",
+      {"harness": "omp"} in emitted, emitted[:4])
 tool_steps = steps("tool")
 check("each call is a step: read, edit, commit_changes (no mcp__ prefix)",
       [s["name"] for s in tool_steps] == ["read", "edit", "commit_changes"], tool_steps)
