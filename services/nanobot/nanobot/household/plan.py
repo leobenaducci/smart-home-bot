@@ -93,6 +93,20 @@ class TurnPlan:
     acts: set[int] = field(default_factory=set)
     # household (A4b): the step stopped mid-way at the time limit, if any.
     interrupted: int | None = None
+    # Changes a read-only step tried and was refused, by step, until a run of
+    # that step with it in acts goes through. Named again when the answer is
+    # due: on 2026-11-29 the planner was told "Not done", gave up on the plan
+    # and told the person the chores were split, and nothing had changed.
+    refused: dict[int, list[str]] = field(default_factory=dict)
+
+    def not_made(self) -> str:
+        """The refused changes still standing, for the planner, or ''."""
+        left = [f"step {k}: {', '.join(v)}" for k, v in sorted(self.refused.items()) if v]
+        if not left:
+            return ""
+        return ("\n\nNOT MADE -- these changes were refused and nothing ran them since: "
+                + "; ".join(left) + ". Tell the person plainly that they were not made. "
+                "Do not say or imply they were.")
 
     def remaining(self) -> list[tuple[int, str]]:
         return [(i, s) for i, s in enumerate(self.steps, 1) if i not in self.done]
@@ -188,10 +202,21 @@ class PlanTool(Tool):
             return "There is no plan in this turn: just do the request."
         if action == "set":
             clean = [str(s).strip()[:200] for s in (steps or []) if str(s).strip()][:MAX_STEPS]
+            if not clean and acts and plan.steps:
+                # Only the acts: the refusal says "set the plan again with step
+                # N in acts", and a model reads that as sending just the acts.
+                # Refusing it threw them away, and the next run was refused
+                # again (2026-11-29).
+                plan.acts = {int(a) for a in acts
+                             if isinstance(a, int) and 1 <= a <= len(plan.steps)}
+                await self._say(plan, "set")
+                named = ", ".join(str(a) for a in sorted(plan.acts)) or "none"
+                return (f"Steps unchanged; the steps that may change something are now: {named}. "
+                        f"Run them again (action=run).")
             if not clean:
                 return "Give the steps: a list of 1 to 10 short strings."
             granted_before = len(plan.steps)
-            plan.steps, plan.done = clean, {}
+            plan.steps, plan.done, plan.refused = clean, {}, {}
             plan.acts = {int(a) for a in (acts or [])
                          if isinstance(a, int) and 1 <= a <= len(clean)}
             self._grant(plan, plan.per_step * max(0, len(clean) - granted_before))
@@ -215,12 +240,16 @@ class PlanTool(Tool):
             await self._say(plan, "done")
             left = plan.remaining()
             if not left:
-                return "Every step is done. Write the answer for the person now."
+                return "Every step is done. Write the answer for the person now." + plan.not_made()
             if time.monotonic() - plan.started > plan.limit_s:
                 plan.handoff = True
                 return TIME_UP
             nxt, text = left[0]
-            return f"Step {step} done. Next: step {nxt}, {text}."
+            warn = ""
+            if plan.refused.get(step):
+                warn = (f" Step {step}'s change was refused and has not been made "
+                        f"({', '.join(plan.refused[step])}): marking it done does not make it.")
+            return f"Step {step} done.{warn} Next: step {nxt}, {text}."
         if action == "run":
             if not plan.steps:
                 return "Set the steps first (action=set)."
@@ -271,13 +300,14 @@ class PlanTool(Tool):
             plan.results[step] = text[:3000]
             plan.by[step] = str(res.get("by") or "")
             plan.tools[step] = list(res.get("tools") or [])[:20]
+            plan.refused[step] = list(res.get("refused") or [])
             plan.done[step] = text.splitlines()[0][:160]
             await self._say(plan, "done")
             left = plan.remaining()
             nxt = (f"Next: step {left[0][0]}, {left[0][1]}." if left
                    else "Every step is done: write the answer for the person now. Say only "
                         "what the steps actually did -- nothing was tested or checked "
-                        "unless a step's tools did it.")
+                        "unless a step's tools did it." + plan.not_made())
             # A step that called nothing produced reasoning, not data: the
             # planner must know before it passes it on as fact.
             unchecked = ("" if plan.tools.get(step) else

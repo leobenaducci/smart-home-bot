@@ -327,7 +327,8 @@ def make_executor(loop: Any, plan: Any, *, request: str, preamble: str, fallback
                      f"something -- {', '.join(dict.fromkeys(refused))}. If the person "
                      f"asked for that, set the plan again with step {k} in acts; if not, "
                      f"ask them.)")
-        return {"text": text, "by": by, "tools": list(res.tools_used or [])}
+        return {"text": text, "by": by, "tools": list(res.tools_used or []),
+                "refused": list(dict.fromkeys(refused))}
 
     return run_step
 
