@@ -58,6 +58,10 @@ REAP_EVERY = float(os.environ.get("OMP_REAP_EVERY", "30"))
 # A turn that produces no frame for this long is over, whatever omp thinks: the
 # portal is waiting on the stream and has nothing else to go by.
 SILENCE = float(os.environ.get("OMP_SILENCE_SECONDS", "900"))
+# A tool still running is not silence: a build or a test run says nothing until
+# it ends, and two were aborted at 15 minutes on 2026-11-29. Its own timeout
+# bounds it; this bounds one whose timeout does not.
+TOOL_CAP = float(os.environ.get("OMP_TOOL_CAP_SECONDS", "3600"))
 # Tool results go to the portal as steps; it shows a few lines of each. The
 # whole output stays in omp's session, where the model reads it.
 RESULT_CAP = 20000
@@ -183,6 +187,7 @@ class Child:
         self.replies: dict[str, queue.Queue] = {}
         self.last_used = time.time()
         self.seq = 0
+        self.tools: dict[str, float] = {}     # running tool call -> started at
         threading.Thread(target=self._read, daemon=True).start()
         log(f"omp started for {key[:40]} (pid {self.proc.pid}{', resumed' if resume else ''})")
 
@@ -224,6 +229,12 @@ class Child:
             if ty == "response" and rid in self.replies and frame.get("command") != "prompt":
                 self.replies.pop(rid).put(frame)
                 continue
+            if ty == "tool_execution_start":
+                self.tools[str(frame.get("toolCallId") or "")] = time.time()
+            elif ty == "tool_execution_end":
+                self.tools.pop(str(frame.get("toolCallId") or ""), None)
+            elif ty == "agent_end":
+                self.tools.clear()
             sink = self.sink
             if sink is not None:
                 out = normalise(frame)
@@ -388,9 +399,13 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     frame = sink.get(timeout=SILENCE)
                 except queue.Empty:
+                    oldest = min(c.tools.values(), default=None)
+                    if oldest is not None and time.time() - oldest < TOOL_CAP:
+                        continue            # a tool is still at work
                     c.send({"type": "abort"})
-                    frame = {"type": "end", "status": "error",
-                             "message": f"no word from omp in {int(SILENCE)}s"}
+                    why = (f"a tool ran for more than {int(TOOL_CAP)}s" if oldest is not None
+                           else f"no word from omp in {int(SILENCE)}s")
+                    frame = {"type": "end", "status": "error", "message": why}
                 if listening:
                     try:
                         self.wfile.write((json.dumps(frame) + "\n").encode())

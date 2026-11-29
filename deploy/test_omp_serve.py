@@ -135,6 +135,22 @@ FAKE.write_text(textwrap.dedent(f"""\
         global last
         out({{"type": "response", "id": rid, "command": "prompt", "success": True}})
         out({{"type": "agent_start"}})
+        if text in ("longtool", "stucktool"):
+            out({{"type": "tool_execution_start", "toolCallId": "t1", "toolName": "bash",
+                 "args": {{"command": "ctest"}}}})
+            for _ in range(int(os.environ.get("FAKE_TOOL_TICKS", "50"))):
+                if aborted.is_set():
+                    out({{"type": "prompt_result", "id": rid, "status": "aborted"}})
+                    return
+                time.sleep(0.05)
+            if text == "stucktool":
+                for _ in range(400):
+                    if aborted.is_set():
+                        out({{"type": "prompt_result", "id": rid, "status": "aborted"}})
+                        return
+                    time.sleep(0.05)
+            out({{"type": "tool_execution_end", "toolCallId": "t1", "toolName": "bash",
+                 "result": {{"content": [{{"type": "text", "text": "100% tests passed"}}]}}, "isError": False}})
         if text == "slow":
             for _ in range(200):
                 if aborted.is_set():
@@ -266,6 +282,35 @@ try:
 finally:
     server.terminate()
     server.wait(10)
+
+print("\na tool at work is not silence; one past the cap is stopped")
+PORT3 = PORT + 1
+server3 = subprocess.Popen([sys.executable, str(ROOT / "deploy/host/omp-serve.py")],
+                           env={**env, "OMP_SERVE_PORT": str(PORT3), "OMP_SILENCE_SECONDS": "0.5",
+                                "OMP_TOOL_CAP_SECONDS": "4", "OMP_SERVE_STATE": str(SCRATCH / "state3")},
+                           stderr=open(SCRATCH / "serve3.err", "w"))
+try:
+    for _ in range(50):
+        try:
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{PORT3}/v1/health"), timeout=2)
+            break
+        except OSError:
+            time.sleep(0.1)
+    def call3(text):
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT3}/v1/turn", method="POST",
+                                     data=json.dumps({"key": "k-" + text, "text": text}).encode(),
+                                     headers={"Authorization": AUTH, "Content-Type": "application/json"})
+        return [json.loads(line) for line in urllib.request.urlopen(req, timeout=30) if line.strip()]
+    frames = call3("longtool")
+    check("a 2.5 s tool under a 0.5 s silence limit runs to its end",
+          frames[-1] == {"type": "end", "status": "completed"} or frames[-1].get("status") == "completed", frames[-3:])
+    frames = call3("stucktool")
+    check("a tool still running past the cap is aborted, saying so",
+          frames and frames[-1].get("type") == "end" and frames[-1].get("status") in ("error", "aborted")
+          and any("more than 4s" in str(f.get("message", "")) for f in frames), frames[-3:])
+finally:
+    server3.terminate()
+    server3.wait(10)
 
 print("\na guard omp could not load stops the turn instead of running it unfenced")
 server = subprocess.Popen([sys.executable, str(ROOT / "deploy/host/omp-serve.py")],
