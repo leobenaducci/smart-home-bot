@@ -169,3 +169,15 @@ def test_a_code_task_failure_reads_as_a_sentence(monkeypatch):
 def _ctx():
     return type("Ctx", (), {"request_context":
                             type("RC", (), {"request": None})()})()
+
+
+# --- create_branch passes its base on ---------------------------------------
+
+def test_a_branch_base_reaches_the_broker(authed, monkeypatch):
+    sent = []
+    monkeypatch.setattr(server._broker, "_call",
+                        lambda method, path, body=None: sent.append((path, body)) or {"ok": True})
+    server.create_branch(authed, "fracciones", "arreglo", "staging")
+    server.create_branch(authed, "fracciones", "otro")
+    assert sent == [("/v1/projects/fracciones/branch", {"name": "arreglo", "base": "staging"}),
+                    ("/v1/projects/fracciones/branch", {"name": "otro"})]
