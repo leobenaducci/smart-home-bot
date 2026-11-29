@@ -2157,6 +2157,16 @@ def _offers_block(space):
     return _OFFERS_BLOCK if space in PROJECT_SPACES else ''
 
 
+_NO_MERGE_RE = re.compile(
+    r'\b(?:never|do not|don\'t|no)\b[^.\n]{0,60}\b(?:merge|push|publish)\w*\b[^.\n]{0,60}'
+    r'\b(?:master|main|trunk)\b', re.I)
+
+
+def _forbids_merge(instructions):
+    """Whether a project's notes rule out merging into its trunk from here."""
+    return bool(_NO_MERGE_RE.search(instructions or ''))
+
+
 def _offers_fallback(turn):
     """The buttons at the end of a Programmer turn, when the model left them out.
 
@@ -2189,13 +2199,20 @@ def _offers_fallback(turn):
     if not text or ':::' in text:
         return ''
     login = turn.get('user')
-    options = [t_for(login, 'programmer.offer_merge')]
     project = turn.get('project')
+    row = None
     if project:
         try:
             row = _project_get(project, turn.get('user'))
         except Exception:                                         # noqa: BLE001
             row = None
+    # Publishing is offered only after a turn that ended well, and never on a
+    # project whose notes say its trunk is not ours to merge into. A stopped
+    # local turn on a project whose branches go to its coordinator ended on
+    # «Publish to master», one tap from the step its notes forbid (2026-11-29).
+    options = []
+    if not turn.get('last_step_failed') and not _forbids_merge((row or {}).get('custom_instructions')):
+        options.append(t_for(login, 'programmer.offer_merge'))
         if row and row.get('has_deploy_script'):
             options.append(t_for(login, 'programmer.offer_deploy'))
     options.append(t_for(login, 'programmer.offer_continue'))
