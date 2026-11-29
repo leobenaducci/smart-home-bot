@@ -7563,24 +7563,23 @@ def _opencode_engine(turn, msg_content=''):
 
     Go out: local, whatever the order (and nothing, when there is no local
     model -- the refusal says so). Otherwise Go goes first, unless the household
-    runs the local model first; then Go still takes the turn when the local
-    model already failed in it, the conversation is on Go (it failed there
-    before, or the person pressed "Retry on Go"), or the Studio is rendering."""
+    runs the local model first.
+
+    Local first means Go is spent **only when the person asks for it**, in this
+    message: in words (`_ASKED_GO_RE`) or with the "Retry on OpenCode Go"
+    button. Nothing else reaches it (Leo, 2026-11-29). Before, Go also took a
+    turn when the local model's watch called it stuck, every later turn of
+    that conversation (a pin), and any turn while the Studio rendered -- and
+    the watch once called a forty-command build stuck and handed a Linux port
+    to Go nobody had asked for. So a stuck local turn stops and says so
+    (`_local_failed`), and a busy Studio is waited for."""
     if not OPENCODE_FALLBACK or not _opencode_local_model():
         return 'go'
     if _go_is_out():
         return 'local'
-    if not OPENCODE_LOCAL_FIRST or turn.get('go'):
+    if not OPENCODE_LOCAL_FIRST:
         return 'go'
-    username = turn['user']
-    conv = turn.get('conv')
-    if _opencode_asked_for_go(username, msg_content):
-        _opencode_on_go(username, conv, pin=True)
-        return 'go'
-    if _opencode_on_go(username, conv):
-        return 'go'
-    if _studio_rendering():
-        app.logger.info('opencode: the Studio is rendering; this turn goes to Go rather than wait')
+    if _opencode_asked_for_go(turn['user'], msg_content):
         return 'go'
     return 'local'
 
@@ -7721,9 +7720,12 @@ def _strip_leaked_calls(text):
 
 
 def _local_failed(turn, base, why, reason):
-    """The local model failed this turn (`_LocalWatch`): stopped, and handed to
-    Go for this turn and the rest of the conversation -- or, with Go out, the
-    turn ends saying so. Same contract as `_turn_attempt_opencode`."""
+    """The local model failed this turn (`_LocalWatch`): stopped, and said so.
+    Same contract as `_turn_attempt_opencode`.
+
+    Never handed to Go on its own (2026-11-29): Go is spent when the person
+    asks. The turn ends on what it said plus why it stopped, and -- with Go
+    not out -- the "Retry on OpenCode Go" button, which is the asking."""
     username = turn['user']
     if turn.get('harness') == 'omp':
         _omp_abort(_omp_url(username), turn.get('oc_key') or turn['chat_id'])
@@ -7731,18 +7733,14 @@ def _local_failed(turn, base, why, reason):
         _opencode_abort(base, turn.get('oc_key') or turn['chat_id'])
     app.logger.warning('opencode: the local model failed a turn for %s: %s', username, why)
     said = t_for(username, reason[0], **reason[1]) if reason[0] else why
-    if _go_is_out():
-        return t_for(username, 'programmer.local_failed', why=said,
-                     reset=_go_out['reset'] or '?'), False
-    turn.update(go=True, escalated=why, escalated_said=said, escalate=True)
-    _opencode_on_go(username, turn.get('conv'), pin=True)
-    if turn['text']:
-        # Its partial answer stays on the screen; Go's follows it, set apart.
-        with turn['cond']:
-            turn['text'] += '\n\n---\n\n'
-        _turn_emit(turn, {'text': '\n\n---\n\n'})
-    _turn_emit(turn, {'hint': t_for(username, 'programmer.local_to_go', why=said)})
-    return f'the local model {why}; OpenCode Go takes the turn', True
+    note = (t_for(username, 'programmer.local_failed', why=said, reset=_go_out['reset'] or '?')
+            if _go_is_out() else t_for(username, 'programmer.local_stopped', why=said))
+    text = ('\n\n' if turn['text'] else '') + note
+    with turn['cond']:
+        turn['text'] += text
+    _turn_emit(turn, {'text': text})
+    turn['last_step_failed'] = True
+    return None, False
 
 
 def _retry_on_go_offer(turn):

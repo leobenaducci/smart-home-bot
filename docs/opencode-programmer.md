@@ -286,18 +286,16 @@ running or has a *start* job queued; a stop job is a reservation ending.
 ### The other way round: the local model first
 
 `cloud.opencode.fallback.first: true` (the portal's `OPENCODE_LOCAL_FIRST`)
-runs every Programmer turn on the local model and hands it to Go when the local
-one fails -- spending Go's allowance only where the 9B could not cope. Go still
-takes a turn from the start when:
+runs every Programmer turn on the local model. **Go is spent only when the
+person asks for it** (2026-11-29): in their message ("retry on Go", "hacelo
+con Go"; `_ASKED_GO_RE`) or with the *Retry on OpenCode Go* button. Both are
+for that message only, and nothing pins a conversation to Go.
 
-- **the Studio is rendering.** Lending the card means waiting for the running
-  job, up to ~25 minutes; with Go there, that wait buys nothing.
-- **the conversation is already on Go**: the local model failed in it once, or
-  the person asked for it ("retry on Go", "hacelo con Go"; `_ASKED_GO_RE`).
-  Since 2026-11-28 the *Retry on OpenCode Go* button is
-  offered only under a local answer whose last step failed; otherwise Go is
-  spent when somebody asks. It stays there, so an issue the 9B
-  could not do is not retried on it every turn.
+Until then Go also took a turn on its own: when the local model's watch called
+it stuck, every later turn of that conversation, and any turn while the Studio
+rendered. The watch once called a forty-command Linux build stuck and handed it
+to Go, which nobody had asked for. Now a busy Studio is waited for, and a stuck
+local turn stops.
 
 What counts as failing (`_LocalWatch`), because a 9B in trouble rarely errors --
 on #10 it read the same files again and again and committed nothing:
@@ -310,17 +308,10 @@ on #10 it read the same files again and again and committed nothing:
 - an error opencode reports for the model -- its server did not start, the
   history did not fit.
 
-Then the local session is aborted and the same message goes to Go, at once and
-even after the local model said something: its partial answer stays, a rule
-sets Go's apart, and a hint says why. Go is told the local model went first
-and may have changed files. With Go out there is nowhere to hand it, so the
-turn stops and says that instead of letting the model circle for half an hour.
-
-A turn that simply finishes on the local model ends with a *Retry on OpenCode
-Go* button -- an answer that is wrong without erring is the failure no watch
-catches, and the person reading it is the one who can tell. Tapping it sends
-that label as the message; HomeCore recognises it, pins the conversation to Go
-and tells Go to redo the previous request.
+Then the local session is aborted and the turn ends on what it said plus why
+it stopped. With Go available, the *Retry on OpenCode Go* button follows: the
+person decides. Go is told the local model went first and may have changed
+files. A local answer whose last step failed gets the same button.
 
 This is still a person driving opencode in a conversation they are watching,
 so Go is used as the flat plan intends (see CLAUDE.md): the hand-over happens

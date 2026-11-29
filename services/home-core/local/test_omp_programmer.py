@@ -199,7 +199,9 @@ for i in range(A.LOCAL_ERROR_LIMIT + 2):
                 {"type": "result", "id": f"x{i}", "name": "bash", "error": True, "output": "boom"}]
 failing.append({"type": "end", "status": "completed"})
 t, (err, retry), fake = run(failing)
-check("the turn is handed over, to be retried on Go", retry is True and t.get("go") is True, (err, t))
+check("the turn stops, saying why, and is not handed to Go",
+      err is None and retry is False and not t.get("go")
+      and "programmer.local_stopped" not in t["text"] and t.get("last_step_failed") is True, (err, t["text"]))
 check("after the failures it counts, not before", len(steps("tool")) == A.LOCAL_ERROR_LIMIT,
       len(steps("tool")))
 check("omp is told to stop", fake.to("/v1/abort") and fake.to("/v1/abort")[0]["json"]["key"]
@@ -208,15 +210,15 @@ A._opencode_on_go(LOGIN, t.get("conv"), pin=False)
 
 print("\nomp failing, or going away")
 t, (err, retry), fake = run([{"type": "end", "status": "error", "message": "model server 500"}])
-check("an error end is the local model failing, so Go takes it", retry is True and t.get("go") is True,
-      (err, t))
+check("an error end stops the turn, and Go is not used", retry is False and not t.get("go")
+      and not [u for _, u, _ in fake.calls if "4096" in u and "prompt" in u], (err, t["text"]))
 A._opencode_on_go(LOGIN, t.get("conv"), pin=False)
 t, (err, retry), fake = run([{"type": "text", "delta": "Half"}])
 check("a stream that stops without an end is retried", retry is True and "part way" in (err or ""),
       (err, retry))
 t, (err, retry), fake = run(turn_status=503)
-check("omp-serve refusing the turn (no guard, no omp) hands it to Go",
-      retry is True and t.get("go") is True, (err, t))
+check("omp-serve refusing the turn (no guard, no omp) stops it, without Go",
+      retry is False and not t.get("go"), (err, t["text"]))
 A._opencode_on_go(LOGIN, t.get("conv"), pin=False)
 
 print("\na failure after the turn said something is filed after what it said")
