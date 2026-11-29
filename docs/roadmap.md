@@ -99,6 +99,11 @@ before the run finished, a job store, one run per member, and a persona telling
 Alfred to delegate. Verified in isolation: told to change one word in a file it
 changed it, answered, and left the commit alone.
 
+(omp is back since 2026-11-28 in a different role: it runs the Programmer's
+local-model turns, not a delegate behind the broker. See "Local turns on omp"
+in docs/opencode-programmer.md. The missing tool frames below were that model's;
+with Strata Coder they are there.)
+
 **It was removed the same day, and the reasons are worth more than the code.**
 
 - **A prompt cannot stop a tool the model holds.** Asked for a change with

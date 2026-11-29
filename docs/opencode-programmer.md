@@ -326,6 +326,70 @@ This is still a person driving opencode in a conversation they are watching,
 so Go is used as the flat plan intends (see CLAUDE.md): the hand-over happens
 inside their turn, never from a timer.
 
+
+### Local turns on omp
+
+`cloud.opencode.fallback.harness: omp` runs the local model's turns on
+[oh-my-pi](https://omp.sh) instead of opencode. Go's turns stay on opencode
+either way. Go is OpenCode's flat plan, and OpenCode's own binary is the client
+it is sold for (CLAUDE.md).
+
+**Why (2026-11-28).** With Strata Coder on opencode, tool calls came back as
+text, replies mixed languages, and a checkout ended in markup. The same model
+on omp, with the same 256k window, thinking off and compaction at 160k, made its
+calls as calls. omp was tried here once before and removed (docs/roadmap.md).
+That was a different model, and a capture then showed no tool frames. With
+Strata they are all there.
+
+**What runs.** `omp-serve@<member>` is a user unit on the host, like
+`opencode-serve@`, and runs `deploy/host/omp-serve.py`:
+
+- It listens on 127.0.0.1, port 4196 for the first member, with a derived
+  password (`derive_omp_password`).
+- It runs one `omp --mode rpc` per conversation, started on the first prompt and
+  stopped after 20 idle minutes. Each conversation has its own session
+  directory, so a stopped one resumes with `--continue`.
+- It streams normalised NDJSON frames to the portal, which turns them into text
+  and steps. The portal feeds the tool calls to the same `_LocalWatch`, so a
+  stuck local turn is handed to Go exactly as on opencode.
+
+If omp-serve does not answer, the local turn runs on opencode, as before.
+
+**Files.** Each member's config sits beside their opencode config, in
+`<opencode_config>/<member>/omp`, and omp finds it through
+`PI_CODING_AGENT_DIR`:
+
+| File | Holds |
+|---|---|
+| `models.yml` | The same local socket opencode uses (`:11460`), the key by its variable's name |
+| `config.yml` | Compaction threshold, MCP tools top-level, no update checks |
+| `mcp.json` | The member's alfred bridge and token |
+| `persona.md` | `alfred-programmer.md` without its front matter |
+| `guard.json` | The fence |
+
+`thinkingFormat: qwen-chat-template` in `models.yml` is what makes
+`--thinking off` actually off. Without it, omp sends `enable_thinking: false`
+beside the template's kwargs rather than inside them, and the model reasons
+anyway.
+
+**The fence.** omp has no permission system and runs every call it is given.
+`deploy/host/omp/guard.ts` is an omp extension whose `tool_call` handler refuses
+what opencode's `permission` block refuses. It reads the same list from
+`guard.json`, rendered from `PROGRAMMER_BASH_RULES` and opencode's
+`external_directory` allow list, so the two harnesses cannot drift apart. It
+checks paths in shell commands as well as the file tools' own. Measured: refused
+`read /etc/hostname`, the model ran `cat /etc/hostname` next.
+
+omp also **carries on without an extension it could not load**. A guard path
+with an unexpanded `~` failed to load, and the turn that followed read
+`~/.bashrc`. So the fence fails closed:
+
+- omp-serve will not start without its guard and rules;
+- no turn runs in an omp whose stderr says an extension failed to load.
+
+The same run, unfenced, `pip install --break-system-packages`-ed pytest into
+the account. Both harnesses now refuse that flag.
+
 ## Where the configuration lives
 
 Not in `~/.config/opencode/opencode.json`. That file belongs to whoever uses

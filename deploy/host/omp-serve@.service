@@ -1,0 +1,36 @@
+[Unit]
+Description=oh-my-pi for %i's Programmer turns on the local model
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+# A template, one instance per member, for the reason opencode-serve@ is one:
+# the household tools are reached with that member's MCP token, so a shared
+# server would be every member acting as one. The deployer writes this file
+# with the port, the password, the config directory and the guard's rules.
+EnvironmentFile=%h/.config/home-stack/omp-serve-%i.env
+# The local model's key, by the name models.yml gives it. Shared with opencode.
+EnvironmentFile=-%h/.config/home-stack/opencode-providers.env
+
+# A neutral directory, never $HOME: see opencode-serve@.service. Each turn's omp
+# is started in the member's checkout root, not here.
+StateDirectory=omp-serve/%i
+WorkingDirectory=%S/omp-serve/%i
+Environment=OMP_SERVE_STATE=%S/omp-serve/%i
+
+# 127.0.0.1 and a password, and the loopback is the boundary: this runs a
+# shell as the user who owns the unit. The portal reaches it from its host-
+# network container; nothing proxies it.
+ExecStart=/usr/bin/python3 %E/home-stack/omp-serve.py
+
+# Every omp it started is in this unit's cgroup, and the default
+# KillMode=control-group stops them with it -- omp-serve.py relies on that
+# rather than on PR_SET_PDEATHSIG (see _own_group there).
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

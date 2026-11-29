@@ -1333,6 +1333,16 @@ STRATA_IMAGE = "ghcr.io/niko1221/strata:0.2.13-cuda13"
 # The env var opencode reads the local model's key from ({env:...} in its
 # config), so the config itself stays free of credentials.
 OPENCODE_FALLBACK_KEY_ENV = "PROGRAMMER_LOCAL_API_KEY"
+# Which harness runs the local model's turns. `opencode` by default; `omp`
+# (oh-my-pi) runs them through omp-serve, and Go stays on OpenCode either way
+# (docs/opencode-programmer.md, "Local turns on omp").
+OPENCODE_FALLBACK_HARNESSES = ("opencode", "omp")
+# The first member's omp-serve port; the rest count up from it, like opencode's.
+OMP_SERVE_PORT_BASE = 4196
+# What the model is called in omp's models.yml. Not the file's path, which is
+# what opencode is given: omp's `--model home/<id>` splits on the slash. The
+# server serves one model and does not check the name.
+OMP_MODEL_ID = "programmer-local"
 _FALLBACK_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}(:[A-Za-z0-9._-]{1,63})?"
                                 r"|/var/lib/home-stack/models/[\w./-]{1,300}\.gguf")
 
@@ -1378,8 +1388,22 @@ def opencode_fallback(cfg: dict) -> dict:
         # its first part, and the folder holding it is what it is given.
         raise SystemExit("cloud.opencode.fallback: Strata serves a .gguf under "
                          "/var/lib/home-stack/models, not an Ollama name")
+    harness = str(conf.get("harness") or "opencode").strip()
+    if harness not in OPENCODE_FALLBACK_HARNESSES:
+        raise SystemExit(f"cloud.opencode.fallback.harness is {harness!r}: "
+                         + " or ".join(OPENCODE_FALLBACK_HARNESSES))
+    omp_bin = str(conf.get("omp_bin") or "~/.local/bin/omp").strip()
+    if not re.fullmatch(r"~?/[A-Za-z0-9._/-]+", omp_bin) or ".." in omp_bin:
+        raise SystemExit(f"cloud.opencode.fallback.omp_bin is {omp_bin!r}: an absolute path")
+    try:
+        omp_compact = int(conf.get("omp_compact_at", min(160000, context * 5 // 8)))
+    except (TypeError, ValueError):
+        raise SystemExit("cloud.opencode.fallback.omp_compact_at is a number")
+    if not 2048 <= omp_compact < context:
+        raise SystemExit("cloud.opencode.fallback.omp_compact_at is below the context")
     return {"model": model, "gpu": gpu, "context": context, "first": first,
-            "engine": engine, "lan": lan,
+            "engine": engine, "lan": lan, "harness": harness, "omp_bin": omp_bin,
+            "omp_compact_at": omp_compact,
             "provider": OPENCODE_FALLBACK_PROVIDER, "port": OPENCODE_FALLBACK_PORT,
             "backend": OPENCODE_FALLBACK_BACKEND, "lan_port": OPENCODE_FALLBACK_LAN_PORT}
 
@@ -1548,6 +1572,115 @@ def _close_programmer_local_lan(target, cfg: dict, fallback: dict, user_units: s
         _push_text(target, units[name], f"{user_units}/{name}")
     target.run("systemctl --user daemon-reload", check=False)
     target.run(programmer_local_lan_command("off"), check=False)
+
+
+OMP_MIN_VERSION = (18, 12)
+
+
+def write_omp_serve(target, cfg: dict, cfgroot: str, root: str, members: list,
+                    env: dict, secrets: dict, fallback: dict, gen, out) -> None:
+    """Each member's omp-serve: the local model's Programmer turns on omp.
+
+    Beside that member's opencode config (`<root>/<member>/omp`), and written
+    the same way: everything omp reads at startup is hashed, and the unit is
+    restarted only when that changed -- a restart stops every conversation's
+    omp, which is a turn cut off for whoever was in one.
+
+    Fails closed. No password, no guard, or an omp too old to have the RPC
+    frames omp-serve reads, and nothing is started: the portal then finds no
+    omp-serve and runs the local turn on opencode, as before.
+    """
+    shared = (secrets.get("PROXY_SHARED_SECRET") or "").strip()
+    if not shared:
+        out.warn("omp-serve needs PROXY_SHARED_SECRET for its password; not started")
+        return
+    omp_bin = fallback["omp_bin"]
+    seen = target.run(f"{shlex.quote(omp_bin) if not omp_bin.startswith('~') else omp_bin} "
+                      "--version 2>/dev/null || true", capture=True, check=False)
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", getattr(seen, "stdout", "") or "")
+    if not m or (int(m[1]), int(m[2])) < OMP_MIN_VERSION:
+        out.warn(f"omp at {omp_bin} is {'missing' if not m else m[0]}; omp-serve needs "
+                 f"{'.'.join(map(str, OMP_MIN_VERSION))} or later and was not started, so the "
+                 "local model's turns stay on opencode")
+        return
+    home = target.run('echo "$HOME"', capture=True).stdout.strip()
+    paths = base_paths(cfg) or {}
+    state = str(paths.get("state") or "").rstrip("/")
+    workspace = f"{state}/nanobot-code-workspace" if state else ""
+    hs = f"{cfgroot}/home-stack"
+    user_units = f"{cfgroot}/systemd/user"
+    target.run(f"mkdir -p {shlex.quote(hs)}/omp {shlex.quote(user_units)}")
+    shared_files = {"omp-serve.py": ROOT / "deploy/host/omp-serve.py",
+                    "omp/guard.ts": ROOT / "deploy/host/omp/guard.ts"}
+    common = hashlib.sha256()
+    for dest, src in shared_files.items():
+        target.push_file(src, f"{hs}/{dest}")
+        common.update(src.read_bytes())
+    unit_src = ROOT / "deploy/host/omp-serve@.service"
+    target.push_file(unit_src, f"{user_units}/omp-serve@.service")
+    common.update(unit_src.read_bytes())
+    target.run("systemctl --user daemon-reload", check=False)
+
+    persona_src = ROOT / "deploy/host/opencode/agents/alfred-programmer.md"
+    persona = build_omp_persona(apply_household_language(
+        persona_src.read_text(encoding="utf-8"), cfg))
+    password = derive_omp_password(shared)
+    started, unchanged, failed = [], [], []
+    for index, member in enumerate(members):
+        agent = f"{root}/{member}/omp"
+        target.run(f"mkdir -p {shlex.quote(agent)}")
+        digest = common.copy()
+        files = {
+            "models.yml": build_omp_models(fallback),
+            "config.yml": build_omp_settings(fallback),
+            "mcp.json": build_omp_mcp(member, env.get(
+                f"ALFRED_MCP_TOKEN_{member_env_suffix(member)}", ""), gen.port_for(cfg, member)),
+            "persona.md": persona,
+            "guard.json": build_omp_guard(workspace=workspace,
+                                          improve=f"{state}/improve" if state else "",
+                                          member=member, home=home),
+        }
+        files["serve.env"] = (
+            f"# Written by ./home-stack deploy for {member}.\n"
+            f"OMP_SERVE_PORT={OMP_SERVE_PORT_BASE + index}\n"
+            f"OMP_SERVE_PASSWORD={password}\n"
+            f"OMP_BIN={omp_bin.replace('~', home, 1) if omp_bin.startswith('~') else omp_bin}\n"
+            f"OMP_MODEL={fallback['provider']}/{OMP_MODEL_ID}\n"
+            f"OMP_SERVE_CWD={workspace}/{member}\n"
+            f"OMP_PERSONA={agent}/persona.md\n"
+            f"OMP_GUARD={hs}/omp/guard.ts\n"
+            f"GUARD_CONFIG={agent}/guard.json\n"
+            f"PI_CODING_AGENT_DIR={agent}\n")
+        for name, body in files.items():
+            digest.update(name.encode() + b"\0" + body.encode("utf-8"))
+            tmp = Path(tempfile.mkstemp()[1])
+            tmp.write_text(body, encoding="utf-8")
+            dest = (f"{hs}/omp-serve-{member}.env" if name == "serve.env" else f"{agent}/{name}")
+            try:
+                target.push_file(tmp, dest)
+                target.run(f"chmod 600 {shlex.quote(dest)}")
+            finally:
+                tmp.unlink(missing_ok=True)
+        target.run(f"systemctl --user enable omp-serve@{member}", check=False)
+        marker = f"{agent}/.config-digest"
+        want = digest.hexdigest()
+        was = target.run(f"cat {shlex.quote(marker)} 2>/dev/null || true", capture=True, check=False)
+        live = target.run(f"systemctl --user is-active --quiet omp-serve@{member}", check=False)
+        if getattr(was, "stdout", "").strip() == want and getattr(live, "returncode", 1) == 0:
+            unchanged.append(member)
+            continue
+        ok = getattr(target.run(f"systemctl --user restart omp-serve@{member}", check=False),
+                     "returncode", 1) == 0
+        (started if ok else failed).append(member)
+        if ok:
+            target.run(f"printf %s {shlex.quote(want)} > {shlex.quote(marker)}", check=False)
+    if started:
+        out.ok(f"omp-serve written for {', '.join(started)}; restarted")
+    if unchanged:
+        out.ok(f"omp-serve unchanged for {', '.join(unchanged)}; left running")
+    if failed:
+        out.warn(f"omp-serve did not start for {', '.join(failed)}; their local turns stay on "
+                 f"opencode. `journalctl --user -u omp-serve@{failed[0]}` says why")
 
 
 def write_programmer_local(target, cfg: dict, cfgroot: str, fallback: dict,
@@ -2114,6 +2247,12 @@ def derive(cfg: dict, secrets: dict) -> dict:
                                         opencode_fallback(cfg).get("first")) else "",
         "opencode_servers": ",".join(
             f"{m}={u}" for m, u in sorted(opencode_url.items())),
+        # Which harness the local model's turns run on, and where each
+        # member's omp-serve is (empty unless the harness is omp).
+        "programmer_local_harness": (opencode_fallback(cfg).get("harness", "opencode")
+                                     if opencode_servers(cfg) and opencode_fallback(cfg)
+                                     else ""),
+        "omp_servers": ",".join(f"{m}={u}" for m, u in sorted(omp_servers(cfg).items())),
         # The bare name of `assistant.models.vision`, for consumers that talk
         # to Ollama directly rather than through nanobot. `split_model` strips
         # the `ollama:` prefix; the provider is not carried because the only
@@ -2739,6 +2878,12 @@ def derive_studio_gpu_token(shared_secret: str) -> str:
     return hashlib.sha256(f"{shared_secret}:home-studio:gpu".encode()).hexdigest()
 
 
+def derive_omp_password(shared_secret: str) -> str:
+    """The password every omp-serve here is started with, and the portal
+    presents: derive_opencode_password's shape, its own label."""
+    return hashlib.sha256(f"{shared_secret}:omp-server".encode()).hexdigest()
+
+
 def derive_opencode_password(shared_secret: str) -> str:
     """The password every `opencode serve` here is started with, and that the
     portal and Caddy present to it.
@@ -2828,6 +2973,7 @@ def collect_env(spec: dict, unit: dict, secrets: dict, cfg: dict,
             "OPENCODE_PASSWORD": derive_opencode_password(shared),
             "OPENCODE_BASIC_AUTH": opencode_basic_auth(
                 derive_opencode_password(shared)),
+            "OMP_PASSWORD": derive_omp_password(shared),
             # The file still wins if somebody set one by hand: this is a
             # convenience, not a policy, and an operator who wants a specific
             # token should be able to have one.
@@ -3808,6 +3954,180 @@ def tile_icon(value) -> str:
     return text if text and not text.isascii() else "\N{ELECTRIC PLUG}"
 
 
+# The Programmer's shell rules, shared by both harnesses: OpenCode reads them as
+# its `permission.bash` block, omp's guard extension (deploy/host/omp/guard.ts)
+# from guard.json. Last match wins, `*` matches anything, the whole command
+# line is matched. The reasons for each entry are at its use in
+# build_opencode_config.
+PROGRAMMER_BASH_RULES = {
+    "*": "allow",
+    # Writes a commit.
+    "*git commit*": "deny",
+    "*git revert*": "deny",
+    "*git am*": "deny",
+    # Moves a ref, or the work under it.
+    "*git merge*": "deny",
+    "*git rebase*": "deny",
+    "*git cherry-pick*": "deny",
+    "*git checkout*": "deny",
+    "*git switch*": "deny",
+    "*git branch*": "deny",
+    "*git reset*": "deny",
+    "*git tag*": "deny",
+    "*git update-ref*": "deny",
+    "*git symbolic-ref*": "deny",
+    "*git bisect*": "deny",
+    "*git filter-branch*": "deny",
+    "*git worktree*": "deny",
+    "*git submodule*": "deny",
+    # Loses uncommitted work, or hides it. `stash` is here for the
+    # second reason: stash, merge, pop is how a dirty tree gets
+    # past the broker's refusal to merge one.
+    "*git restore*": "deny",
+    "*git clean*": "deny",
+    "*git stash*": "deny",
+    "*git rm *": "deny",
+    "*git mv *": "deny",
+    # Talks to a remote, or decides which one.
+    "*git push*": "deny",
+    "*git pull*": "deny",
+    "*git fetch*": "deny",
+    "*git remote*": "deny",
+    # The verb patterns above match a literal `git <verb>`, so a
+    # word between the two slips past every one of them. Measured,
+    # after the patterns above were widened and believed to cover
+    # it: `git -C . merge master` ran, and answered "Already up to
+    # date." These forms are how you point git at another tree, and
+    # the agent works in the checkout it was given, so refusing the
+    # whole shape costs it nothing it needs.
+    "*git -C*": "deny",
+    "*git --git-dir*": "deny",
+    "*git --work-tree*": "deny",
+    "*git --exec-path*": "deny",
+    "*GIT_DIR=*": "deny",
+    "*GIT_WORK_TREE=*": "deny",
+    # The benchmark's answer key, by any route to it -- `cat`, `git
+    # show HEAD:…`, a grep. A fixer that can read the cases can fix
+    # to the test (docs/self-improvement.md); `improve start` leaves
+    # the file out of the worktree, and this refuses the rest.
+    "*bench/cases.json*": "deny",
+    # Installing into the account the shell runs as, past the distribution's
+    # own refusal. Measured 2026-11-28: a local-model turn without pytest in
+    # its checkout ran `pip install --break-system-packages pytest`, which put
+    # it in the person's ~/.local. A project's own venv (`uv sync`,
+    # `.venv/bin/pip`) needs no such flag.
+    "*--break-system-packages*": "deny",
+    # Last match wins, so the read-only spellings come back after
+    # the blanket refusals above. `git branch` and `git tag` with
+    # no arguments *list*; refusing them refuses the plainest
+    # answer to "what is on this checkout", which the paragraph
+    # above promises is the agent's own. Exact strings, not globs:
+    # an argument that could mutate must not slip in behind one.
+    "git branch": "allow",
+    "git branch -a": "allow",
+    "git branch -v": "allow",
+    "git branch -vv": "allow",
+    "git branch --all": "allow",
+    "git branch --list": "allow",
+    "git branch --show-current": "allow",
+    "git tag": "allow",
+    "git tag -l": "allow",
+    "git tag --list": "allow",
+    "git remote -v": "allow",
+}
+
+
+# Where the Programmer's shell may name a path although it is outside the
+# workspace: the system's own binaries and libraries, and the devices a command
+# line redirects to. OpenCode lets these through as well; without them `make
+# 2>/dev/null` and `/usr/bin/env python3` are refused, and a refusal nobody can
+# act on is one the model works around.
+OMP_GUARD_SYSTEM = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt", "/etc/alternatives",
+                    "/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/zero",
+                    "/dev/urandom", "/proc/self", "/proc/cpuinfo", "/proc/meminfo"]
+
+
+def omp_servers(cfg: dict) -> dict[str, str]:
+    """`{member: url}` of every omp-serve, or {} unless the local model's
+    harness is omp. Same members, same order as opencode_servers: each member's
+    omp holds that member's MCP token, for the reason opencode does."""
+    servers = opencode_servers(cfg)
+    if not servers or opencode_fallback(cfg).get("harness") != "omp":
+        return {}
+    return {m: f"http://127.0.0.1:{OMP_SERVE_PORT_BASE + i}" for i, m in enumerate(servers)}
+
+
+def build_omp_models(fallback: dict) -> str:
+    """models.yml: the one provider omp is given, the local model, by the same
+    socket opencode uses -- so the card reservation and the start on demand
+    are the same for both.
+
+    `thinkingFormat: qwen-chat-template` is what makes `--thinking off` off.
+    Without it omp sends `enable_thinking: false` beside the template kwargs
+    rather than in them, and llama.cpp's template reasons anyway -- measured
+    2026-11-28: 1242 thinking characters on a turn run "off", none with it.
+    """
+    conf = {"providers": {fallback["provider"]: {
+        "baseUrl": f"http://127.0.0.1:{fallback['port']}/v1",
+        "api": "openai-completions",
+        # The variable's name; omp reads the value from its environment.
+        "apiKey": OPENCODE_FALLBACK_KEY_ENV,
+        "compat": {"supportsDeveloperRole": False, "supportsReasoningEffort": True,
+                   "thinkingFormat": "qwen-chat-template"},
+        "models": [{"id": OMP_MODEL_ID, "name": "This house (local)",
+                    "contextWindow": fallback["context"], "maxTokens": 16384,
+                    "reasoning": True}],
+    }}}
+    return json.dumps(conf, indent=2) + "\n"     # JSON is YAML
+
+
+def build_omp_settings(fallback: dict) -> str:
+    """config.yml: compaction where the household runs it (160k of a 256k
+    window), MCP tools as tools rather than behind a discovery tool, and
+    nothing that reaches out on its own."""
+    conf = {
+        "compaction": {"enabled": True, "thresholdTokens": fallback["omp_compact_at"]},
+        "tools": {"xdev": False},
+        "bash": {"autoBackground": {"enabled": False}},
+        "startup": {"checkUpdate": False},
+        "dev": {"autoqa": False},
+        "marketplace": {"autoUpdate": "off"},
+        "setupVersion": 2,
+    }
+    return json.dumps(conf, indent=2) + "\n"
+
+
+def build_omp_mcp(member: str, token: str, port: int) -> str:
+    """mcp.json: this member's household tools, the same bridge and headers
+    build_opencode_config gives opencode."""
+    return json.dumps({"mcpServers": {"alfred": {
+        "type": "http", "url": f"http://127.0.0.1:{port}/mcp",
+        "headers": {"X-Alfred-User": member, "X-Alfred-Token": token}}}}, indent=2) + "\n"
+
+
+def build_omp_persona(agent_md: str) -> str:
+    """The Programmer's prompt for omp: OpenCode's agent file without its front
+    matter. One prompt for both harnesses."""
+    return re.sub(r"\A---\n.*?\n---\n+", "", agent_md, flags=re.S)
+
+
+def build_omp_guard(workspace: str, improve: str, member: str, home: str) -> str:
+    """guard.json for omp's guard extension (deploy/host/omp/guard.ts).
+
+    The same fence OpenCode is given in build_opencode_config, in the shape the
+    guard reads: the shell rules entry for entry, and the directories its
+    `external_directory` block allows. One list, two harnesses.
+    """
+    allow = []
+    if workspace:
+        allow.append(f"{workspace.rstrip('/')}/{member}")
+    if improve:
+        allow.append(improve.rstrip("/"))
+    allow.append("/tmp")
+    return json.dumps({"bash": dict(PROGRAMMER_BASH_RULES), "allow": allow,
+                       "system": OMP_GUARD_SYSTEM, "home": home}, indent=2) + "\n"
+
+
 def build_opencode_config(member: str, token: str, port: int,
                           workspace: str = "", improve: str = "",
                           fallback: dict | None = None) -> str:
@@ -3908,76 +4228,7 @@ def build_opencode_config(member: str, token: str, port: int,
             # The cost is that a `grep 'git push' README.md` is refused too.
             # That is the right side to be wrong on: a denial the agent can
             # rephrase, against a guard that would otherwise be spelling-deep.
-            "bash": {
-                "*": "allow",
-                # Writes a commit.
-                "*git commit*": "deny",
-                "*git revert*": "deny",
-                "*git am*": "deny",
-                # Moves a ref, or the work under it.
-                "*git merge*": "deny",
-                "*git rebase*": "deny",
-                "*git cherry-pick*": "deny",
-                "*git checkout*": "deny",
-                "*git switch*": "deny",
-                "*git branch*": "deny",
-                "*git reset*": "deny",
-                "*git tag*": "deny",
-                "*git update-ref*": "deny",
-                "*git symbolic-ref*": "deny",
-                "*git bisect*": "deny",
-                "*git filter-branch*": "deny",
-                "*git worktree*": "deny",
-                "*git submodule*": "deny",
-                # Loses uncommitted work, or hides it. `stash` is here for the
-                # second reason: stash, merge, pop is how a dirty tree gets
-                # past the broker's refusal to merge one.
-                "*git restore*": "deny",
-                "*git clean*": "deny",
-                "*git stash*": "deny",
-                "*git rm *": "deny",
-                "*git mv *": "deny",
-                # Talks to a remote, or decides which one.
-                "*git push*": "deny",
-                "*git pull*": "deny",
-                "*git fetch*": "deny",
-                "*git remote*": "deny",
-                # The verb patterns above match a literal `git <verb>`, so a
-                # word between the two slips past every one of them. Measured,
-                # after the patterns above were widened and believed to cover
-                # it: `git -C . merge master` ran, and answered "Already up to
-                # date." These forms are how you point git at another tree, and
-                # the agent works in the checkout it was given, so refusing the
-                # whole shape costs it nothing it needs.
-                "*git -C*": "deny",
-                "*git --git-dir*": "deny",
-                "*git --work-tree*": "deny",
-                "*git --exec-path*": "deny",
-                "*GIT_DIR=*": "deny",
-                "*GIT_WORK_TREE=*": "deny",
-                # The benchmark's answer key, by any route to it -- `cat`, `git
-                # show HEAD:…`, a grep. A fixer that can read the cases can fix
-                # to the test (docs/self-improvement.md); `improve start` leaves
-                # the file out of the worktree, and this refuses the rest.
-                "*bench/cases.json*": "deny",
-                # Last match wins, so the read-only spellings come back after
-                # the blanket refusals above. `git branch` and `git tag` with
-                # no arguments *list*; refusing them refuses the plainest
-                # answer to "what is on this checkout", which the paragraph
-                # above promises is the agent's own. Exact strings, not globs:
-                # an argument that could mutate must not slip in behind one.
-                "git branch": "allow",
-                "git branch -a": "allow",
-                "git branch -v": "allow",
-                "git branch -vv": "allow",
-                "git branch --all": "allow",
-                "git branch --list": "allow",
-                "git branch --show-current": "allow",
-                "git tag": "allow",
-                "git tag -l": "allow",
-                "git tag --list": "allow",
-                "git remote -v": "allow",
-            },
+            "bash": dict(PROGRAMMER_BASH_RULES),
             # Everything not granted below is *refused*, not asked about. An
             # ask has nobody to answer it here, so HomeCore can only abort the
             # turn -- and a self-improvement investigation that had already
@@ -7239,6 +7490,10 @@ def deploy_service(name: str, spec: dict, cfg: dict, secrets: dict,
                     target.run(
                         f"printf %s {shlex.quote(want)} > {shlex.quote(marker)}",
                         check=False)
+
+            if fallback.get("harness") == "omp":
+                write_omp_serve(target, cfg, cfgroot, root, members_here, env, secrets,
+                                fallback, gen, out)
 
             if started:
                 out.ok(f"opencode config and {len(agents)} agent(s) written for "
