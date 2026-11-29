@@ -7718,7 +7718,7 @@ def _local_failed(turn, base, why, reason):
     if _go_is_out():
         return t_for(username, 'programmer.local_failed', why=said,
                      reset=_go_out['reset'] or '?'), False
-    turn.update(go=True, escalated=why, escalate=True)
+    turn.update(go=True, escalated=why, escalated_said=said, escalate=True)
     _opencode_on_go(username, turn.get('conv'), pin=True)
     if turn['text']:
         # Its partial answer stays on the screen; Go's follows it, set apart.
@@ -9133,6 +9133,22 @@ def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key
                 step_error = _oc2_error_text(d.get('error')) or 'a step failed'
             elif kind == 'session.execution.failed':
                 detail = _oc2_error_text(d.get('error')) or step_error or 'the turn failed'
+                if not watch and _GO_LIMIT_RE.search(detail):
+                    # Go out of allowance as a failure rather than a retry: what
+                    # it does when a local turn is handed to it (429
+                    # `provider.go-limit`, 2026-11-28). Unrecognised, it ended
+                    # the turn on the `---` the handover drew and nothing else.
+                    seconds, words = _go_reset(detail)
+                    _go_out.update(until=time.time() + seconds, reset=words)
+                    app.logger.warning('opencode: Go refused on its usage limit (back in %s)',
+                                       words or 'an unknown time')
+                    if turn.get('escalated'):
+                        return t_for(username, 'programmer.local_failed',
+                                     why=turn.get('escalated_said') or turn['escalated'],
+                                     reset=words or '?'), False
+                    if OPENCODE_FALLBACK and not turn.get('local_tried'):
+                        return 'OpenCode Go is out; the local model takes the turn', True
+                    return t_for(username, 'programmer.go_out', reset=words or '?'), False
                 if watch:
                     # The local model's server did not answer, or the history
                     # did not fit: Go can take it.

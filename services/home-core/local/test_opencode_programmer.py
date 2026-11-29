@@ -982,6 +982,32 @@ prompt = [kw.get("json") for u, kw in posted if u.endswith("/prompt_async")]
 check("and after the reset, back to Go", prompt and "model" not in prompt[0], prompt)
 A.OPENCODE_FALLBACK = _saved_fb
 
+print("\nGo out of allowance as a failure, at the handover (2026-11-28)")
+# What Go answers a turn the local model handed it: a 429 `provider.go-limit`,
+# as session.execution.failed. It used to end the turn on the `---` alone.
+GO_LIMIT_FAIL = [
+    ev("session.execution.started", sessionID=V2SID),
+    ev("session.execution.failed", sessionID=V2SID,
+       error={"type": "provider.go-limit", "status": 429, "message": REFUSAL}),
+]
+A._go_out.update(until=0.0, reset="")
+_saved_api2 = (A.OPENCODE_API, A.OPENCODE_PASSWORD)
+A.OPENCODE_API, A.OPENCODE_PASSWORD = "v2", "pw"
+A.requests = Recorder(
+    get=lambda u, kw: (FakeResp(lines=sse(GO_LIMIT_FAIL)) if u.endswith("/api/event")
+                       else FakeResp(ok=True, payload={"data": {"id": V2SID}})),
+    post=lambda u, kw: FakeResp(payload={"data": {"id": V2SID}}))
+t = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:dev", "2026-09-02", None, "programmer")
+t.update(go=True, escalated="wrote a tool call as text", escalated_said="it wrote a call out",
+         local_tried=True)
+err, retry = A._turn_attempt_opencode(t, "go")
+check("the turn ends saying the local model stopped and when Go is back",
+      err and "4 days 9 hours" in err and "it wrote a call out" in err and retry is False,
+      (err, retry))
+check("and Go is marked out until then", A._go_is_out(), A._go_out)
+A._go_out.update(until=0.0, reset="")
+A.OPENCODE_API, A.OPENCODE_PASSWORD = _saved_api2
+
 # --- one issue, one conversation, whatever the clock says ---------------------
 
 print("\nsilence does not split a Programmer conversation")
