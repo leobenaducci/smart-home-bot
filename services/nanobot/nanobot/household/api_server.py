@@ -204,6 +204,11 @@ _SETTLING: set[asyncio.Task] = set()
 # runner closes the stream and then reports that iteration's usage, normally in
 # the same millisecond; this only bounds a provider that never reports any.
 _USAGE_GRACE_S = 2.0
+# How long a stream that ended waits for a turn still running before it gives
+# up on whatever the turn returns. The stream's end can come before the answer:
+# two empty replies, then a finalization call (2026-11-29) -- the answer was
+# saved in the session and never sent, and the person was answered nothing.
+_LATE_ANSWER_S = 120.0
 _PACE_WORDS_PER_MIN = float(os.environ.get("NANOBOT_PACE_WPM", "400"))
 _PACE_CHARS_PER_WORD = 6.0
 _PACE_CHARS_PER_S = _PACE_WORDS_PER_MIN * _PACE_CHARS_PER_WORD / 60.0
@@ -1101,6 +1106,20 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                 runs.discard(task)
                 if not runs:
                     active_runs.pop(session_key, None)
+
+        # Only when the reader has nothing at all: an answer already on screen
+        # does not wait for the work after it (memory consolidation).
+        if ended_normally and not task.done() and not stream_failed and not any_tokens_sent:
+            with contextlib.suppress(Exception):
+                await asyncio.wait({task}, timeout=_LATE_ANSWER_S)
+            late = ""
+            while not queue.empty():
+                item = queue.get_nowait()
+                if isinstance(item, str):
+                    late += item
+            if late:
+                await resp.write(_sse_chunk(late, model_name, chunk_id))
+                any_tokens_sent = True
 
         if not stream_failed:
             # The returned text goes out when the reader has not seen it: the
