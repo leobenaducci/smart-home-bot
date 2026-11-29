@@ -409,6 +409,17 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        # The portal closing a kept-alive connection is not an error worth a
+        # traceback in the journal; anything else still is.
+        if isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def main() -> None:
     if not PASSWORD:
         sys.exit("OMP_SERVE_PASSWORD is not set; refusing to serve a shell without one")
@@ -426,7 +437,7 @@ def main() -> None:
         os._exit(0)
     signal.signal(signal.SIGTERM, _stop)
     log(f"omp-serve on 127.0.0.1:{PORT} ({BIN}, model {MODEL or 'default'})")
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    Server(("127.0.0.1", PORT), Handler).serve_forever()
 
 
 if __name__ == "__main__":
