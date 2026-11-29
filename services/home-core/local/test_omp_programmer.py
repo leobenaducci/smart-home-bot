@@ -219,6 +219,22 @@ check("omp-serve refusing the turn (no guard, no omp) hands it to Go",
       retry is True and t.get("go") is True, (err, t))
 A._opencode_on_go(LOGIN, t.get("conv"), pin=False)
 
+print("\na failure after the turn said something is filed after what it said")
+_filed = []
+_saved_append = A.append_user_history
+A.append_user_history = lambda user, entry, *a, **k: _filed.append(entry) or True
+ft = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:dev", "2026-09-02", None, "programmer")
+ft["text"] = "Looking at the build log.\n\n---\n\n"
+try:
+    A._turn_deliver(ft, error="This house's model got stuck, and OpenCode Go is out for 3 hours.")
+except Exception as e:  # noqa: BLE001 -- what follows filing is not under test
+    pass
+A.append_user_history = _saved_append
+_txt = (_filed[0].get("text") if _filed else "") or ""
+check("the reason is there, the dangling rule gone",
+      "Go is out for 3 hours" in _txt and "Looking at the build log." in _txt
+      and "---" not in _txt, _txt)
+
 print("\na turn already running for the conversation is waited for, not doubled")
 t, (err, retry), fake = run(turn_status=409, last={"text": "The earlier answer.", "busy": False})
 check("its answer is taken", err is None and "The earlier answer." in t["text"], (err, t["text"]))

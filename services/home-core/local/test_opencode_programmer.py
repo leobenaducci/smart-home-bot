@@ -1199,7 +1199,11 @@ check("a part is counted once, however many updates it gets", w.steps == 1, w.st
 w = A._LocalWatch()
 for i in range(A.LOCAL_IDLE_STEPS):
     w.tool(_tool(f"s{i}", "read", filePath=f"/w/f{i}"))
-check("forty calls and no edit is stuck", "without changing a file" in w.why, w.why)
+check("forty reads and no edit is stuck", "without changing a file" in w.why, w.why)
+w = A._LocalWatch()
+for i in range(A.LOCAL_IDLE_STEPS + 20):
+    w.tool(_tool(f"b{i}", "bash", command=f"cmake --build build --target t{i}"))
+check("but forty shell commands is a build, not a model going nowhere (2026-11-28)", not w.why, w.why)
 w = A._LocalWatch()
 w.tool(_tool("e", "edit", filePath="/w/a", oldString="x", newString="y"))
 _red = _tool("t", "bash", command="python -m pytest -q")

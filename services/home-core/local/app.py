@@ -7621,6 +7621,7 @@ class _LocalWatch:
         self.calls = collections.Counter()
         self.counted = set()
         self.steps = 0
+        self.looks = 0              # tool calls that only read or search
         self.edits = 0
         self.errors = 0             # tool errors in a row
         self.ended = set()          # tool parts whose result was counted
@@ -7650,9 +7651,15 @@ class _LocalWatch:
                 what = f'read {sig[1]}' if name == 'read' else f'made the same {name} call'
                 self.why = f'{what} {self.calls[sig]} times over'
                 self.reason = ('programmer.local_why_repeat', {'n': self.calls[sig]})
-            elif self.steps >= LOCAL_IDLE_STEPS and not self.edits and not self.why:
-                self.why = f'made {self.steps} tool calls without changing a file'
-                self.reason = ('programmer.local_why_idle', {'n': self.steps})
+            if name not in ('bash', 'shell'):
+                self.looks += 1
+            if self.looks >= LOCAL_IDLE_STEPS and not self.edits and not self.why:
+                # Reads and searches only. A build is forty shell commands
+                # without an edit and is not going nowhere -- a Linux port's
+                # configure-and-compile was handed to Go for it (2026-11-28).
+                # A shell loop is still caught by the repeat and error limits.
+                self.why = f'made {self.looks} reads and searches without changing a file'
+                self.reason = ('programmer.local_why_idle', {'n': self.looks})
         if status in ('completed', 'error') and pid and pid not in self.ended:
             self.ended.add(pid)
             self.errors = self.errors + 1 if status == 'error' else 0
@@ -10353,6 +10360,13 @@ def _turn_deliver(turn, error=None):
         # 2026-09-29 -- left the request and then silence, and whoever was not
         # watching live could not tell a failure from a turn still thinking.
         text = _turn_failure_text(turn['user'], error)
+    elif text and error and turn.get('space') == OPENCODE_SPACE:
+        # And one that failed *after* saying something: the error after what
+        # it said. Without this the reason was dropped -- a local turn handed
+        # to Go with Go out of allowance (2026-11-28) was filed ending on the
+        # handover's `---`, and the "Go is out until …" that explains it was
+        # nowhere.
+        text = re.sub(r'\n+-{3,}\s*$', '', text) + '\n\n' + _turn_failure_text(turn['user'], error)
     if not text:
         return
     stored = append_user_history(
