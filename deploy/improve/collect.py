@@ -54,6 +54,14 @@ JOIN_AFTER_S = 120
 # How soon a second message reads as the first one not having worked.
 FOLLOWUP_S = 120
 SLOW_MS = 90_000
+# What the classifier called a turn sets what slow means for it. `action` is
+# one or two steps in one system -- a light, a list, a reminder -- and the
+# house has watched one take 32 s and six model rounds to switch a fan off and
+# a lamp on, every device call in it a few milliseconds. 90 s would never see
+# that, and "it worked, just slowly" is exactly what nobody files a 👎 for.
+SLOW_BY_LABEL_MS = {"action": 15_000, "chat": 20_000}
+# Calls a one-system request should not need: find, set, and a retry is three.
+MANY_CALLS = {"action": 5}
 TEXT_MAX = 2000
 # The runner's stop reasons that are an outcome, not a failure.
 FINE_STOPS = {"", "completed"}
@@ -77,6 +85,7 @@ class Row:
     escalated_from: str
     tier: str
     tools: str
+    label: str = ""
 
 
 def _usage(db: Path, login: str | None, since: int, until: int) -> list[tuple[str, Row]]:
@@ -88,8 +97,9 @@ def _usage(db: Path, login: str | None, since: int, until: int) -> list[tuple[st
         cols = {r[1] for r in con.execute("PRAGMA table_info(token_usage)")}
         if "turn_id" not in cols:
             return []  # a usage.db from before the telemetry: nothing to join
+        label = "label" if "label" in cols else "''"
         sql = ("SELECT username, ts, scope, model, stop_reason, turn_id, latency_ms, "
-               "call_errors, tool_errors, escalated, escalated_from, tier, tool_names "
+               f"call_errors, tool_errors, escalated, escalated_from, tier, tool_names, {label} "
                "FROM token_usage WHERE ts >= ? AND ts < ?")
         args: list = [since, until]
         if login:
@@ -161,6 +171,13 @@ def signals_of(ep: dict) -> list[str]:
         s.append("escalated")
     if (ep.get("latency_ms") or 0) > SLOW_MS and ep.get("scope") in ("",) + tuple(SPACE_SCOPES.values()):
         s.append("slow")
+    for label in ep.get("labels") or []:
+        budget = SLOW_BY_LABEL_MS.get(label)
+        if budget and (ep.get("latency_ms") or 0) > budget and ep.get("scope") == "":
+            s.append(f"slow_{label}")
+        most = MANY_CALLS.get(label)
+        if most and len(ep.get("tools") or []) >= most:
+            s.append(f"many_calls_{label}")
     for code in ep.get("events") or {}:
         if not code.startswith("llm:truncated"):
             s.append(f"event:{code.split(':')[0]}")
@@ -181,6 +198,7 @@ def _fold_rows(ep: dict, rows: list[Row], events: dict[str, dict[str, int]]) -> 
     ep["tool_errors"] = sum(r.tool_errors for r in rows)
     ep["escalated"] = any(r.escalated for r in rows)
     ep["tiers"] = sorted({r.tier for r in rows if r.tier})
+    ep["labels"] = sorted({r.label for r in rows if r.label})
     ep["tools"] = [t for r in rows for t in (r.tools.split(",") if r.tools else [])][:40]
     ev: dict[str, int] = {}
     for tid in {r.turn_id for r in rows if r.turn_id}:

@@ -174,7 +174,7 @@ con.executescript("""
         scope TEXT, model TEXT, prompt_tokens INTEGER, tool_names TEXT DEFAULT '', tier TEXT DEFAULT '',
         stop_reason TEXT DEFAULT '', turn_id TEXT DEFAULT '', latency_ms INTEGER,
         call_errors INTEGER DEFAULT 0, tool_errors INTEGER DEFAULT 0, escalated INTEGER DEFAULT 0,
-        escalated_from TEXT DEFAULT '');
+        escalated_from TEXT DEFAULT '', label TEXT DEFAULT '');
     CREATE TABLE turn_events (id INTEGER PRIMARY KEY, turn_id TEXT, username TEXT, ts INTEGER,
         day TEXT, scope TEXT, code TEXT, n INTEGER);
 """)
@@ -194,6 +194,19 @@ for r in rows:
 con.execute("INSERT INTO turn_events (turn_id, username, ts, day, scope, code, n) "
             "VALUES ('aa01', ?, ?, ?, '', 'parse:dsml', 2)", (LOGIN, T0 + 18, DAY))
 con.commit()
+# A light and a fan, switched in 32 s and six calls: it worked, nobody
+# complained, and it is the slowest thing in the house that day.
+(hist / f"{DAY}.json").write_text(json.dumps(json.loads((hist / f"{DAY}.json").read_text())
+    + [msg("user", "apagá el ventilador y prendé Luz Paula", T0 + 2400),
+       msg("bot", "Listo.", T0 + 2432)]), encoding="utf-8")
+con.execute("INSERT INTO token_usage (username, ts, day, scope, model, stop_reason, turn_id, "
+            "latency_ms, tool_names, label) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (LOGIN, T0 + 2431, DAY, "", "cheap", "completed", "ff06", 32000,
+             "find,find,find,set,find,ha_live,ha_live,ha_on", "action"))
+con.execute("INSERT INTO token_usage (username, ts, day, scope, model, stop_reason, turn_id, "
+            "latency_ms, tool_names, label) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (LOGIN, T0 + 604, DAY, "", "cheap", "completed", "", 1200, "", "chat"))
+con.commit()
 
 eps = C.collect(state, DAY, sample=0.0)
 by = {e["request"] or e["scope"]: e for e in eps}
@@ -205,6 +218,11 @@ check("with the runner's codes", first and first["events"] == {"parse:dsml": 2},
 check("and its signals, worst first", first and first["signals"][:1] == ["thumbs_down"]
       and {"stop:max_iterations", "tool_error", "escalated", "event:parse"} <= set(first["signals"]),
       first and first["signals"])
+slowfan = by.get("apagá el ventilador y prendé Luz Paula")
+check("an action that took 32 s is slow for an action, though nowhere near 90 s",
+      slowfan and "slow_action" in slowfan["signals"] and "slow" not in slowfan["signals"],
+      slowfan and slowfan["signals"])
+check("and eight calls for it is too many", slowfan and "many_calls_action" in slowfan["signals"])
 check("a clean, unrated answer is not kept at sample 0", "¿qué hora es?" not in by, list(by))
 check("a Stop is a signal", "stopped" in by["armá un plan de estudio largo"]["signals"])
 check("«no, …» right after is a correction",
@@ -997,6 +1015,41 @@ check("the branch itself is no longer an ancestor",
 check("deploy calls the rebased copy published", S._published(str(_pr), "improve/40"))
 check("and so does list", cli.fix_state(str(_pr), "improve/40", "40") == "published",
       cli.fix_state(str(_pr), "improve/40", "40"))
+
+# --- the nightly review --------------------------------------------------------
+print("\nthe nightly review")
+import review as RV  # noqa: E402
+_eps = [
+    {"id": "a1", "scope": "", "signals": ["slow_action", "many_calls_action"], "latency_ms": 32000,
+     "tools": ["find", "find", "find", "set", "ha_on"], "labels": ["action"], "models": ["cheap"],
+     "request": "apagá el ventilador y prendé Luz Paula", "answer": "Listo."},
+    {"id": "b2", "scope": "", "signals": ["thumbs_down"], "latency_ms": 3000, "tools": [],
+     "request": "qué hora es", "answer": "no sé", "feedback": {"rating": "down", "note": "mal"}},
+    {"id": "c3", "scope": "", "signals": [], "sampled": True, "request": "hola", "answer": "hola"},
+]
+_p = RV.build_prompt(_eps, "counts here")
+check("the prompt carries the flagged turns, worst first, and not the sampled one",
+      _p.index("id b2") < _p.index("id a1") and "id c3" not in _p, _p[-400:])
+_good = json.dumps({"summary": "One slow light.", "issues": [
+    {"title": "Light commands take six rounds", "episodes": ["a1", "zz9"], "what_happened": "x",
+     "likely_cause": "y", "where": "devices skill", "fix_idea": "z", "severity": "urgent", "extra": 1}]
+    + [{"title": f"t{i}", "episodes": []} for i in range(10)]})
+_r = RV.review(_eps, state, model=lambda prompt: "Sure! " + _good)
+check("a model answer is used, held to the shape", _r["source"] == "model"
+      and _r["issues"][0]["episodes"] == ["a1"] and "extra" not in _r["issues"][0]
+      and _r["issues"][0]["severity"] == "medium" and len(_r["issues"]) == RV.MAX_ISSUES, _r)
+def _down(prompt):
+    raise TimeoutError("card taken")
+_r = RV.review(_eps, state, model=_down)
+check("a model that does not answer still leaves a review, code only, saying why",
+      _r["source"] == "code" and _r["issues"] and "did not answer" in _r.get("note", ""), _r)
+_r = RV.review(_eps, state, model=lambda p: "I think things went fine.")
+check("and so does one that answers prose", _r["source"] == "code" and "not the JSON" in _r["note"])
+check("a quiet day is said, and no model is asked",
+      RV.review([_eps[2]], state, model=_down)["issues"] == [])
+_md = RV.markdown("2026-11-30", RV.review(_eps, state, model=lambda p: _good))
+check("the report names each issue and its turns", "## 1. Light commands take six rounds" in _md
+      and "Turns: a1" in _md, _md)
 
 import shutil  # noqa: E402
 shutil.rmtree(tmp, ignore_errors=True)

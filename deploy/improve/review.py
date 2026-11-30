@@ -1,0 +1,253 @@
+"""The nightly review: what went wrong yesterday, and what was slower than it
+should have been, written up as issues a person can hand to the Programmer.
+
+    improve review                 yesterday, on the Programmer's local model
+    improve review --day D         another day
+    improve review --no-model      the numbers and the worst turns, no write-up
+    improve review --dry-run       print the report, file nothing
+
+Code picks the evidence; the model only reads it. `collect.signals_of` decides
+which turns are worth a look -- a 👎, a Stop, a correction, a failed or looping
+turn, and since 2026-11-30 an `action` that took longer than an action should
+or called too many tools -- so a turn that "worked, just slowly" is found even
+though nobody complains about it. The model is given those episodes, already
+redacted (the inbox), plus a day of counts, and asked for a short list of
+issues: what happened, the likely cause, where a fix would go.
+
+Why the Programmer's local model and not anything else: it runs here, so the
+house's turns never leave it, and it is not Go -- Go serves a person at the
+keyboard (CLAUDE.md), and this runs at 2am with nobody there. Asking it is
+what reserves the Studio's card: the socket at :11460 starts the model and
+reserves the card, and the model stops itself when idle. If the card is
+taken, the call times out and the review still goes out, code only.
+
+Nothing here fixes anything. Each issue becomes a fix request with a button
+to the Programmer; a person presses it or does not.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from collections import Counter
+from pathlib import Path
+
+import measure as M
+
+# What one issue may say. The model is asked for these keys and anything else
+# is dropped, so a chatty answer cannot grow the report.
+ISSUE_KEYS = ("title", "episodes", "what_happened", "likely_cause", "where", "fix_idea", "severity")
+SEVERITIES = ("high", "medium", "low")
+MAX_ISSUES = 6
+# Episodes the model sees. Worst first; a day with more than this has a
+# pattern, and twenty examples of it show the pattern as well as forty.
+MAX_EPISODES = 20
+TEXT_CLIP = 400
+# A cold start reserves the card (it may wait for the Studio's shot to end)
+# and loads ~10 GB; the write-up itself is a minute or two.
+MODEL_TIMEOUT_S = 25 * 60
+
+PROMPT = """You review a household assistant's turns from one day. The assistant is
+called Alfred; people ask him things in a chat, and he answers with a model that
+calls tools (lights and devices, lists, reminders, search...).
+
+Below: a day of counts, then the turns that code flagged, worst first. Each turn
+has an id, its signals, how long it took, which tools it called in order, the
+runner's events, and the redacted request and answer. Signals:
+- slow_action / slow_chat: took longer than that kind of turn should (an action
+  is one or two steps in one system; it should take a few seconds).
+- many_calls_action: called more tools than a one-system request needs.
+- stop:<reason>: the runner stopped it (repeated_tool_calls, max_iterations...).
+- event:<code>: the runner noticed something (parse = a tool call written as
+  text, refused = a change refused, llm = an empty or failed model answer).
+- thumbs_down, stopped, correction, rephrase: the person was not happy.
+
+Group the turns into at most {max_issues} issues, most important first. An issue
+is one cause, not one turn: three slow light commands with the same detour are
+one issue. For each, say plainly what happened (from the evidence only), the
+likely cause, where a fix would go (a skill, a tool's description, a setting,
+the router, a service), and a one-line fix idea. Do not invent facts the
+evidence does not show; say "unclear" instead.
+
+Answer with ONE JSON object and nothing else:
+{{"summary": "<two sentences on the day>",
+  "issues": [{{"title": "...", "episodes": ["<id>", ...], "what_happened": "...",
+              "likely_cause": "...", "where": "...", "fix_idea": "...",
+              "severity": "high|medium|low"}}]}}
+
+Counts:
+{counts}
+
+Flagged turns:
+{episodes}
+"""
+
+
+def _worst_first(eps: list[dict]) -> list[dict]:
+    weight = {"thumbs_down": 9, "correction": 7, "stopped": 6, "rephrase": 5}
+    def score(e):
+        s = sum(weight.get(x, 3 if x.startswith("stop:") else 2) for x in e.get("signals") or [])
+        return (-s, -(e.get("latency_ms") or 0))
+    return sorted((e for e in eps if e.get("signals") and not e.get("sampled")), key=score)
+
+
+def _episode_text(e: dict) -> str:
+    def clip(t):
+        t = " ".join(str(t or "").split())
+        return t if len(t) <= TEXT_CLIP else t[:TEXT_CLIP] + " [...]"
+    lat = f"{(e.get('latency_ms') or 0) / 1000:.1f}s" if e.get("latency_ms") else "?"
+    lines = [f"- id {e['id']} | scope {e.get('scope') or 'chat'} | {lat} | "
+             f"label {','.join(e.get('labels') or []) or '?'} | models {','.join(e.get('models') or [])}",
+             f"  signals: {', '.join(e.get('signals') or [])}",
+             f"  tools ({len(e.get('tools') or [])}): {', '.join(e.get('tools') or []) or 'none'}"]
+    if e.get("events"):
+        lines.append("  events: " + ", ".join(f"{k} x{v}" for k, v in e["events"].items()))
+    if e.get("request"):
+        lines.append(f"  asked: {clip(e['request'])}")
+    if e.get("answer"):
+        lines.append(f"  answered: {clip(e['answer'])}")
+    if e.get("next"):
+        lines.append(f"  then the person said: {clip(e['next'])}")
+    fb = e.get("feedback") or {}
+    if fb.get("note"):
+        lines.append(f"  feedback note: {clip(fb['note'])}")
+    return "\n".join(lines)
+
+
+def counts_text(state: Path) -> str:
+    parts = []
+    for kind in ("usage", "stops", "events"):
+        try:
+            parts.append(M.KINDS[kind](state, days=1))
+        except Exception as exc:  # noqa: BLE001 -- a count missing is not a review missing
+            parts.append(f"({kind}: {exc})")
+    return "\n\n".join(parts)
+
+
+def build_prompt(eps: list[dict], counts: str) -> str:
+    chosen = _worst_first(eps)[:MAX_EPISODES]
+    return PROMPT.format(max_issues=MAX_ISSUES, counts=counts,
+                         episodes="\n".join(_episode_text(e) for e in chosen) or "(none)")
+
+
+def local_model(env_file: Path, port: int, model: str):
+    """A caller for the Programmer's local model, or None without its key."""
+    key = ""
+    try:
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if line.startswith("PROGRAMMER_LOCAL_API_KEY="):
+                key = line.split("=", 1)[1].strip()
+    except OSError:
+        return None
+    if not key:
+        return None
+
+    def call(prompt: str) -> str:
+        body = json.dumps({"model": model, "temperature": 0.2, "max_tokens": 4000,
+                           "messages": [{"role": "user", "content": prompt}],
+                           # Strata reasons unless told not to, and a review is
+                           # not worth the minutes.
+                           "reasoning_effort": "none"}).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=body,
+                                     headers={"Authorization": f"Bearer {key}",
+                                              "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=MODEL_TIMEOUT_S) as r:
+            return json.load(r)["choices"][0]["message"]["content"] or ""
+    return call
+
+
+def parse(answer: str, known_ids: set[str]) -> dict | None:
+    """The model's JSON, held to the shape: known keys, known episode ids, at
+    most MAX_ISSUES. None when there is no object in it at all."""
+    m = re.search(r"\{.*\}", answer or "", re.S)
+    if not m:
+        return None
+    try:
+        doc = json.loads(m.group(0))
+    except ValueError:
+        return None
+    issues = []
+    for it in (doc.get("issues") or [])[:MAX_ISSUES]:
+        if not isinstance(it, dict) or not str(it.get("title") or "").strip():
+            continue
+        clean = {k: str(it.get(k) or "").strip()[:600] for k in ISSUE_KEYS if k != "episodes"}
+        clean["episodes"] = [str(x) for x in (it.get("episodes") or []) if str(x) in known_ids][:10]
+        if clean["severity"] not in SEVERITIES:
+            clean["severity"] = "medium"
+        issues.append(clean)
+    return {"summary": str(doc.get("summary") or "").strip()[:800], "issues": issues}
+
+
+def code_only(eps: list[dict]) -> dict:
+    """The review without a model: one issue per kind of signal, with the turns
+    that carry it. Plainer, and never wrong about what happened."""
+    flagged = _worst_first(eps)
+    by: dict[str, list[dict]] = {}
+    for e in flagged:
+        by.setdefault(e["signals"][0], []).append(e)
+    issues = [{"title": f"{sig}: {len(es)} turn(s)", "episodes": [e["id"] for e in es[:10]],
+               "what_happened": "; ".join(f"{(e.get('latency_ms') or 0) / 1000:.0f}s, "
+                                          f"{len(e.get('tools') or [])} calls" for e in es[:5]),
+               "likely_cause": "unclear (no model ran)", "where": "", "fix_idea": "",
+               "severity": "high" if sig in ("thumbs_down", "correction") else "medium"}
+              for sig, es in sorted(by.items(), key=lambda kv: -len(kv[1]))][:MAX_ISSUES]
+    sig = Counter(s for e in flagged for s in e["signals"])
+    return {"summary": f"{len(flagged)} turn(s) flagged"
+                       + (f": {', '.join(f'{k} {v}' for k, v in sig.most_common(5))}." if sig else "."),
+            "issues": issues}
+
+
+def review(eps: list[dict], state: Path, model=None) -> dict:
+    """The day's report: the model's, held to shape, or code only when there
+    is no model, it failed, or it answered something that is not the shape."""
+    flagged = _worst_first(eps)
+    if not flagged:
+        return {"summary": "Nothing flagged: no failed, slow or corrected turns.", "issues": [],
+                "source": "code", "flagged": 0}
+    out, why = None, ""
+    if model is not None:
+        try:
+            out = parse(model(build_prompt(eps, counts_text(state))), {e["id"] for e in flagged})
+            why = "" if out else "the model's answer was not the JSON asked for"
+        except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as exc:
+            why = f"the model did not answer ({type(exc).__name__})"
+    if not out or not out["issues"]:
+        out = code_only(eps)
+        out["source"] = "code"
+        if why:
+            out["note"] = why
+    else:
+        out["source"] = "model"
+    out["flagged"] = len(flagged)
+    return out
+
+
+def markdown(day: str, rep: dict) -> str:
+    lines = [f"# Alfred, {day}", "", rep.get("summary") or "", ""]
+    if rep.get("note"):
+        lines += [f"_{rep['note']}; this is the code-only review._", ""]
+    for i, it in enumerate(rep.get("issues") or [], 1):
+        lines.append(f"## {i}. {it['title']} ({it['severity']})")
+        for k, label in (("what_happened", "What happened"), ("likely_cause", "Likely cause"),
+                         ("where", "Where"), ("fix_idea", "Fix idea")):
+            if it.get(k):
+                lines.append(f"- **{label}:** {it[k]}")
+        if it.get("episodes"):
+            lines.append(f"- Turns: {', '.join(it['episodes'])}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def write(d: Path, day: str, rep: dict) -> Path:
+    out = d / "reviews"
+    out.mkdir(exist_ok=True)
+    os.chmod(out, 0o700)
+    for name, text in ((f"{day}.json", json.dumps(rep, ensure_ascii=False, indent=1)),
+                       (f"{day}.md", markdown(day, rep))):
+        tmp = out / (name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(out / name)
+    return out / f"{day}.md"
