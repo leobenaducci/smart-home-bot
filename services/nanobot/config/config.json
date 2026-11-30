@@ -125,6 +125,7 @@
         "HOMEASSISTANT_TOKEN",
         "HOMEASSISTANT_URL",
         "NTFY_CREDENTIALS",
+        "NTFY_BASE_URL",
         "FILE_SHARE_HOST",
         "FILE_SHARE_NAME",
         "FILE_SHARE_USERNAME",

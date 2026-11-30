@@ -93,11 +93,13 @@
   },
   "tools": {
     "exec": {
-      "_comment": "Minimal on purpose: this agent listens to anyone standing in a room (including guests and whatever a TV says), so it holds only house-shared credentials. No HOMECORE_*, no FILE_SHARE_*, no PAPERLESS_* — the compose file doesn't pass them and this list wouldn't forward them.",
+      "_comment": "Minimal on purpose: this agent listens to anyone standing in a room (including guests and whatever a TV says), so it holds only house-shared credentials. No HOMECORE_* token or user, no FILE_SHARE_*, no PAPERLESS_* (HOMECORE_URL and NTFY_BASE_URL are addresses, not credentials: ntfy-send needs them to reach the server and to give its answer buttons somewhere to post) — the compose file doesn't pass them and this list wouldn't forward them.",
       "allowedEnvKeys": [
         "HOMEASSISTANT_TOKEN",
         "HOMEASSISTANT_URL",
         "NTFY_CREDENTIALS",
+        "NTFY_BASE_URL",
+        "HOMECORE_URL",
         "NANOBOT_WORKSPACE",
         "VOICE_GATEWAY_URL",
         "VOICE_GATEWAY_TOKEN",
