@@ -742,6 +742,15 @@ except W.WorkError as exc:
     check("a change edited after its test run needs a new run", "no test run for this exact change" in str(exc))
 check("the stack's nanobot suite runs for a runner change",
       [x[0] for x in K._suites("stack", stack, ["services/nanobot/nanobot/agent/runner.py"])] == ["nanobot"])
+_t = stack / "services" / "nanobot" / "tests" / "agent"
+_t.mkdir(parents=True, exist_ok=True)
+(_t / "test_runner_x.py").write_text("def test_x(): pass\n", encoding="utf-8")
+_argv = K._suites("stack", stack, ["services/nanobot/nanobot/agent/runner.py",
+                                   "services/nanobot/tests/agent/test_runner_x.py",
+                                   "services/nanobot/tests/agent/test_gone.py",
+                                   "services/nanobot/tests/household/test_h.py"])[0][1]
+check("it is the household suite plus the test files the change touches, not upstream's whole tree",
+      _argv[-2:] == ["tests/household", "tests/agent/test_runner_x.py"], _argv)
 check("and only the stack's assistant code and config call for the benchmark",
       K.touches_behaviour("stack", ["services/nanobot/nanobot/skills/weather/SKILL.md"])
       and K.touches_behaviour("stack", ["services/nanobot/config/config.json"])
