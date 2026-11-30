@@ -5,10 +5,12 @@ its own credentials, so a restart of this container costs the assistants
 nothing, and there is no session to lose. Only what nanobot's MCP client uses:
 ``initialize``, notifications, ``ping``, ``tools/list`` and ``tools/call``.
 
-Two tools, because every tool listed is in every prompt the assistant sends:
-``find`` (what there is, where, in what state, able to do what) and ``set``
-(do something to one device or to a room). Names the assistant passes back are
-the ones ``find`` returned.
+Three tools, and no more, because every tool listed is in every prompt the
+assistant sends: ``find`` (what there is, where, in what state, able to do
+what -- and, with ``unresolved``, what a scan could not name or place), ``set``
+(do something to one device or to a room) and ``label`` (the household's
+answer: a device's name, room and aliases, or ignore it). Names the assistant
+passes back are the ones ``find`` returned.
 
 Who may call: a bearer token derived from the shared secret for this service
 (``derive_service_token(secret, "home-devices")`` in the deployer), the same
@@ -20,6 +22,7 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import re
 
 from aiohttp import web
 
@@ -29,6 +32,10 @@ from .places import Places
 log = logging.getLogger("home-devices.mcp")
 
 PROTOCOL = "2025-03-26"
+
+# Backends that know a device only by an address: a WiZ bulb answers a
+# broadcast as "WiZ bulb e4f5". A name from one of these is a label, not a name.
+LABEL_ONLY_BACKENDS = {"wiz"}
 
 TOOLS = [
     {
@@ -43,7 +50,9 @@ TOOLS = [
             "window' or 'the light closest to the TV', pass `near` (a label on the plan or a device "
             "name): devices come back nearest first, with `distance_m`. Also reports devices a scan "
             "found that nobody has accepted yet (`new_devices`): those cannot be controlled until "
-            "someone accepts them on the Devices page."),
+            "someone accepts them on the Devices page. `unresolved: true` lists instead the devices a "
+            "scan could not name or place -- no room, or only a backend's label for a name ('WiZ bulb "
+            "e4f5', '3') -- each with why; settle them with `label`."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -51,6 +60,7 @@ TOOLS = [
                 "room": {"type": "string"},
                 "floor": {"type": "string", "description": "A floor's name, as `floors` lists them"},
                 "near": {"type": "string", "description": "A label on the plan or a device name; sorts by distance"},
+                "unresolved": {"type": "boolean", "description": "Only devices with no room or no real name"},
                 "kind": {"type": "string", "enum": list(("light", "switch", "plug", "fan", "cover",
                                                          "climate", "lock", "media", "vacuum", "sensor",
                                                          "binary_sensor", "button", "camera", "other"))},
@@ -83,6 +93,27 @@ TOOLS = [
                 "rgb": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3},
             },
             "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "label",
+        "description": (
+            "Record what the household calls a device: its `name`, its `room`, extra `aliases` "
+            "(added to the ones it has), or `ignore` it so it leaves every list. Only with what a "
+            "person told you -- never a guess from a backend's label. What is set here wins over "
+            "every backend's name and room for good. To tell which lamp is which before asking, "
+            "`set` it with action `identify`."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "device": {"type": "string", "description": "A name from `find`"},
+                "name": {"type": "string"},
+                "room": {"type": "string"},
+                "aliases": {"type": "array", "items": {"type": "string"}},
+                "ignore": {"type": "boolean"},
+            },
+            "required": ["device"],
             "additionalProperties": False,
         },
     },
@@ -172,14 +203,67 @@ class McpServer:
 
     async def call(self, name: str, args: dict) -> dict:
         if name == "find":
-            return self.find(**{k: args.get(k) for k in ("query", "room", "kind", "floor", "near")})
+            return self.find(**{k: args.get(k) for k in ("query", "room", "kind", "floor", "near",
+                                                            "unresolved")})
+        if name == "label":
+            return self.label(**{k: args.get(k) for k in ("device", "name", "room", "aliases", "ignore")})
         if name == "set":
             return await self.set(**{k: args.get(k) for k in ("device", "room", "floor", "kind", "action",
                                                                 "value", "rgb")})
         raise control.ActionError(f"no tool called {name}")
 
-    def find(self, query=None, room=None, kind=None, floor=None, near=None) -> dict:
+    def unresolved(self, view: dict) -> list[str]:
+        """Why a scan could not settle this device: "no name" when nobody
+        typed one and the only name is a label-only backend's or no word at
+        all ("3"); "no room" when neither the household nor a backend gave it
+        one. Empty when it is settled."""
+        raw = self.app.registry.devices.get(view["id"]) or {}
+        why = []
+        if not raw.get("name"):
+            routes = raw.get("routes", [])
+            named = [r for r in routes if r.get("backend") not in LABEL_ONLY_BACKENDS
+                     and (r.get("discovered") or {}).get("name")]
+            legacy = not any(r.get("discovered") for r in routes) and any(
+                r.get("backend") not in LABEL_ONLY_BACKENDS for r in routes)
+            if (not named and not legacy) or not re.search(r"[^\W\d_]", view["name"]) \
+                    or view["name"] == view["id"]:
+                why.append("no name")
+        if not view.get("room"):
+            why.append("no room")
+        return why
+
+    def label(self, device=None, name=None, room=None, aliases=None, ignore=None) -> dict:
+        view = control.resolve(self._views(), device or "")
+        changes: dict = {}
+        if name is not None and str(name).strip():
+            changes["name"] = str(name).strip()
+        if room is not None and str(room).strip():
+            changes["room"] = str(room).strip()
+        if aliases:
+            have = self.app.registry.devices[view["id"]].get("aliases", [])
+            changes["aliases"] = list(dict.fromkeys(have + [str(a).strip() for a in aliases if str(a).strip()]))
+        if ignore:
+            changes["status"] = "ignored"
+        if not changes:
+            raise control.ActionError("nothing to change: give a name, a room, aliases or ignore")
+        try:
+            self.app.registry.update(view["id"], changes)
+        except ValueError as exc:
+            raise control.ActionError(str(exc)) from exc
+        after = self.app.device_view(self.app.registry.devices[view["id"]])
+        return {"device": {**self._brief(after, self._places()), "status": after["status"]}}
+
+    def find(self, query=None, room=None, kind=None, floor=None, near=None, unresolved=None) -> dict:
         views = self._views()
+        if unresolved:
+            out = []
+            for d in views:
+                if d["status"] != "active" or d.get("missing"):
+                    continue
+                why = self.unresolved(d)
+                if why:
+                    out.append({**self._brief(d), "unresolved": why})
+            return {"devices": out}
         places = self._places()
         active = [d for d in views if d["status"] == "active"]
         if floor:

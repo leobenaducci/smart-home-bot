@@ -59,6 +59,15 @@ room. Not every label names a room: within each walled-off space only labels
 at least 80% of the largest text height there are rooms, so write room names
 bigger than "Ventana" or "Cama". The smaller ones are landmarks.
 
+## What a scan could not settle
+
+`find` with `unresolved: true` lists the active devices with no room, or with
+only a backend's label for a name ("WiZ bulb e4f5", a bare "3"), each with why.
+`label` records the household's answer -- name, room, aliases, or ignore -- and
+it wins over every backend for good. The assistant asks rather than guesses:
+`set ... identify` blinks a lamp so a person can say which one it is. The
+household's assistant (`nanobot-house`) runs that check from its heartbeat.
+
 ## Where things are, for the assistant
 
 `find` and `set` take a `floor` (a plan's name: "everything upstairs"), and
