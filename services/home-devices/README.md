@@ -14,10 +14,16 @@ Every backend is scanned continuously and merged into the registry
 (`home_devices/registry.py`):
 
 - **New** candidates land in the page's *New devices* inbox with status `new`.
-  Nothing becomes `active` without someone accepting it, so a scan that finds
-  forty sensors does not hand the assistant forty things to switch.
-- Re-scans refresh what the backend reports and never overwrite the names,
+  By default nothing becomes `active` without someone accepting it, so a scan
+  that finds forty sensors does not hand the assistant forty things to switch.
+  `services.home-devices.accept: all` makes everything found usable at once and
+  empties the inbox on every scan; a device somebody *ignored* stays ignored.
+- Re-scans refresh what each backend reports and never overwrite the names,
   rooms and aliases the household typed.
+- A device two backends reach shows one name and one room, merged field by
+  field with Home Assistant's word first: a WiZ bulb answers a broadcast as
+  "WiZ bulb e4f5" with no room, and used to write that over HA's name and area
+  on every scan. A rename or a room move made in Home Assistant is followed.
 - A device missing from a complete scan is marked `missing`, not deleted.
 
 Home Assistant (`home_devices/ha.py`) is read over its WebSocket API: the

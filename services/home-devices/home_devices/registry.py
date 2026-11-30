@@ -7,11 +7,18 @@ two, and it runs on every scan:
 
 * a candidate no device claims becomes a new device with status ``new`` --
   the page's inbox, and what Alfred is told about. Nothing is silently made
-  ``active``: a scan that finds forty diagnostic entities must not hand the
-  assistant forty switches.
-* a candidate a device claims refreshes what the backend says about it
-  (``discovered``) and its ``last_seen``. What the household typed -- name,
-  room, aliases -- is never overwritten by a scan.
+  ``active`` by default: a scan that finds forty diagnostic entities must not
+  hand the assistant forty switches. A household that wants every device
+  usable at once says so (``accept="all"``, ``services.home-devices.accept``),
+  and then the inbox empties on every scan -- but a device somebody *ignored*
+  stays ignored.
+* a candidate a device claims refreshes what that backend says about it (the
+  route's ``discovered``) and its ``last_seen``. The device's own
+  ``discovered`` is the merge of its routes, Home Assistant's word first
+  (``NAMING_RANK``): a WiZ scan knows a bulb only as "WiZ bulb e4f5" with no
+  room, and used to write that over HA's name and area every time it ran.
+  What the household typed -- name, room, aliases -- is never overwritten by a
+  scan.
 * a device whose route is missing from a *complete* scan of its backend is
   marked ``missing`` rather than deleted. A bulb unplugged for the summer
   keeps its name, room and place on the plan.
@@ -32,6 +39,27 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 STATUSES = ("new", "active", "ignored")
+ACCEPT = ("new", "all")
+
+# Whose word wins for a device's name, room and the rest when two backends
+# reach it, lowest first; a backend not listed sits in the middle. Home
+# Assistant carries what the household named and placed there; a WiZ bulb
+# answers a broadcast with its MAC and nothing else, so its "WiZ bulb e4f5"
+# is a name only when nothing else has one.
+NAMING_RANK = {"ha": 0, "wiz": 9}
+DISCOVERED_FIELDS = ("name", "kind", "area", "manufacturer", "model")
+
+
+def merged_discovered(dev: dict) -> dict | None:
+    """The device's ``discovered``: field by field, the first non-empty value
+    among its routes in ``NAMING_RANK`` order, routes still present first.
+    None when no route carries its own yet (a record from before routes did)."""
+    routes = [r for r in dev.get("routes", []) if r.get("discovered")]
+    if not routes:
+        return None
+    routes.sort(key=lambda r: (bool(r.get("missing")), NAMING_RANK.get(r.get("backend"), 5)))
+    return {f: next((r["discovered"].get(f) for r in routes if r["discovered"].get(f)), "")
+            for f in DISCOVERED_FIELDS}
 
 # What a device *is*, as the page and the assistant read it. A backend maps its
 # own vocabulary onto these; anything it cannot place is `other`.
@@ -61,7 +89,10 @@ def slugify(text: str) -> str:
 
 
 class Registry:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, accept: str = "new"):
+        if accept not in ACCEPT:
+            raise ValueError(f"accept is one of {', '.join(ACCEPT)}, not {accept!r}")
+        self.accept = accept
         self.path = Path(path)
         self._lock = threading.RLock()
         self.doc = self._load()
@@ -136,7 +167,8 @@ class Registry:
                 if dev_id is None:
                     dev_id = self._new_id(cand.name)
                     self.devices[dev_id] = {
-                        "id": dev_id, "status": "new", "name": "", "room": "",
+                        "id": dev_id, "status": "active" if self.accept == "all" else "new",
+                        "name": "", "room": "",
                         "kind": cand.kind, "aliases": [], "position": None,
                         "first_seen": now, "routes": [],
                     }
@@ -150,7 +182,8 @@ class Registry:
                 route["entities"] = cand.entities
                 route["last_seen"] = now
                 route["missing"] = False
-                dev["discovered"] = found
+                route["discovered"] = found
+                dev["discovered"] = merged_discovered(dev) or found
                 dev["last_seen"] = now
                 dev["missing"] = False
             if complete:
@@ -160,6 +193,11 @@ class Registry:
                         if r["backend"] == backend and r["key"] not in seen:
                             r["missing"] = True
                     dev["missing"] = bool(routes) and all(r.get("missing") for r in routes)
+                    dev["discovered"] = merged_discovered(dev) or dev.get("discovered")
+            if self.accept == "all":
+                for dev in self.devices.values():
+                    if dev.get("status") == "new":
+                        dev["status"] = "active"
             self.save()
         return created
 
@@ -232,6 +270,7 @@ class Registry:
             if dst.get("status") != "active" and src.get("status") == "active":
                 dst["status"] = "active"
             dst["missing"] = all(r.get("missing") for r in dst["routes"])
+            dst["discovered"] = merged_discovered(dst) or dst.get("discovered")
             del self.devices[src_id]
             self.save()
             return dst

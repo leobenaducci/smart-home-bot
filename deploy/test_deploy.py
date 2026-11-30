@@ -295,6 +295,19 @@ check("mode: cloud becomes the cloud one",
       D.ollama_endpoints(legacy, {"OLLAMA_API_KEY": "k"})["ollama_cloud"][0]
       == "https://ollama.com")
 
+print("\nhome-devices: whether a found device waits in the inbox")
+def _accept(value):
+    c = copy.deepcopy(CFG)
+    hd = c.setdefault("services", {}).setdefault("home-devices", {})
+    if value is None:
+        hd.pop("accept", None)
+    else:
+        hd["accept"] = value
+    return D.derive(c, {})["derived"]["home_devices_accept"]
+check("unset, a found device waits for someone to accept it", _accept(None) == "new")
+check("`all` makes it usable at once", _accept("all") == "all" and _accept(" ALL ") == "all")
+check("a typo keeps the inbox rather than emptying it", _accept("everything") == "new")
+
 print("\nderive exposes every endpoint, empty or not")
 d = D.derive(copy.deepcopy(CFG), {})["derived"]
 # A subset, not an exact set: `derived` carries other things now, and the
