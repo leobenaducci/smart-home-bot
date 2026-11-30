@@ -6,8 +6,8 @@ proves the fix is better, and ships it -- and which parts of that are a model's
 judgement and which are code that cannot be talked out of a rule.
 
 **Status:** built -- the evidence (phase 1), collect and redact, the list of
-repositories a fix may go to, and asking Alfred to fix something. The
-evaluator, the improver's worktree and the gate are the plan.
+repositories a fix may go to, asking Alfred to fix something, and the nightly
+review (below). The improver's worktree and the gate are the plan.
 
 ## The shape
 
@@ -25,8 +25,9 @@ fixing, judging a fix -- runs in `opencode serve` on OpenCode **Go**, Kimi K2
 code, started by a person in the Programmer space. `CLAUDE.md` allows Go only
 for that: opencode's own binary answering somebody at the keyboard. A nightly
 job that opened an opencode session with nobody there would be the unattended
-load Go's terms police, just routed through opencode, so **nothing model-driven
-is scheduled**. What runs on its own is collect and redact, which are local.
+load Go's terms police, just routed through opencode, so **nothing scheduled
+runs on Go**. What runs on its own is local: collect, redact, and the nightly
+review on the Programmer's own model (next section).
 (Measured alternative, 2026-09-29: GPT-6 Sol on Zen, per token, would have
 been about $10-20 a month for the same evaluation, unattended.)
 
@@ -40,6 +41,41 @@ A model proposes and a model judges; code decides. The roadmap has the reason
 stop a tool the model holds*. Every rule that matters here -- which paths may
 change, that the evaluator is not among them, that nothing deploys over a live
 turn or a benchmark -- is enforced by the gate, not asked of the improver.
+
+## The nightly review
+
+Every night at 2am (`improve-review.timer`, installed with the Programmer):
+
+1. **Collect and redact** yesterday, exactly as `improve collect` does, into
+   the inbox.
+2. **Code picks the evidence.** `collect.signals_of` flags a turn for a 👎, a
+   Stop, a correction, a failed or looping run -- and, since 2026-11-30, for
+   being slow *for what it was*: an `action` over 15 s (`slow_action`) or with
+   five tool calls or more (`many_calls_action`). The only slow signal before
+   was 90 s, so a fan and a lamp switched in 32 s and nine calls -- it worked,
+   nobody complained -- was invisible.
+3. **The local model writes it up.** The flagged turns, worst first (at most
+   20), and a day of counts go to the Programmer's local model on :11460,
+   which answers at most six issues in a fixed JSON shape: what happened, the
+   likely cause, where a fix goes, a fix idea. Anything off the shape is
+   dropped; turn ids it did not see are dropped. Asking it reserves the
+   Studio's card, and it stops itself when idle. No model, a taken card or a
+   prose answer: the review still goes out, code only, and says why.
+4. **Filed, not started.** Each issue is a fix request (`start: false`), so
+   nothing runs in the Programmer at 2am. One message goes to the chat of the
+   login in `assistant.improve.review.to`, with the summary and each request's
+   card; pressing a card opens the Programmer with the fix written out, as for
+   a request made in the chat. No reader named: the report is written to
+   `{paths.state}/improve/reviews/<day>.md` and goes nowhere.
+
+```yaml
+assistant:
+  improve:
+    review:
+      to: "<login>"     # who gets the morning summary
+```
+
+By hand: `./home-stack improve review [--day D] [--no-model] [--dry-run]`.
 
 ## Phase 1: the evidence
 

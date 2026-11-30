@@ -742,6 +742,16 @@ setup_opencode() {
     cp "$ROOT/deploy/host/opencode-preview-reaper.timer" \
        "$dest/opencode-preview-reaper.timer"
 
+    # The nightly review (docs/self-improvement.md): yesterday's turns, written
+    # up on the Programmer's local model at 2am and sent to whoever
+    # `assistant.improve.review.to` names. Here for the same reason as the
+    # reaper: it needs this machine's Programmer, and a house that never names
+    # a reader gets a report on disk and nothing else.
+    printf '# Written by the installer. The checkout the nightly review runs from.\nHOME_STACK_ROOT=%s\n' \
+        "$ROOT" > "$cfgroot/home-stack/improve-review.env"
+    cp "$ROOT/deploy/host/improve-review.service" "$dest/improve-review.service"
+    cp "$ROOT/deploy/host/improve-review.timer" "$dest/improve-review.timer"
+
     # The single-instance unit this replaces. Left in place it would hold a
     # port a member's instance now wants, and answer with a configuration
     # nothing writes any more.
@@ -759,6 +769,11 @@ setup_opencode() {
         ok "opencode-preview-reaper.timer installed"
     else
         warn "opencode-preview-reaper.timer could not be enabled"
+    fi
+    if systemctl --user enable --now improve-review.timer >/dev/null 2>&1; then
+        ok "improve-review.timer installed (2am)"
+    else
+        warn "improve-review.timer could not be enabled"
     fi
 
     _opencode_set_config

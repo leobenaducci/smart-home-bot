@@ -1,0 +1,15 @@
+[Unit]
+Description=Alfred's nightly review: yesterday's turns, written up as fix requests
+Documentation=file:%E/home-stack/improve-review.env
+
+[Service]
+Type=oneshot
+# Where the checkout is, written by the installer: `home-stack` reads the live
+# config and the inbox from there. `-` so a machine that never installed the
+# Programmer has a unit that exits rather than one that fails every night.
+EnvironmentFile=-%h/.config/home-stack/improve-review.env
+ExecStart=/bin/sh -c '[ -n "$HOME_STACK_ROOT" ] || exit 0; exec "$HOME_STACK_ROOT/home-stack" improve review'
+# A cold start of the local model waits for the card and loads ~10 GB; the
+# review's own model timeout is 25 minutes. Past that, something is wrong.
+TimeoutStartSec=40min
+Nice=10

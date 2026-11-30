@@ -29,6 +29,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import ssl
+import time
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -71,7 +73,7 @@ likely cause, where a fix would go (a skill, a tool's description, a setting,
 the router, a service), and a one-line fix idea. Do not invent facts the
 evidence does not show; say "unclear" instead.
 
-Answer with ONE JSON object and nothing else:
+Write every text field in {language}. Answer with ONE JSON object and nothing else:
 {{"summary": "<two sentences on the day>",
   "issues": [{{"title": "...", "episodes": ["<id>", ...], "what_happened": "...",
               "likely_cause": "...", "where": "...", "fix_idea": "...",
@@ -126,9 +128,13 @@ def counts_text(state: Path) -> str:
     return "\n\n".join(parts)
 
 
-def build_prompt(eps: list[dict], counts: str) -> str:
+LANGUAGES = {"es": "Spanish", "en": "English"}
+
+
+def build_prompt(eps: list[dict], counts: str, lang: str = "en") -> str:
     chosen = _worst_first(eps)[:MAX_EPISODES]
     return PROMPT.format(max_issues=MAX_ISSUES, counts=counts,
+                         language=LANGUAGES.get(lang, "English"),
                          episodes="\n".join(_episode_text(e) for e in chosen) or "(none)")
 
 
@@ -199,7 +205,7 @@ def code_only(eps: list[dict]) -> dict:
             "issues": issues}
 
 
-def review(eps: list[dict], state: Path, model=None) -> dict:
+def review(eps: list[dict], state: Path, model=None, lang: str = "en") -> dict:
     """The day's report: the model's, held to shape, or code only when there
     is no model, it failed, or it answered something that is not the shape."""
     flagged = _worst_first(eps)
@@ -209,7 +215,8 @@ def review(eps: list[dict], state: Path, model=None) -> dict:
     out, why = None, ""
     if model is not None:
         try:
-            out = parse(model(build_prompt(eps, counts_text(state))), {e["id"] for e in flagged})
+            out = parse(model(build_prompt(eps, counts_text(state), lang)),
+                        {e["id"] for e in flagged})
             why = "" if out else "the model's answer was not the JSON asked for"
         except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as exc:
             why = f"the model did not answer ({type(exc).__name__})"
@@ -251,3 +258,70 @@ def write(d: Path, day: str, rep: dict) -> Path:
         os.chmod(tmp, 0o600)
         tmp.replace(out / name)
     return out / f"{day}.md"
+
+
+# --- delivery -------------------------------------------------------------------
+
+def recipient(cfg: dict) -> str:
+    """The login the morning summary goes to: `assistant.improve.review.to`.
+    Empty means the review is written to files and goes nowhere -- a house
+    that never said who reads it is not sent one."""
+    review_cfg = (((cfg.get("assistant") or {}).get("improve") or {}).get("review") or {})
+    return str(review_cfg.get("to") or "").strip()
+
+
+def portal(port: int, secret: str, login: str):
+    """POST to the portal as *login*, the way Alfred's own background messages
+    reach it (the proxy headers). Loopback, with the portal's own certificate."""
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+
+    def post(path: str, body: dict) -> dict:
+        req = urllib.request.Request(
+            f"https://127.0.0.1:{port}{path}", data=json.dumps(body).encode(),
+            headers={"X-Proxy-Secret": secret, "X-Proxy-User": login,
+                     "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
+            return json.load(r)
+    return post
+
+
+def issue_context(day: str, it: dict) -> str:
+    return "\n".join([f"From the nightly review of {day}.", ""]
+                     + [f"{label}: {it[k]}" for k, label in (
+                         ("what_happened", "What happened"), ("likely_cause", "Likely cause"),
+                         ("where", "Where"), ("fix_idea", "Fix idea")) if it.get(k)]
+                     + ([f"Turns (ids in the improve inbox, {day}.jsonl): "
+                         + ", ".join(it["episodes"])] if it.get("episodes") else []))
+
+
+def deliver(day: str, today: str, rep: dict, login: str, post, report_path: Path) -> int:
+    """One fix request per issue, started by nobody, then one message with
+    the summary and each request's card. Returns how many were filed."""
+    filed, cards = 0, []
+    for it in rep.get("issues") or []:
+        try:
+            r = post("/improve/api/requests", {
+                "problem": f"{it['title']} ({day})", "context": issue_context(day, it),
+                "origin": f"nightly:{day}", "start": False})
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            print(f"  could not file \"{it['title']}\": {exc}")
+            r = {}
+        if r.get("ok"):
+            filed += 1
+        cards.append(r.get("card") or "")
+    lines = [f"**Review of {day}**", "", rep.get("summary") or ""]
+    if rep.get("note"):
+        lines += ["", f"_{rep['note']}._"]
+    for i, (it, card) in enumerate(zip(rep.get("issues") or [], cards), 1):
+        lines += ["", f"**{i}. {it['title']}** ({it['severity']})"]
+        if it.get("what_happened"):
+            lines.append(it["what_happened"])
+        if card:
+            lines.append(card)
+    lines += ["", f"`{report_path}`"]
+    conv = int(time.time() * 1000)
+    post("/chat/agent-event", {"type": "message", "text": "\n".join(lines),
+                               "chat_id": f"homeweb:{login}:{today}:{conv}"})
+    return filed

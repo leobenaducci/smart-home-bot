@@ -1048,6 +1048,22 @@ check("and so does one that answers prose", _r["source"] == "code" and "not the 
 check("a quiet day is said, and no model is asked",
       RV.review([_eps[2]], state, model=_down)["issues"] == [])
 _md = RV.markdown("2026-11-30", RV.review(_eps, state, model=lambda p: _good))
+check("nobody named, nobody sent to", RV.recipient({}) == ""
+      and RV.recipient({"assistant": {"improve": {"review": {"to": "999000111"}}}}) == "999000111")
+_posts = []
+def _post(path, body):
+    _posts.append((path, body))
+    return {"ok": True, "card": ":::goto\nrequest: 7\n:::"} if path.startswith("/improve") else {"ok": True}
+_rep = RV.review(_eps, state, model=lambda p: _good)
+_n = RV.deliver("2026-11-29", "2026-11-30", _rep, "999000111", _post, Path("/x/2026-11-29.md"))
+_reqs = [b for p_, b in _posts if p_ == "/improve/api/requests"]
+_msg = [b for p_, b in _posts if p_ == "/chat/agent-event"]
+check("each issue is a fix request that starts nothing", _n == len(_rep["issues"]) == len(_reqs)
+      and all(b["start"] is False and b["origin"] == "nightly:2026-11-29" for b in _reqs), _reqs[:1])
+check("then one message, in a conversation of its own today, with each card",
+      len(_msg) == 1 and _msg[0]["chat_id"].startswith("homeweb:999000111:2026-11-30:")
+      and _msg[0]["text"].count(":::goto") == len(_reqs), _msg)
+check("the prompt asks for the house's language", "in Spanish" in RV.build_prompt(_eps, "", "es"))
 check("the report names each issue and its turns", "## 1. Light commands take six rounds" in _md
       and "Turns: a1" in _md, _md)
 

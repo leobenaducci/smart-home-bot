@@ -184,14 +184,41 @@ def cmd_review(args) -> int:
                                deploy.OPENCODE_FALLBACK_PORT, deploy.OMP_MODEL_ID)
         if model is None:
             print("  note: no key for the Programmer's local model; code only")
-    rep = RV.review(eps, state, model)
+    lang = str((cfg.get("locale") or {}).get("default") or "en")
+    rep = RV.review(eps, state, model, lang)
     if args.dry_run:
         print(RV.markdown(day, rep))
         return 0
     path = RV.write(d, day, rep)
     print(f"review of {day}: {rep['flagged']} flagged, {len(rep['issues'])} issue(s), "
           f"{rep['source']} -> {path}")
+    login = RV.recipient(cfg)
+    if not login:
+        print("  not sent: assistant.improve.review.to names nobody")
+        return 0
+    if not rep["issues"] and not args.send_quiet:
+        print("  nothing to send: a quiet day")
+        return 0
+    import deploy  # noqa: PLC0415
+    secret = _env_value(Path(deploy.SECRETS), "PROXY_SHARED_SECRET")
+    port = int(((cfg.get("services") or {}).get("home-core") or {}).get("port") or 0)
+    if not secret or not port:
+        print("  not sent: no portal port or proxy secret")
+        return 1
+    today = datetime.now(tz).date().isoformat()
+    filed = RV.deliver(day, today, rep, login, RV.portal(port, secret, login), path)
+    print(f"  sent to the chat, {filed} fix request(s) filed")
     return 0
+
+
+def _env_value(path: Path, key: str) -> str:
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return ""
 
 
 def cmd_repos(args) -> int:
@@ -441,6 +468,7 @@ def main(argv: list[str] | None = None) -> int:
     rv = sub.add_parser("review", help="yesterday, written up as issues (the 2am timer)")
     rv.add_argument("--day", help="YYYY-MM-DD, the house's local day (default: yesterday)")
     rv.add_argument("--no-model", action="store_true", help="code only")
+    rv.add_argument("--send-quiet", action="store_true", help="send even when nothing was flagged")
     rv.add_argument("--dry-run", action="store_true", help="print the report instead of saving it (the inbox is still refreshed)")
     rv.set_defaults(func=cmd_review)
     r = sub.add_parser("repos", help="where a fix may be made")
