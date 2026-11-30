@@ -1198,11 +1198,20 @@ w.tool(_tool("p", "read", status="running", filePath="/w/a"))
 w.tool(_tool("p", "read", status="completed", filePath="/w/a"))
 check("a part is counted once, however many updates it gets", w.steps == 1, w.steps)
 w = A._LocalWatch()
-for i in range(A.LOCAL_IDLE_STEPS):
+for i in range(60):
     w.tool(_tool(f"s{i}", "read", filePath=f"/w/f{i}"))
-check("forty reads and no edit is stuck", "without changing a file" in w.why, w.why)
+check("sixty first reads and no edit is an investigation, not stuck (2026-11-30)", not w.why, w.why)
+for i in range(60, A.LOCAL_LOOK_CEILING):
+    w.tool(_tool(f"s{i}", "read", filePath=f"/w/f{i}"))
+check("but a hundred and twenty is wandering", "120 reads and searches" in w.why, w.why)
 w = A._LocalWatch()
-for i in range(A.LOCAL_IDLE_STEPS + 20):
+for rnd in range(3):
+    for i in range(8):
+        w.tool(_tool(f"r{rnd}-{i}", "read", filePath=f"/w/f{i}"))
+check("going back over the same files is stuck well before that",
+      "went back over" in w.why and w.looks <= 24, (w.why, w.looks))
+w = A._LocalWatch()
+for i in range(A.LOCAL_LOOK_CEILING + 20):
     w.tool(_tool(f"b{i}", "bash", command=f"cmake --build build --target t{i}"))
 check("but forty shell commands is a build, not a model going nowhere (2026-11-28)", not w.why, w.why)
 w = A._LocalWatch()

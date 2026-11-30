@@ -7613,7 +7613,12 @@ def _opencode_engine(turn, msg_content=''):
 #   and gemma wrapped that JavaScript in JSON twenty times running, each try
 #   spelled slightly differently -- so the same-call rule never fired
 #   (2026-10-28);
-# - too long without changing anything: forty tool calls and no edit;
+# - too long without changing anything, with no edit: fifteen reads and
+#   searches of things it had already looked at, or a hundred and twenty in
+#   all. Reading something new is how an investigation works -- a fix request
+#   says "investigate only, change nothing", and forty first reads of the
+#   provider, the runner and the retry ladder got that turn stopped as idle
+#   just before its answer (2026-11-30);
 # - its tests red at the end of a turn in which it changed files.
 #
 # An error opencode reports for the model (its server did not answer, the
@@ -7621,7 +7626,8 @@ def _opencode_engine(turn, msg_content=''):
 # question back -- is not a failure; for that there is the "Retry on Go" button.
 LOCAL_REPEAT_LIMIT = 3
 LOCAL_READ_LIMIT = 4
-LOCAL_IDLE_STEPS = 40
+LOCAL_STALE_LOOKS = 15
+LOCAL_LOOK_CEILING = 120
 LOCAL_ERROR_LIMIT = 4
 LOCAL_EDIT_TOOLS = frozenset(('edit', 'write', 'patch', 'multiedit', 'apply_patch'))
 _TEST_CMD_RE = re.compile(r'\bpytest\b|\btest_\w+\.py\b|\bunittest\b|\b(?:npm|pnpm|yarn|go|cargo) test\b|'
@@ -7638,6 +7644,7 @@ class _LocalWatch:
         self.counted = set()
         self.steps = 0
         self.looks = 0              # tool calls that only read or search
+        self.stale = 0              # ...of something it had already read or searched
         self.edits = 0
         self.errors = 0             # tool errors in a row
         self.ended = set()          # tool parts whose result was counted
@@ -7669,13 +7676,19 @@ class _LocalWatch:
                 self.reason = ('programmer.local_why_repeat', {'n': self.calls[sig]})
             if name not in ('bash', 'shell'):
                 self.looks += 1
-            if self.looks >= LOCAL_IDLE_STEPS and not self.edits and not self.why:
+                if self.calls[sig] > 1:
+                    self.stale += 1
+            if ((self.stale >= LOCAL_STALE_LOOKS or self.looks >= LOCAL_LOOK_CEILING)
+                    and not self.edits and not self.why):
                 # Reads and searches only. A build is forty shell commands
                 # without an edit and is not going nowhere -- a Linux port's
                 # configure-and-compile was handed to Go for it (2026-11-28).
                 # A shell loop is still caught by the repeat and error limits.
-                self.why = f'made {self.looks} reads and searches without changing a file'
-                self.reason = ('programmer.local_why_idle', {'n': self.looks})
+                n = self.stale if self.stale >= LOCAL_STALE_LOOKS else self.looks
+                self.why = (f'went back over {n} reads and searches without changing a file'
+                            if self.stale >= LOCAL_STALE_LOOKS else
+                            f'made {n} reads and searches without changing a file')
+                self.reason = ('programmer.local_why_idle', {'n': n})
         if status in ('completed', 'error') and pid and pid not in self.ended:
             self.ended.add(pid)
             self.errors = self.errors + 1 if status == 'error' else 0

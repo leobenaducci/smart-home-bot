@@ -302,7 +302,7 @@ on #10 it read the same files again and again and committed nothing:
 
 - the same tool call with the same input three times, or one file read four
   times (reads are counted by path, since a long file is read in pieces);
-- forty tool calls without an edit;
+- no edit, and fifteen reads or searches of things already looked at -- or a hundred and twenty in all (reading something new is how an investigation works);
 - tests run red at the end of a turn in which it changed files (red before any
   edit is a bug being reproduced, not a failure);
 - an error opencode reports for the model -- its server did not start, the
