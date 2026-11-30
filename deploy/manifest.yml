@@ -646,6 +646,9 @@ services:
           # whatever is listed, and an unreachable one costs every message.
           home-devices:
             disable_mcp: [devices]
+            # On, it reaches every lamp, so the older `lights` skill goes:
+            # with both listed the model called both, two commands per lamp.
+            replaces_skills: [lights]
         # Where the assistant's name appears. Its own prompts and every skill
         # that speaks as it -- the capitalised word only, so the `alfred/`
         # paths and the `alfred-nanobot` image are untouched.
@@ -990,6 +993,9 @@ services:
           # whatever is listed, and an unreachable one costs every message.
           home-devices:
             disable_mcp: [devices]
+            # On, it reaches every lamp, so the older `lights` skill goes:
+            # with both listed the model called both, two commands per lamp.
+            replaces_skills: [lights]
         assistant_name_in:
           - "config/*.md"
           - "config/instances/house/*.md"

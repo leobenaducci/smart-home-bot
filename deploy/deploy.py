@@ -5223,6 +5223,25 @@ def apply_service_wiring(config_json: str, wiring: dict, cfg: dict) -> str:
                 defaults["disabledSkills"] = disabled
                 changed = True
 
+        # The other direction: skills this service *replaces*. On, they are
+        # disabled, because two tools for the same lamp is not a spare -- the
+        # model calls both. An older skill's description that says "use this,
+        # not the other one" sends the turn down both paths and the lamp gets
+        # two commands. Off, they come back, so a house without the newer
+        # service keeps the older one working.
+        replaced = list(rules.get("replaces_skills") or [])
+        if replaced:
+            defaults = doc.setdefault("agents", {}).setdefault("defaults", {})
+            disabled = list(defaults.get("disabledSkills") or [])
+            before = list(disabled)
+            if on:
+                disabled += [s for s in replaced if s not in disabled]
+            else:
+                disabled = [s for s in disabled if s not in replaced]
+            if disabled != before:
+                defaults["disabledSkills"] = disabled
+                changed = True
+
         # An MCP server the household did not ask for. Removed rather than
         # left with an empty token, for the reason in the docstring: nanobot
         # dials whatever is listed.

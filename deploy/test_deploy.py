@@ -2305,6 +2305,29 @@ check("a unit that declares no wiring is untouched",
       D.apply_service_wiring(_BASE, {}, {}) == _BASE)
 
 
+print("\na service that replaces a skill takes it off the list while it runs")
+
+# The devices service controls every lamp; the older lights skill did too, and
+# with both listed one request turned a fan off twice -- once per tool.
+_REPL = {"home-devices": {"replaces_skills": ["lights"]}}
+_repl_on = json.loads(D.apply_service_wiring(
+    _BASE, _REPL, {"services": {"home-devices": {"enabled": True}}}))
+check("on, the replaced skill is disabled",
+      _repl_on["agents"]["defaults"]["disabledSkills"] == ["tasks", "lights"],
+      _repl_on["agents"]["defaults"]["disabledSkills"])
+_repl_off = json.loads(D.apply_service_wiring(
+    json.dumps({"agents": {"defaults": {"disabledSkills": ["tasks", "lights"]}}}),
+    _REPL, {"services": {"home-devices": {"enabled": False}}}))
+check("off, it comes back",
+      _repl_off["agents"]["defaults"]["disabledSkills"] == ["tasks"],
+      _repl_off["agents"]["defaults"]["disabledSkills"])
+_both = [u for svc in ("nanobot", "nanobot-house")
+         for u in D.load_yaml(D.MANIFEST)["services"][svc]["units"]
+         if "lights" in (((u.get("when_service") or {}).get("home-devices") or {})
+                         .get("replaces_skills") or [])]
+check("both assistant units declare it", len(_both) == 2, [u["name"] for u in _both])
+
+
 print("\noptional capabilities are removed, not left pointed at nothing")
 
 # The same idea one level out, for a capability that is an MCP *server* rather
