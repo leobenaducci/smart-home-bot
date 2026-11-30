@@ -42,6 +42,7 @@ class FamilyActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var urgentToggle: TextView
     private lateinit var status: TextView
+    private val SMS_REQUEST = 41
     private lateinit var replyBar: LinearLayout
     private lateinit var replyWho: TextView
     private lateinit var replyLine: TextView
@@ -76,8 +77,9 @@ class FamilyActivity : Activity() {
 
         status = TextView(this).apply {
             textSize = 13f; setTextColor(plaster); alpha = 0.75f
-            text = "Con datos por Alfred · sin datos por SMS"
+            setOnClickListener { if (!FamilySms.canSend(context)) askForSms() }
         }
+        paintSmsStatus()
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(wall)
@@ -402,6 +404,41 @@ class FamilyActivity : Activity() {
         }
     }
 
+    private fun paintSmsStatus() {
+        status.text = if (FamilySms.canSend(this)) "Con datos por Alfred · sin datos por SMS"
+        else "Con datos por Alfred · SMS apagado (tocá para activarlo)"
+    }
+
+    /** SMS is optional. Asked here, when someone wants it, not at startup:
+     *  recent Samsung phones block it for an app installed outside the store,
+     *  and then Android answers "denied" without showing anything. That case
+     *  gets the way round it, on the app's own settings page. */
+    private fun askForSms() {
+        requestPermissions(FamilySms.PERMISSIONS, SMS_REQUEST)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != SMS_REQUEST) return
+        paintSmsStatus()
+        if (FamilySms.canSend(this)) return
+        if (permissions.none { shouldShowRequestPermissionRationale(it) }) {
+            android.widget.Toast.makeText(this,
+                "El teléfono bloqueó el SMS para esta app. En Ajustes: ⋮ (arriba a la derecha) → " +
+                    "\"Permitir ajustes restringidos\", y después Permisos → SMS.",
+                android.widget.Toast.LENGTH_LONG).show()
+            runCatching {
+                startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.fromParts("package", packageName, null)))
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::status.isInitialized) paintSmsStatus()
+    }
+
     private fun send() {
         val t = thread ?: return
         val text = input.text.toString().trim()
@@ -426,7 +463,12 @@ class FamilyActivity : Activity() {
                             .put("name", replyName).put("text", replyText))
                     }) != null
             var note = "Enviado."
-            if (!online) {
+            if (!online && !FamilySms.canSend(app)) {
+                // SMS is optional: it stays in the outbox and reaches the
+                // portal, under the same client id, once there is data again.
+                FamilyStore.queue(app, cid, t, text, isUrgent, replyName, replyText)
+                note = "Sin conexión y sin SMS: se envía cuando vuelva la conexión."
+            } else if (!online) {
                 // No portal: every recipient with a number gets it from this SIM now.
                 val body = FamilySms.format(FamilyDirectory.threadName(app, t), me?.name ?: "Familia",
                     FamilySms.withQuote(text, replyName, replyText), isUrgent, cid)
