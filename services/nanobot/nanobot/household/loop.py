@@ -43,6 +43,7 @@ PRESET_ATTR = "household_preset_runtime"
 # no routing, no delegation, no plan steps handed out (fork `inline=True`).
 INLINE_ATTR = "household_inline"
 NOTE_ATTR = "household_turn_note"
+FAST_ATTR = "household_fast_act"  # (task or None, text, label, started) for the shadow log
 BILL_ATTR = "household_bill_delegated"
 # A4c: the direct caller's progress callback (the household API's), when it
 # takes `plan=`; upstream folds on_progress into the turn's event sink, where
@@ -168,6 +169,7 @@ class HouseholdAgentLoop(AgentLoop):
                             route.tier, route.source, route.reason)
             if runtime is not None:
                 ctx.runtime = runtime
+            self._fast_act_start(ctx, route)
             if (route is not None and route.label == "long" and self._plain_turn(ctx)
                     and RUNTIME.config.agents.defaults.routing.mode == "active"):
                 ctx.attributes[NOTE_ATTR] = household_plan.MODE_NOTE  # A4: plan it
@@ -191,6 +193,7 @@ class HouseholdAgentLoop(AgentLoop):
                         await self._summarise_capped(ctx)
                     else:
                         await self._household_run_turn(ctx)
+                        self._fast_act_finish(ctx)
                 except asyncio.CancelledError:
                     telemetry.report_cancelled(
                         ctx.session_key, ctx.runtime.model if ctx.runtime else None, span,
@@ -263,6 +266,41 @@ class HouseholdAgentLoop(AgentLoop):
         ctx.all_messages = _reply_only(ctx, raw)
         ctx.stop_reason = "summary_timeout"
         ctx.streamed_content = False
+
+    def _fast_act_start(self, ctx: TurnContext, route: Any) -> None:
+        """Light-speed step 3, shadow only: the device decision engine starts
+        beside an ``action`` turn. Every user turn is remembered so a turn that
+        switched something under another label is counted too."""
+        cfg = RUNTIME.config
+        if cfg is None or route is None or cfg.agents.defaults.routing.fast_act != "shadow":
+            return
+        import time
+
+        from nanobot.household import fast_act
+
+        text = delegate.task_text(ctx.msg.content)
+        text = text if isinstance(text, str) else ""
+        task = None
+        if route.label == "action":
+            try:
+                task = fast_act.shadow_start(self, turn_router._classifier(self, cfg), text)
+            except Exception:
+                logger.exception("fast_act: could not start the shadow run")
+        ctx.attributes[FAST_ATTR] = (task, text, route.label, time.monotonic())
+
+    def _fast_act_finish(self, ctx: TurnContext) -> None:
+        held = ctx.attributes.pop(FAST_ATTR, None)
+        if not held:
+            return
+        import time
+
+        from nanobot.household import fast_act
+
+        task, text, label, started = held
+        asyncio.create_task(fast_act.shadow_finish(
+            task, path=self.workspace / "fast_act" / "shadow.jsonl", text=text, label=label,
+            messages=list(ctx.all_messages or []), seconds=time.monotonic() - started,
+            stop_reason=str(ctx.stop_reason or "")))
 
     async def _household_run_turn(self, ctx: TurnContext) -> None:
         route = ctx.attributes.get(ROUTE_ATTR)

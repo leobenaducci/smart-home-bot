@@ -86,6 +86,7 @@ assistant:
     subagents: true       # classify a spawned task when the spawner did not say
     complex_iterations: 80
     everyday_iterations: 40
+    fast_act: "off"       # "off" | shadow -- the device decision engine, below
 ```
 
 `shadow` classifies and records every turn and changes nothing -- a day of
@@ -96,6 +97,28 @@ configured is the same as `off`.
 Sub-agents: the `spawn` tool's `complex` is now tri-state. `true` and `false`
 are the spawner's word and win; left out, the task text is classified like a
 chat turn.
+
+## The device decision engine (`fast_act`)
+
+A command like "prendé la luz de la oficina" costs a whole turn: the everyday
+model reads the full prompt, calls `find`, then `set`, then writes a sentence.
+`fast_act` (`nanobot/household/fast_act.py`) is the decision half of a
+shortcut. The classifier's own local model reads the message beside a short
+list of the house's devices (from the devices server's `find`, kept a minute)
+and answers which devices, what to do, and whether it is sure. Code checks the
+answer: every device on the list, the action on that device's list, nothing
+that locks, opens or heats.
+
+`shadow` is the only mode so far. On turns labelled `action` the engine runs
+in the background, beside the turn: the turn never waits for it and nothing it
+decides is done. When the turn ends, one JSON line goes to
+`<workspace>/fast_act/shadow.jsonl` with the engine's answer, what the turn
+actually did through `set` (the devices the tool reported done), how long the
+turn took, and a verdict: `agree`, `differ`, `engine_only` (it would have
+acted, Alfred did not), `held_back` (it was unsure or wrong and said so, and
+Alfred acted), `both_passed`, or `not_asked` (another label, and Alfred
+switched something anyway -- what the label misses). An active mode waits on
+those numbers.
 
 ## The first day, measured
 
