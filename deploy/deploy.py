@@ -2333,6 +2333,12 @@ def derive(cfg: dict, secrets: dict) -> dict:
         # host by host. Empty is the common case: one flat network.
         "home_devices_wiz_subnets": str(
             ((cfg.get("services") or {}).get("home-devices") or {}).get("wiz_subnets") or "").strip(),
+        # Whether a device a scan finds waits for someone to accept it (`new`,
+        # the default) or is usable at once (`all`). Anything else reads as the
+        # default: a typo keeps the inbox rather than emptying it.
+        "home_devices_accept": (
+            "all" if str(((cfg.get("services") or {}).get("home-devices") or {}).get("accept")
+                         or "").strip().lower() == "all" else "new"),
         "home_devices_token": (
             derive_service_token(secrets["PROXY_SHARED_SECRET"], "home-devices")
             if secrets.get("PROXY_SHARED_SECRET") else ""),

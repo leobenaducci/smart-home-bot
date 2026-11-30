@@ -40,7 +40,9 @@ from nanobot.household.runtime import RUNTIME
 # Tools that change something whatever their arguments. A read-only step that
 # had `cron` scheduled a retry the person had asked the planner for, and the
 # planner, reading "scheduled", scheduled a second one (2026-09-24).
-_ACTING_TOOLS = {"cron", "message", "write_file", "edit_file", "spawn", "plan"}
+# home-devices' `set` switches things and `label` renames them; its `find` reads.
+_ACTING_TOOLS = {"cron", "message", "write_file", "edit_file", "spawn", "plan",
+                 "mcp_devices_set", "mcp_devices_label"}
 
 
 def changes_things(tool_name: str) -> bool:

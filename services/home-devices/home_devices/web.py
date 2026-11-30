@@ -295,7 +295,8 @@ class App:
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    registry = Registry(Path(os.environ.get("HOME_DEVICES_DATA", "/data")) / "devices.json")
+    registry = Registry(Path(os.environ.get("HOME_DEVICES_DATA", "/data")) / "devices.json",
+                        accept=(os.environ.get("HOME_DEVICES_ACCEPT") or "new").strip().lower())
     ha = HomeAssistant(os.environ.get("HOMEASSISTANT_URL", ""), os.environ.get("HOMEASSISTANT_TOKEN", ""),
                        on_scan=lambda cands: _announce(registry.observe("ha", cands)))
     wiz = Wiz(os.environ.get("HOME_DEVICES_WIZ_SUBNETS", ""),

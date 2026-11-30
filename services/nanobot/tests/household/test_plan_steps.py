@@ -290,6 +290,14 @@ def test_cron_files_and_home_assistant_intents_change_things():
     assert not c("mcp_homeassistant_GetLiveContext")
 
 
+def test_the_devices_services_set_and_label_change_things_and_find_reads():
+    # home-devices (mcp_devices_*): `set` switched lights and `label` renames
+    # them, and neither was in the list, so a read-only step could do both.
+    c = plan_steps.changes_things
+    assert c("mcp_devices_set") and c("mcp_devices_label")
+    assert not c("mcp_devices_find")
+
+
 # --- A2 acceptance: a 3-step plan through process_direct ------------------------
 
 

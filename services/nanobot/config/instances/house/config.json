@@ -93,11 +93,13 @@
   },
   "tools": {
     "exec": {
-      "_comment": "Minimal on purpose: this agent listens to anyone standing in a room (including guests and whatever a TV says), so it holds only house-shared credentials. No HOMECORE_*, no FILE_SHARE_*, no PAPERLESS_* — the compose file doesn't pass them and this list wouldn't forward them.",
+      "_comment": "Minimal on purpose: this agent listens to anyone standing in a room (including guests and whatever a TV says), so it holds only house-shared credentials. No HOMECORE_* token or user, no FILE_SHARE_*, no PAPERLESS_* (HOMECORE_URL and NTFY_BASE_URL are addresses, not credentials: ntfy-send needs them to reach the server and to give its answer buttons somewhere to post) — the compose file doesn't pass them and this list wouldn't forward them.",
       "allowedEnvKeys": [
         "HOMEASSISTANT_TOKEN",
         "HOMEASSISTANT_URL",
         "NTFY_CREDENTIALS",
+        "NTFY_BASE_URL",
+        "HOMECORE_URL",
         "NANOBOT_WORKSPACE",
         "VOICE_GATEWAY_URL",
         "VOICE_GATEWAY_TOKEN",
@@ -149,7 +151,7 @@
         ]
       },
       "devices": {
-        "_comment": "Every device in the house, through the home-devices service: `find` and `set`. Its URL and token are derived by the deployer; with the service off this entry is removed (disable_mcp), because nanobot dials whatever is listed.",
+        "_comment": "Every device in the house, through the home-devices service: `find`, `set` and `label`. Its URL and token are derived by the deployer; with the service off this entry is removed (disable_mcp), because nanobot dials whatever is listed.",
         "type": "streamableHttp",
         "url": "${HOME_DEVICES_URL}/mcp",
         "headers": {

@@ -76,7 +76,7 @@ def test_without_the_token_nothing_answers(tmp_path):
     run(tmp_path, scenario)
 
 
-def test_handshake_and_two_tools(tmp_path):
+def test_handshake_and_three_tools(tmp_path):
     async def scenario(c):
         init = await (await c.post("/mcp", json=rpc("initialize", {"protocolVersion": "2025-03-26"}),
                                    headers=AUTH)).json()
@@ -84,7 +84,7 @@ def test_handshake_and_two_tools(tmp_path):
         note = await c.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=AUTH)
         assert note.status == 202
         tools = (await (await c.post("/mcp", json=rpc("tools/list"), headers=AUTH)).json())["result"]["tools"]
-        assert [t["name"] for t in tools] == ["find", "set"]
+        assert [t["name"] for t in tools] == ["find", "set", "label"]
     run(tmp_path, scenario)
 
 
@@ -188,3 +188,68 @@ def test_set_on_a_floor_drives_that_floors_lights_only(tmp_path):
         assert not err and sorted(r["name"] for r in out["done"]) == ["Luz Paula", "Oficina Tomi"]
     ha = run_with_plans(tmp_path, scenario)
     assert sorted(e for _d, _s, e, _x in ha.calls) == ["light.luz_paula", "light.oficina_tomi"]
+
+
+# --- what a scan could not decide, and the household's answer -----------------
+
+def test_unresolved_lists_what_has_no_room_or_only_a_backends_label(tmp_path):
+    async def scenario(c):
+        out, err = await call(c, "find", {"unresolved": True})
+        assert not err
+        # Puerta: named, but in no room. Oficina Tomi: named and placed.
+        assert [(d["name"], d["unresolved"]) for d in out["devices"]] == [("Puerta", ["no room"])]
+    run(tmp_path, scenario)
+
+
+def test_a_wiz_label_or_a_bare_number_is_not_a_name(tmp_path):
+    reg, ha, app = setup(tmp_path)
+    reg.observe("wiz", [Candidate(key="wiz:a0b1c2d3e4f5", backend="wiz", name="WiZ bulb e4f5",
+                                  kind="light", entities=[{"domain": "light", "mac": "a0b1c2d3e4f5"}])],
+                complete=False)
+    reg.observe("ha", [Candidate(key="ha:device:n3", backend="ha", name="3", kind="light", area="Patio",
+                                 entities=[{"entity_id": "light.n3", "domain": "light", "name": "3"}])],
+                complete=False)
+    for dev_id in list(reg.devices):
+        if reg.devices[dev_id]["status"] == "new":
+            reg.update(dev_id, {"status": "active"})
+
+    async def go():
+        async with TestClient(TestServer(app)) as c:
+            out, _ = await call(c, "find", {"unresolved": True})
+            got = {d["name"]: d["unresolved"] for d in out["devices"]}
+            assert got["WiZ bulb e4f5"] == ["no name", "no room"]
+            assert got["3"] == ["no name"]
+            assert "Oficina Tomi" not in got
+    asyncio.run(go())
+
+
+def test_label_names_and_places_a_device_and_it_is_resolved(tmp_path):
+    reg, ha, app = setup(tmp_path)
+
+    async def go():
+        async with TestClient(TestServer(app)) as c:
+            out, err = await call(c, "label", {"device": "Puerta", "name": "Puerta de calle",
+                                               "room": "Entrada", "aliases": ["la puerta"]})
+            assert not err and out["device"]["name"] == "Puerta de calle"
+            assert out["device"]["room"] == "Entrada"
+            out, _ = await call(c, "find", {"unresolved": True})
+            assert out["devices"] == []
+            out, _ = await call(c, "find", {"query": "la puerta"})
+            assert [d["name"] for d in out["devices"]] == ["Puerta de calle"]
+    asyncio.run(go())
+    assert reg.devices["puerta"]["name"] == "Puerta de calle"
+
+
+def test_label_can_ignore_a_device_and_refuses_an_empty_change(tmp_path):
+    reg, ha, app = setup(tmp_path)
+
+    async def go():
+        async with TestClient(TestServer(app)) as c:
+            out, err = await call(c, "label", {"device": "Puerta"})
+            assert err and "nothing to change" in out["error"]
+            out, err = await call(c, "label", {"device": "Puerta", "ignore": True})
+            assert not err
+            out, _ = await call(c, "find", {})
+            assert [d["name"] for d in out["devices"]] == ["Oficina Tomi"]
+    asyncio.run(go())
+    assert reg.devices["puerta"]["status"] == "ignored"
