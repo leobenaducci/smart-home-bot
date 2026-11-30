@@ -283,12 +283,17 @@ def continuation_messages(
 ) -> list[dict[str, Any]]:
     """The conversation a stronger model takes over from a failed attempt.
 
-    Two shapes. When nothing executed (``bad_invocation``, an empty or errored
-    answer) the attempt left no trace worth keeping, so the trailing assistant
-    message -- the note, the placeholder, the error string -- is dropped and
-    the strong model answers the same conversation fresh. When tools *did* run
-    (a loop cut short, an iteration budget spent) their results stay: the
-    strong model continues from where the cheap one stalled rather than
+    Three shapes. When nothing executed and the answer was simply wrong or
+    refused (``bad_invocation``, an errored reply) the attempt left no trace
+    worth keeping, so the trailing assistant message -- the note, the placeholder,
+    the error string -- is dropped and the strong model answers the same
+    conversation fresh. When nothing executed *and the reply was empty*
+    (``empty_final_response``) that fresh copy is the wrong thing: it is the
+    identical prompt the model just answered with silence, so the line says
+    what happened and asks for a call or an answer -- the same request the
+    in-turn nudge makes of a model that thought but said nothing. When tools
+    *did* run (a loop cut short, an iteration budget spent) their results stay:
+    the strong model continues from where the cheap one stalled rather than
     re-running side effects, and one bracketed line tells it why it is here.
     Re-running `add_grocery` because the model looped afterwards is the
     mistake that rule exists to stop.
@@ -297,6 +302,16 @@ def continuation_messages(
     if out and out[-1].get("role") == "assistant" and not out[-1].get("tool_calls"):
         out.pop()
     if not tools_ran:
+        if stop_reason == "empty_final_response":
+            out.append({
+                "role": "user",
+                "content": (
+                    "[The previous attempt answered nothing at all: the person saw "
+                    "an empty reply, with no tool call and no text. Make the tool "
+                    "call the task needs now, or reply with the final answer exactly "
+                    "as they should read it, in their language.]"
+                ),
+            })
         return out
     out.append({
         "role": "user",
