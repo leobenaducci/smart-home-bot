@@ -143,6 +143,14 @@ d = coder.post("/improve/api/requests", headers=H, json={"problem": "otra cosa"}
 check("when it cannot start, the request is still filed and the card fills the input instead",
       d.get("ok") and d.get("investigating") is False and "conv:" not in d["card"], d)
 
+launched.clear()
+A._turn_launch = lambda *a, **kw: launched.append(a) or {"id": "t"}
+d = coder.post("/improve/api/requests", headers=H,
+               json={"problem": "las luces tardan seis rondas", "start": False}).get_json()
+check("a request filed with start: false is filed and starts nothing -- the nightly review's, at 2am",
+      d.get("ok") and d.get("investigating") is False and not launched and "conv:" not in d["card"],
+      (d, launched))
+
 print("\none task, one Programmer conversation")
 A.IMPROVE_DEDUP_S = 15 * 60
 launched.clear(); queued_c = []

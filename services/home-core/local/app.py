@@ -8616,7 +8616,13 @@ def improve_request_new():
     # one worktree, one history -- the only way to follow what changed for
     # which request. Requests from one chat sharing a conversation (from
     # 2026-09-29) mixed two fixes into one session and one scroll.
-    started = _improve_start(username, rid, problem, context)
+    #
+    # Except when the filer says not to: the nightly review files its issues
+    # at 2am with nobody awake, and starting a Programmer turn for each would
+    # be work nobody asked for yet. Then the card only fills the Programmer's
+    # input, and the person sends it -- or does not.
+    started = (_improve_start(username, rid, problem, context)
+               if body.get('start', True) is not False else None)
     return jsonify(ok=True, id=rid, card=_improve_card(username, rid, started),
                    investigating=bool(started))
 
