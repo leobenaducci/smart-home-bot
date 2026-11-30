@@ -982,6 +982,32 @@ prompt = [kw.get("json") for u, kw in posted if u.endswith("/prompt_async")]
 check("and after the reset, back to Go", prompt and "model" not in prompt[0], prompt)
 A.OPENCODE_FALLBACK = _saved_fb
 
+print("\nGo out of allowance as a failure, at the handover (2026-11-28)")
+# What Go answers a turn the local model handed it: a 429 `provider.go-limit`,
+# as session.execution.failed. It used to end the turn on the `---` alone.
+GO_LIMIT_FAIL = [
+    ev("session.execution.started", sessionID=V2SID),
+    ev("session.execution.failed", sessionID=V2SID,
+       error={"type": "provider.go-limit", "status": 429, "message": REFUSAL}),
+]
+A._go_out.update(until=0.0, reset="")
+_saved_api2 = (A.OPENCODE_API, A.OPENCODE_PASSWORD)
+A.OPENCODE_API, A.OPENCODE_PASSWORD = "v2", "pw"
+A.requests = Recorder(
+    get=lambda u, kw: (FakeResp(lines=sse(GO_LIMIT_FAIL)) if u.endswith("/api/event")
+                       else FakeResp(ok=True, payload={"data": {"id": V2SID}})),
+    post=lambda u, kw: FakeResp(payload={"data": {"id": V2SID}}))
+t = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:dev", "2026-09-02", None, "programmer")
+t.update(go=True, escalated="wrote a tool call as text", escalated_said="it wrote a call out",
+         local_tried=True)
+err, retry = A._turn_attempt_opencode(t, "go")
+check("the turn ends saying the local model stopped and when Go is back",
+      err and "4 days 9 hours" in err and "it wrote a call out" in err and retry is False,
+      (err, retry))
+check("and Go is marked out until then", A._go_is_out(), A._go_out)
+A._go_out.update(until=0.0, reset="")
+A.OPENCODE_API, A.OPENCODE_PASSWORD = _saved_api2
+
 # --- one issue, one conversation, whatever the clock says ---------------------
 
 print("\nsilence does not split a Programmer conversation")
@@ -1112,7 +1138,7 @@ A.OPENCODE_FALLBACK = _saved_fb
 
 # --- the local model first, Go when it gets stuck ------------------------------
 
-print("\nthe local model first, and Go when it fails")
+print("\nthe local model first, and Go only when the person asks (2026-11-29)")
 A.OPENCODE_FALLBACK = "home/ornith-1.5:9b"
 _saved_first, _saved_render = A.OPENCODE_LOCAL_FIRST, A._studio_rendering
 A._studio_rendering = lambda: False
@@ -1128,10 +1154,11 @@ A.OPENCODE_LOCAL_FIRST = False
 check("by default Go goes first", A._opencode_engine(_lt(), "hola") == "go")
 A.OPENCODE_LOCAL_FIRST = True
 check("with `first`, the local model does", A._opencode_engine(_lt(), "hola") == "local")
-check("  but not in a turn it already failed", A._opencode_engine({**_lt(), "go": True}, "hola") == "go")
+check("  even in a turn it already failed: Go is not spent on its own",
+      A._opencode_engine({**_lt(), "go": True}, "hola") == "local")
 A._studio_rendering = lambda: True
-check("  nor while the Studio is rendering: Go rather than wait for the card",
-      A._opencode_engine(_lt(), "hola") == "go")
+check("  and while the Studio is rendering: the card is waited for, not Go",
+      A._opencode_engine(_lt(), "hola") == "local")
 A._studio_rendering = lambda: False
 A._go_out.update(until=A.time.time() + 3600, reset="2 days")
 check("  and with Go out, local whatever the order",
@@ -1139,7 +1166,7 @@ check("  and with Go out, local whatever the order",
 A._go_out.update(until=0.0, reset="")
 _label = A.t_for(LOGIN, "programmer.retry_go")
 check("the button's message goes to Go", A._opencode_engine(_lt(), "ctx\n\n" + _label) == "go")
-check("  and keeps the conversation there", A._opencode_engine(_lt(), "otra cosa") == "go")
+check("  for that message only: the next is local again", A._opencode_engine(_lt(), "otra cosa") == "local")
 _c = A._opencode_conn(); _c.execute("DELETE FROM seen"); _c.commit(); _c.close()
 check("  a conversation with no pin starts on the local model", A._opencode_engine(_lt(), "otra") == "local")
 for _said in ("retry on Go", "hacelo con Go", "probá en go por favor", "use OpenCode Go",
@@ -1171,9 +1198,22 @@ w.tool(_tool("p", "read", status="running", filePath="/w/a"))
 w.tool(_tool("p", "read", status="completed", filePath="/w/a"))
 check("a part is counted once, however many updates it gets", w.steps == 1, w.steps)
 w = A._LocalWatch()
-for i in range(A.LOCAL_IDLE_STEPS):
+for i in range(60):
     w.tool(_tool(f"s{i}", "read", filePath=f"/w/f{i}"))
-check("forty calls and no edit is stuck", "without changing a file" in w.why, w.why)
+check("sixty first reads and no edit is an investigation, not stuck (2026-11-30)", not w.why, w.why)
+for i in range(60, A.LOCAL_LOOK_CEILING):
+    w.tool(_tool(f"s{i}", "read", filePath=f"/w/f{i}"))
+check("but a hundred and twenty is wandering", "120 reads and searches" in w.why, w.why)
+w = A._LocalWatch()
+for rnd in range(3):
+    for i in range(8):
+        w.tool(_tool(f"r{rnd}-{i}", "read", filePath=f"/w/f{i}"))
+check("going back over the same files is stuck well before that",
+      "went back over" in w.why and w.looks <= 24, (w.why, w.looks))
+w = A._LocalWatch()
+for i in range(A.LOCAL_LOOK_CEILING + 20):
+    w.tool(_tool(f"b{i}", "bash", command=f"cmake --build build --target t{i}"))
+check("but forty shell commands is a build, not a model going nowhere (2026-11-28)", not w.why, w.why)
 w = A._LocalWatch()
 w.tool(_tool("e", "edit", filePath="/w/a", oldString="x", newString="y"))
 _red = _tool("t", "bash", command="python -m pytest -q")
@@ -1231,23 +1271,19 @@ err, retry = A._turn_attempt_opencode(t, "arreglá el bug")
 prompt = [kw.get("json") for u, kw in posted if u.endswith("/prompt_async")]
 check("a local-first turn names the local model", prompt and prompt[0].get("model", {}).get("modelID")
       == "ornith-1.5:9b", prompt)
-check("  stuck, it is stopped and handed on", retry is True and t.get("go") and t.get("escalate")
-      and any("/abort" in u for u, _ in posted), (err, retry, [u for u, _ in posted]))
-check("  and the chat says why, in the person's language",
-      any(A.t_for(LOGIN, "programmer.local_why_repeat", n=4) in str(ev.get("hint", ""))
-          for ev in emitted), emitted)
+check("  stuck, it is stopped, and not handed to Go", err is None and retry is False
+      and not t.get("go") and any("/abort" in u for u, _ in posted), (err, retry, [u for u, _ in posted]))
+check("  the chat says why, in the person's language",
+      A.t_for(LOGIN, "programmer.local_stopped", why=A.t_for(LOGIN, "programmer.local_why_repeat", n=4))
+      in t["text"], t["text"][-300:])
+check("  and the Go button is offered, which is the asking",
+      t.get("last_step_failed") is True and _label in A._retry_on_go_offer(t), t["text"][-200:])
 posted.clear()
 A.requests = Recorder(
     get=lambda u, kw: (FakeResp(ok=True, payload={"id": LSID}) if "/session/" in u and "/event" not in u
                        else FakeResp(lines=sse([{"type": "session.idle", "properties": {"sessionID": LSID}}]))),
     post=lambda u, kw: posted.append((u, kw)) or FakeResp(payload={"id": LSID}))
-t.pop("escalate", None)
-err, retry = A._turn_attempt_opencode(t, "arreglá el bug")
-prompt = [kw.get("json") for u, kw in posted if u.endswith("/prompt_async")]
-check("the next attempt goes to Go, the agent's own model", prompt and "model" not in prompt[0], prompt)
-check("  told the local model went first and may have changed files",
-      "local model took it first" in prompt[0]["parts"][0]["text"], prompt[0]["parts"][0]["text"][:300])
-check("the conversation stays on Go", A._opencode_engine(_lt(), "más") == "go")
+check("the conversation does not move to Go", A._opencode_engine(_lt(), "más") == "local")
 
 _c = A._opencode_conn(); _c.execute("DELETE FROM seen"); _c.commit(); _c.close()
 A._go_out.update(until=A.time.time() + 3600, reset="2 days")
@@ -1255,8 +1291,11 @@ A.requests = Recorder(
     get=lambda u, kw: (FakeResp(ok=True, payload={"id": LSID}) if "/session/" in u and "/event" not in u
                        else FakeResp(lines=sse(looping))),
     post=lambda u, kw: posted.append((u, kw)) or FakeResp(payload={"id": LSID}))
-err, retry = A._turn_attempt_opencode(_lt(), "arreglá el bug")
-check("stuck with Go out, the turn stops and says so", retry is False and "2 days" in (err or ""), err)
+_t_out = _lt()
+_lt_text = lambda: _t_out["text"]
+err, retry = A._turn_attempt_opencode(_t_out, "arreglá el bug")
+check("stuck with Go out, the turn stops and says when Go is back", retry is False and err is None
+      and "2 days" in _lt_text(), _lt_text())
 A._go_out.update(until=0.0, reset="")
 
 A.requests = Recorder(

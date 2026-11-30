@@ -596,6 +596,10 @@ class AgentRunner:
                     round_usages.append(final_usage)
                     usage = self._merge_usage(usage, final_usage)
                     response.tool_calls = []
+                    # household: this reply is shown and never parsed, so a call
+                    # it writes as text would reach the chat (2026-11-28).
+                    from nanobot.household.text_calls import strip_written_calls
+                    response.content = strip_written_calls(response.content)
                     if is_blank_text(response.content) and action.finalize_fallback:
                         response.content = action.finalize_fallback
                         forced_stop_reason = action.finalize_stop_reason

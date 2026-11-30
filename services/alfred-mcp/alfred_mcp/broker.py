@@ -147,8 +147,9 @@ class Broker:
     def status(self, slug: str) -> dict:
         return self._call("GET", f"/v1/projects/{slug}/status")
 
-    def branch(self, slug: str, name: str) -> dict:
-        return self._call("POST", f"/v1/projects/{slug}/branch", {"name": name})
+    def branch(self, slug: str, name: str, base: str = "") -> dict:
+        return self._call("POST", f"/v1/projects/{slug}/branch",
+                          {"name": name, **({"base": base} if base else {})})
 
     def commit(self, slug: str, message: str) -> dict:
         return self._call("POST", f"/v1/projects/{slug}/commit",

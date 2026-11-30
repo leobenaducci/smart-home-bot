@@ -409,9 +409,22 @@ def _refuses(paths: list[str], protected: list[str]) -> list[str]:
     return hits
 
 
-async def branch(workspace: Workspace, user: str, slug: str, name: str) -> dict:
-    """Start a branch and move onto it. Local: no remote, no credential."""
+async def branch(workspace: Workspace, user: str, slug: str, name: str,
+                 base: str = "", credential: Credential | None = None) -> dict:
+    """Start a branch and move onto it.
+
+    Without *base* it is local: the branch starts where the checkout is (its
+    trunk), with no remote and no credential. With *base* it starts from the
+    remote's `origin/<base>`, fetched first: a project whose work goes on an
+    integration branch (one project's `staging` was 1622 commits ahead of `master` on
+    2026-11-28) cannot have its branches start on the trunk.
+    """
     path = _checked_out(workspace, user, slug)
+    base = (base or "").strip()
+    if base.startswith("origin/"):
+        base = base[len("origin/"):]
+    if base and not _SAFE_BRANCH.match(base):
+        raise BrokerError(f"«{base}» is not a branch name", status=400)
     name = (name or "").strip()
     if not _SAFE_BRANCH.match(name):
         raise BrokerError(
@@ -425,13 +438,36 @@ async def branch(workspace: Workspace, user: str, slug: str, name: str) -> dict:
     if not name.startswith(_BRANCH_PREFIX):
         name = _BRANCH_PREFIX + name
     existing = await _git(["rev-parse", "--verify", "--quiet", f"refs/heads/{name}"], cwd=path)
-    # Switching to a branch that is already here is what somebody continuing
-    # yesterday's work means; making it twice is an error they did not make.
-    result = await _git(["switch", name] if existing.ok else ["switch", "-c", name], cwd=path)
+    if base:
+        if existing.ok:
+            # Moving onto it would quietly ignore the base asked for.
+            raise BrokerError(
+                f"«{name}» already exists here; it cannot also start from «{base}». "
+                "Pick another name, or switch to it without a base", status=409)
+        if credential is None:
+            raise BrokerError("starting from a remote branch needs the project's credential",
+                              status=500)
+        with credential as cred:
+            fetched = await _git(
+                [*cred.git_args(), "fetch", "--prune", "origin",
+                 f"+refs/heads/{base}:refs/remotes/origin/{base}"],
+                cwd=path, env_extra=cred.env())
+            if not fetched.ok:
+                err = _scrub(fetched.stderr, cred.secret).strip()
+                if "couldn't find remote ref" in err.lower():
+                    raise BrokerError(f"the remote has no branch «{base}»", status=404)
+                raise BrokerError(f"git fetch failed: {err[:400]}", status=502)
+        result = await _git(["switch", "--no-track", "-c", name, f"origin/{base}"], cwd=path)
+    else:
+        # Switching to a branch that is already here is what somebody continuing
+        # yesterday's work means; making it twice is an error they did not make.
+        result = await _git(["switch", name] if existing.ok else ["switch", "-c", name], cwd=path)
     if not result.ok:
         raise BrokerError(f"git switch failed: {result.stderr.strip()[:400]}", status=502)
-    logger.info("code-broker: {} switched {} to {}", user, slug, name)
+    logger.info("code-broker: {} switched {} to {}{}", user, slug, name,
+                f" from origin/{base}" if base else "")
     return {"action": "switched" if existing.ok else "created",
+            **({"base": f"origin/{base}"} if base else {}),
             "path": str(path), **await _describe(path)}
 
 

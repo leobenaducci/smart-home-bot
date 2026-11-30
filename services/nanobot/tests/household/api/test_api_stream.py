@@ -874,3 +874,21 @@ async def test_the_usage_hook_reads_upstreams_usage_object() -> None:
         SimpleNamespace(usage=usage))
     assert got == [{"prompt_tokens": 1200, "completion_tokens": 40,
                     "model": "deepseek/deepseek-v4.1-flash"}]
+
+
+@pytest.mark.skipif(not HAS_AIOHTTP, reason="aiohttp not installed")
+@pytest.mark.asyncio
+async def test_an_answer_that_comes_after_the_stream_ended_is_still_sent(
+        aiohttp_client, monkeypatch) -> None:
+    # 2026-11-29: the stream to the portal ended while the turn went on past
+    # two empty replies; its answer was saved in the session and never sent.
+    import nanobot.household.api_server as S
+    monkeypatch.setattr(S, "_USAGE_GRACE_S", 0.05)
+
+    async def fake(*, on_stream=None, on_stream_end=None, **_kw):
+        await on_stream_end(resuming=False)
+        await asyncio.sleep(0.3)
+        return "Hoy Juana lava la loza y Pili levanta la mesa."
+
+    text = await _stream_text(aiohttp_client, _agent(fake))
+    assert text.count("Hoy Juana lava la loza y Pili levanta la mesa.") == 1, text

@@ -126,6 +126,28 @@ check("an empty answer gets no buttons",
       A._offers_fallback(t5) == '',
       "buttons under an error would offer to merge work that does not exist")
 
+merge_label = A.t_for('user1', 'programmer.offer_merge')
+keep_label = A.t_for('user1', 'programmer.offer_continue')
+t6 = fake_turn('opencode', 'programmer', 'The build still fails.')
+t6['last_step_failed'] = True
+got = A._offers_fallback(t6)
+check("a turn that stopped or failed offers to keep working, not to publish (2026-11-29)",
+      keep_label in got and merge_label not in got, got)
+_saved_get = A._project_get
+A._project_get = lambda slug, user=None: {
+    'custom_instructions': "Trunk is master. **Never push to `staging` or `master`, and never merge into them**.",
+    'has_deploy_script': True}
+t7 = fake_turn('opencode', 'programmer', 'Committed on alfred/linux-port.', project='demo')
+got = A._offers_fallback(t7)
+check("a project whose notes forbid merging into master is never offered it",
+      keep_label in got and merge_label not in got
+      and A.t_for('user1', 'programmer.offer_deploy') not in got, got)
+A._project_get = lambda slug, user=None: {'custom_instructions': "Run the tests before committing.",
+                                          'has_deploy_script': False}
+t8 = fake_turn('opencode', 'programmer', 'Committed.', project='demo')
+check("  one whose notes do not still is", merge_label in A._offers_fallback(t8))
+A._project_get = _saved_get
+
 print()
 if failures:
     print(f"{len(failures)} check(s) failed")

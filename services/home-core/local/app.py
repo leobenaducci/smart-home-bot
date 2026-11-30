@@ -2157,6 +2157,16 @@ def _offers_block(space):
     return _OFFERS_BLOCK if space in PROJECT_SPACES else ''
 
 
+_NO_MERGE_RE = re.compile(
+    r'\b(?:never|do not|don\'t|no)\b[^.\n]{0,60}\b(?:merge|push|publish)\w*\b[^.\n]{0,60}'
+    r'\b(?:master|main|trunk)\b', re.I)
+
+
+def _forbids_merge(instructions):
+    """Whether a project's notes rule out merging into its trunk from here."""
+    return bool(_NO_MERGE_RE.search(instructions or ''))
+
+
 def _offers_fallback(turn):
     """The buttons at the end of a Programmer turn, when the model left them out.
 
@@ -2189,13 +2199,20 @@ def _offers_fallback(turn):
     if not text or ':::' in text:
         return ''
     login = turn.get('user')
-    options = [t_for(login, 'programmer.offer_merge')]
     project = turn.get('project')
+    row = None
     if project:
         try:
             row = _project_get(project, turn.get('user'))
         except Exception:                                         # noqa: BLE001
             row = None
+    # Publishing is offered only after a turn that ended well, and never on a
+    # project whose notes say its trunk is not ours to merge into. A stopped
+    # local turn on a project whose branches go to its coordinator ended on
+    # «Publish to master», one tap from the step its notes forbid (2026-11-29).
+    options = []
+    if not turn.get('last_step_failed') and not _forbids_merge((row or {}).get('custom_instructions')):
+        options.append(t_for(login, 'programmer.offer_merge'))
         if row and row.get('has_deploy_script'):
             options.append(t_for(login, 'programmer.offer_deploy'))
     options.append(t_for(login, 'programmer.offer_continue'))
@@ -7276,8 +7293,8 @@ def _turn_get(turn_id, username):
 # a conversation one: opencode keeps the history on its side, exactly as
 # nanobot does for every other space.
 
-def _opencode_servers():
-    """`{member: base url}` from OPENCODE_SERVERS, or {}.
+def _opencode_servers(env='OPENCODE_SERVERS'):
+    """`{member: base url}` from OPENCODE_SERVERS (or *env*), or {}.
 
     `user1=http://127.0.0.1:4096,user2=http://127.0.0.1:4097` -- one server per
     member who has the Programmer switched on, because each holds that person's
@@ -7286,7 +7303,7 @@ def _opencode_servers():
     per turn and has always been right about who is asking.
     """
     out = {}
-    for pair in (os.environ.get('OPENCODE_SERVERS') or '').split(','):
+    for pair in (os.environ.get(env) or '').split(','):
         member, _, url = pair.strip().partition('=')
         if member.strip() and url.strip():
             out[member.strip()] = url.strip().rstrip('/')
@@ -7294,6 +7311,12 @@ def _opencode_servers():
 
 
 OPENCODE_SERVERS = _opencode_servers()
+# The local model's turns on omp (oh-my-pi) instead of opencode: each member's
+# omp-serve on the host (deploy/host/omp-serve.py), and the harness switch.
+# Go's turns stay on opencode whatever this says (docs/opencode-programmer.md).
+OMP_SERVERS = _opencode_servers('OMP_SERVERS')
+OMP_PASSWORD = os.environ.get('OMP_PASSWORD', '')
+PROGRAMMER_LOCAL_HARNESS = (os.environ.get('PROGRAMMER_LOCAL_HARNESS') or 'opencode').strip()
 # Which agent definition opencode should answer as. `alfred-programmer` is the
 # one the deployer stages from personas/programmer.md; a custom agent's prompt
 # *replaces* opencode's built-in one, which is what stops the Programmer being
@@ -7557,24 +7580,23 @@ def _opencode_engine(turn, msg_content=''):
 
     Go out: local, whatever the order (and nothing, when there is no local
     model -- the refusal says so). Otherwise Go goes first, unless the household
-    runs the local model first; then Go still takes the turn when the local
-    model already failed in it, the conversation is on Go (it failed there
-    before, or the person pressed "Retry on Go"), or the Studio is rendering."""
+    runs the local model first.
+
+    Local first means Go is spent **only when the person asks for it**, in this
+    message: in words (`_ASKED_GO_RE`) or with the "Retry on OpenCode Go"
+    button. Nothing else reaches it (2026-11-29). Before, Go also took a
+    turn when the local model's watch called it stuck, every later turn of
+    that conversation (a pin), and any turn while the Studio rendered -- and
+    the watch once called a forty-command build stuck and handed a Linux port
+    to Go nobody had asked for. So a stuck local turn stops and says so
+    (`_local_failed`), and a busy Studio is waited for."""
     if not OPENCODE_FALLBACK or not _opencode_local_model():
         return 'go'
     if _go_is_out():
         return 'local'
-    if not OPENCODE_LOCAL_FIRST or turn.get('go'):
+    if not OPENCODE_LOCAL_FIRST:
         return 'go'
-    username = turn['user']
-    conv = turn.get('conv')
-    if _opencode_asked_for_go(username, msg_content):
-        _opencode_on_go(username, conv, pin=True)
-        return 'go'
-    if _opencode_on_go(username, conv):
-        return 'go'
-    if _studio_rendering():
-        app.logger.info('opencode: the Studio is rendering; this turn goes to Go rather than wait')
+    if _opencode_asked_for_go(turn['user'], msg_content):
         return 'go'
     return 'local'
 
@@ -7591,7 +7613,12 @@ def _opencode_engine(turn, msg_content=''):
 #   and gemma wrapped that JavaScript in JSON twenty times running, each try
 #   spelled slightly differently -- so the same-call rule never fired
 #   (2026-10-28);
-# - too long without changing anything: forty tool calls and no edit;
+# - too long without changing anything, with no edit: fifteen reads and
+#   searches of things it had already looked at, or a hundred and twenty in
+#   all. Reading something new is how an investigation works -- a fix request
+#   says "investigate only, change nothing", and forty first reads of the
+#   provider, the runner and the retry ladder got that turn stopped as idle
+#   just before its answer (2026-11-30);
 # - its tests red at the end of a turn in which it changed files.
 #
 # An error opencode reports for the model (its server did not answer, the
@@ -7599,7 +7626,8 @@ def _opencode_engine(turn, msg_content=''):
 # question back -- is not a failure; for that there is the "Retry on Go" button.
 LOCAL_REPEAT_LIMIT = 3
 LOCAL_READ_LIMIT = 4
-LOCAL_IDLE_STEPS = 40
+LOCAL_STALE_LOOKS = 15
+LOCAL_LOOK_CEILING = 120
 LOCAL_ERROR_LIMIT = 4
 LOCAL_EDIT_TOOLS = frozenset(('edit', 'write', 'patch', 'multiedit', 'apply_patch'))
 _TEST_CMD_RE = re.compile(r'\bpytest\b|\btest_\w+\.py\b|\bunittest\b|\b(?:npm|pnpm|yarn|go|cargo) test\b|'
@@ -7615,6 +7643,8 @@ class _LocalWatch:
         self.calls = collections.Counter()
         self.counted = set()
         self.steps = 0
+        self.looks = 0              # tool calls that only read or search
+        self.stale = 0              # ...of something it had already read or searched
         self.edits = 0
         self.errors = 0             # tool errors in a row
         self.ended = set()          # tool parts whose result was counted
@@ -7644,9 +7674,21 @@ class _LocalWatch:
                 what = f'read {sig[1]}' if name == 'read' else f'made the same {name} call'
                 self.why = f'{what} {self.calls[sig]} times over'
                 self.reason = ('programmer.local_why_repeat', {'n': self.calls[sig]})
-            elif self.steps >= LOCAL_IDLE_STEPS and not self.edits and not self.why:
-                self.why = f'made {self.steps} tool calls without changing a file'
-                self.reason = ('programmer.local_why_idle', {'n': self.steps})
+            if name not in ('bash', 'shell'):
+                self.looks += 1
+                if self.calls[sig] > 1:
+                    self.stale += 1
+            if ((self.stale >= LOCAL_STALE_LOOKS or self.looks >= LOCAL_LOOK_CEILING)
+                    and not self.edits and not self.why):
+                # Reads and searches only. A build is forty shell commands
+                # without an edit and is not going nowhere -- a Linux port's
+                # configure-and-compile was handed to Go for it (2026-11-28).
+                # A shell loop is still caught by the repeat and error limits.
+                n = self.stale if self.stale >= LOCAL_STALE_LOOKS else self.looks
+                self.why = (f'went back over {n} reads and searches without changing a file'
+                            if self.stale >= LOCAL_STALE_LOOKS else
+                            f'made {n} reads and searches without changing a file')
+                self.reason = ('programmer.local_why_idle', {'n': n})
         if status in ('completed', 'error') and pid and pid not in self.ended:
             self.ended.add(pid)
             self.errors = self.errors + 1 if status == 'error' else 0
@@ -7708,25 +7750,27 @@ def _strip_leaked_calls(text):
 
 
 def _local_failed(turn, base, why, reason):
-    """The local model failed this turn (`_LocalWatch`): stopped, and handed to
-    Go for this turn and the rest of the conversation -- or, with Go out, the
-    turn ends saying so. Same contract as `_turn_attempt_opencode`."""
+    """The local model failed this turn (`_LocalWatch`): stopped, and said so.
+    Same contract as `_turn_attempt_opencode`.
+
+    Never handed to Go on its own (2026-11-29): Go is spent when the person
+    asks. The turn ends on what it said plus why it stopped, and -- with Go
+    not out -- the "Retry on OpenCode Go" button, which is the asking."""
     username = turn['user']
-    _opencode_abort(base, turn.get('oc_key') or turn['chat_id'])
+    if turn.get('harness') == 'omp':
+        _omp_abort(_omp_url(username), turn.get('oc_key') or turn['chat_id'])
+    else:
+        _opencode_abort(base, turn.get('oc_key') or turn['chat_id'])
     app.logger.warning('opencode: the local model failed a turn for %s: %s', username, why)
     said = t_for(username, reason[0], **reason[1]) if reason[0] else why
-    if _go_is_out():
-        return t_for(username, 'programmer.local_failed', why=said,
-                     reset=_go_out['reset'] or '?'), False
-    turn.update(go=True, escalated=why, escalate=True)
-    _opencode_on_go(username, turn.get('conv'), pin=True)
-    if turn['text']:
-        # Its partial answer stays on the screen; Go's follows it, set apart.
-        with turn['cond']:
-            turn['text'] += '\n\n---\n\n'
-        _turn_emit(turn, {'text': '\n\n---\n\n'})
-    _turn_emit(turn, {'hint': t_for(username, 'programmer.local_to_go', why=said)})
-    return f'the local model {why}; OpenCode Go takes the turn', True
+    note = (t_for(username, 'programmer.local_failed', why=said, reset=_go_out['reset'] or '?')
+            if _go_is_out() else t_for(username, 'programmer.local_stopped', why=said))
+    text = ('\n\n' if turn['text'] else '') + note
+    with turn['cond']:
+        turn['text'] += text
+    _turn_emit(turn, {'text': text})
+    turn['last_step_failed'] = True
+    return None, False
 
 
 def _retry_on_go_offer(turn):
@@ -8585,7 +8629,13 @@ def improve_request_new():
     # one worktree, one history -- the only way to follow what changed for
     # which request. Requests from one chat sharing a conversation (from
     # 2026-09-29) mixed two fixes into one session and one scroll.
-    started = _improve_start(username, rid, problem, context)
+    #
+    # Except when the filer says not to: the nightly review files its issues
+    # at 2am with nobody awake, and starting a Programmer turn for each would
+    # be work nobody asked for yet. Then the card only fills the Programmer's
+    # input, and the person sends it -- or does not.
+    started = (_improve_start(username, rid, problem, context)
+               if body.get('start', True) is not False else None)
     return jsonify(ok=True, id=rid, card=_improve_card(username, rid, started),
                    investigating=bool(started))
 
@@ -8843,7 +8893,7 @@ OC2_CODE_TOOL = 'execute'
 
 def _oc2_shown(name):
     name = str(name or '')
-    for prefix in ('alfred.', 'alfred_'):
+    for prefix in ('mcp__alfred_', 'alfred.', 'alfred_'):
         if name.startswith(prefix):
             return name[len(prefix):]
     return name
@@ -9133,6 +9183,22 @@ def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key
                 step_error = _oc2_error_text(d.get('error')) or 'a step failed'
             elif kind == 'session.execution.failed':
                 detail = _oc2_error_text(d.get('error')) or step_error or 'the turn failed'
+                if not watch and _GO_LIMIT_RE.search(detail):
+                    # Go out of allowance as a failure rather than a retry: what
+                    # it does when a local turn is handed to it (429
+                    # `provider.go-limit`, 2026-11-28). Unrecognised, it ended
+                    # the turn on the `---` the handover drew and nothing else.
+                    seconds, words = _go_reset(detail)
+                    _go_out.update(until=time.time() + seconds, reset=words)
+                    app.logger.warning('opencode: Go refused on its usage limit (back in %s)',
+                                       words or 'an unknown time')
+                    if turn.get('escalated'):
+                        return t_for(username, 'programmer.local_failed',
+                                     why=turn.get('escalated_said') or turn['escalated'],
+                                     reset=words or '?'), False
+                    if OPENCODE_FALLBACK and not turn.get('local_tried'):
+                        return 'OpenCode Go is out; the local model takes the turn', True
+                    return t_for(username, 'programmer.go_out', reset=words or '?'), False
                 if watch:
                     # The local model's server did not answer, or the history
                     # did not fit: Go can take it.
@@ -9189,6 +9255,215 @@ def _oc2_collect(base, session_id, text, timeout):
     return ''.join(out).strip(), 'opencode stopped answering part way through'
 
 
+def _omp_url(username):
+    """This person's own omp-serve, or '' -- their own for the reason
+    `_opencode_url` is: it holds their MCP token and nobody else's."""
+    if PROGRAMMER_LOCAL_HARNESS != 'omp':
+        return ''
+    user = find_user(username)
+    return OMP_SERVERS.get(_member_of(user), '') if user else ''
+
+
+def _omp_auth():
+    return ('omp', OMP_PASSWORD)
+
+
+_omp_health = {}
+
+
+def _omp_up(base):
+    """Is this omp-serve answering? Cached for 30 s, like `_opencode_ready`."""
+    at, ok = _omp_health.get(base, (0, False))
+    if time.time() - at < 30:
+        return ok
+    try:
+        r = requests.get(f'{base}/v1/health', timeout=3)
+        ok = r.ok and r.json().get('healthy') is True
+    except Exception:                                  # noqa: BLE001
+        ok = False
+    _omp_health[base] = (time.time(), ok)
+    return ok
+
+
+def _omp_abort(base, key):
+    """Stop the omp turn running for *key*. Closing the stream does not: omp-serve
+    lets a turn the portal stopped listening to finish, like opencode does."""
+    if not base:
+        return
+    try:
+        requests.post(f'{base}/v1/abort', json={'key': key}, auth=_omp_auth(), timeout=5)
+    except Exception as e:                             # noqa: BLE001
+        app.logger.info('omp: could not abort %s: %s', key, e)
+
+
+_OMP_EDIT_FILE_RE = re.compile(r'^\[([^\]#\n]+)#', re.M)
+
+
+def _omp_args(name, args):
+    """A tool call's arguments as `_oc2_detail` reads them. omp's `edit` names
+    its file in each hunk's header (`[path#hash]`), not in an argument."""
+    args = args if isinstance(args, dict) else {}
+    if name == 'edit' and not args.get('path') and isinstance(args.get('input'), str):
+        files = list(dict.fromkeys(_OMP_EDIT_FILE_RE.findall(args['input'])))
+        if files:
+            return {'path': ', '.join(files)}
+    return args
+
+
+def _omp_wait(turn, base, key, limit=900):
+    """A turn already running for this conversation -- the last attempt's, whose
+    stream was cut -- is waited for and its answer taken, rather than a second
+    one started beside it."""
+    deadline = time.time() + limit
+    while time.time() < deadline and not turn['cancelled']:
+        try:
+            r = requests.get(f'{base}/v1/last', params={'key': key}, auth=_omp_auth(), timeout=15)
+            got = r.json() if r.ok else {}
+        except Exception:                              # noqa: BLE001
+            got = {}
+        if got and not got.get('busy'):
+            text = str(got.get('text') or '')
+            if text and text not in turn['text']:
+                text = ('\n\n' if turn['text'] else '') + text
+                with turn['cond']:
+                    turn['text'] += text
+                _turn_emit(turn, {'text': text})
+            return None, False
+        with turn['cond']:
+            turn['cond'].wait(5)
+    if turn['cancelled']:
+        return None, False
+    return 'omp is still busy with an earlier turn of this conversation', False
+
+
+def _turn_omp(turn, base, msg_content, watch, conv, seen_key):
+    """The local model's turn on omp: `_turn_attempt_opencode`'s contract.
+
+    omp-serve streams NDJSON frames it has already normalised (text, thinking,
+    tool, result, step, notice, error, end); this turns them into the chat's
+    text and steps, and feeds the tool calls to `_LocalWatch` in the shape it
+    reads, so a local turn going nowhere is handed to Go exactly as on opencode.
+    """
+    username = turn['user']
+    key = turn['oc_key']
+    _opencode_say_local(turn)
+    tools = {}
+    note = {'buf': '', 'n': 0, 'at': time.time(), 'sent': 0}
+    new_block = False
+    end = None
+
+    def flush_note():
+        if note['buf']:
+            room = OC2_NOTE_MAX - note['sent']
+            if room > 0:
+                text = note['buf'][:room]
+                note['sent'] += len(text)
+                _turn_emit(turn, {'step': {'type': 'note', 'id': f'omp{note["n"]}', 'text': text}})
+        note['buf'] = ''
+        note['at'] = time.time()
+
+    def watched(part):
+        return watch is not None and watch.tool(part)
+
+    try:
+        with requests.post(f'{base}/v1/turn', json={'key': key, 'text': msg_content},
+                           auth=_omp_auth(), stream=True, timeout=(10, 960)) as r:
+            with turn['cond']:
+                turn['response'] = r
+            if turn['cancelled']:
+                _omp_abort(base, key)
+                return None, False
+            if r.status_code == 409:
+                return _omp_wait(turn, base, key)
+            if not r.ok:
+                try:
+                    said = r.json().get('error') or ''
+                except Exception:                      # noqa: BLE001
+                    said = ''
+                app.logger.warning('omp: %s refused the turn: HTTP %s %s', base, r.status_code, said)
+                return _local_failed(turn, None, f'failed: omp-serve said HTTP {r.status_code} '
+                                     f'{said[:160]}'.strip(), ('programmer.local_why_error', {}))
+            # This engine has now been told everything up to here.
+            if conv:
+                _opencode_seen(seen_key, set_ms=time.time() * 1000)
+            for raw in r.iter_lines():
+                if not raw:
+                    continue
+                try:
+                    f = json.loads(raw)
+                except ValueError:
+                    continue
+                kind = f.get('type')
+                if kind == 'thinking':
+                    note['buf'] += f.get('delta') or ''
+                    if time.time() - note['at'] >= OC2_NOTE_FLUSH_S:
+                        flush_note()
+                    continue
+                flush_note()
+                if kind == 'text':
+                    text = f.get('delta') or ''
+                    if new_block and turn['text'] and not turn['text'].endswith('\n'):
+                        text = '\n\n' + text
+                    new_block = False
+                    with turn['cond']:
+                        turn['text'] += text
+                    _turn_emit(turn, {'text': text})
+                elif kind == 'step':
+                    new_block = True
+                    note['n'] += 1
+                    note['sent'] = 0
+                elif kind == 'tool':
+                    name, args = str(f.get('name') or ''), f.get('args') or {}
+                    tools[f.get('id')] = {'name': name, 'args': args}
+                    step = {'type': 'tool', 'name': _oc2_shown(name), 'id': f.get('id')}
+                    detail = _oc2_detail(name, _omp_args(name, args))
+                    if detail:
+                        step['detail'] = detail
+                    _turn_emit(turn, {'step': step})
+                    if watched({'id': f.get('id'), 'tool': name,
+                                'state': {'status': 'running', 'input': args}}):
+                        return _local_failed(turn, None, watch.why, watch.reason)
+                elif kind == 'result':
+                    tool = tools.get(f.get('id')) or {'name': str(f.get('name') or ''), 'args': {}}
+                    failed = bool(f.get('error'))
+                    output = str(f.get('output') or '')
+                    summary, shown = _oc2_result(tool['name'], output, failed)
+                    if summary or shown:
+                        _turn_emit(turn, {'step': {'type': 'result', 'id': f.get('id'),
+                                                   'name': _oc2_shown(tool['name']),
+                                                   'ok': not failed, 'summary': summary,
+                                                   'output': shown}})
+                    if watched({'id': f.get('id'), 'tool': tool['name'],
+                                'state': {'status': 'error' if failed else 'completed',
+                                          'input': tool['args'], 'output': output}}):
+                        return _local_failed(turn, None, watch.why, watch.reason)
+                elif kind == 'notice':
+                    app.logger.info('omp: %s %s', f.get('kind'), f.get('message') or '')
+                elif kind == 'end':
+                    end = f
+                    break
+    except requests.RequestException as e:
+        if turn['cancelled']:
+            return None, False
+        app.logger.warning('omp: the stream from %s broke: %s', base, e)
+        return 'omp stopped answering part way through. Nothing was lost; ask again.', True
+    if turn['cancelled']:
+        return None, False
+    if end is None:
+        return 'omp stopped answering part way through. Nothing was lost; ask again.', True
+    status = end.get('status') or 'completed'
+    if status == 'aborted':
+        return 'omp stopped the turn', True
+    if status != 'completed':
+        detail = str(end.get('message') or 'the turn failed')
+        return _local_failed(turn, None, f'failed: {detail[:200]}', ('programmer.local_why_error', {}))
+    if watch:
+        turn['last_step_failed'] = watch.errors > 0
+    if watch and watch.at_end(turn['text']):
+        return _local_failed(turn, None, watch.why, watch.reason)
+    return None, False
+
+
 def _turn_attempt_opencode(turn, msg_content):
     """One go at running a Programmer turn against opencode.
 
@@ -9218,11 +9493,24 @@ def _turn_attempt_opencode(turn, msg_content):
             turn['local_tried'] = True
         asked_go = engine == 'go' and _opencode_asked_for_go(username, msg_content)
         turn['oc_key'] = (OPENCODE_LOCAL_PREFIX if local else '') + turn['chat_id']
+        # The local model's turn on omp, when this member has one up; opencode
+        # otherwise, as before. Go is always opencode.
+        omp_base = _omp_url(username) if local else ''
+        if omp_base and not _omp_up(omp_base):
+            app.logger.warning('omp: %s is not answering; this local turn runs on opencode',
+                               omp_base)
+            omp_base = ''
+        turn['harness'] = 'omp' if omp_base else 'opencode'
+        # Named in the chat's step box, which said "opencode" for every turn.
+        _turn_emit(turn, {'harness': turn['harness']})
         made = []
-        session_id = _opencode_session(base, turn['oc_key'], directory, made,
-                                       model=local if OPENCODE_API == 'v2' else None)
+        session_id = (None if omp_base else
+                      _opencode_session(base, turn['oc_key'], directory, made,
+                                        model=local if OPENCODE_API == 'v2' else None))
         conv, _space = _chat_id_conv(turn['chat_id'].split(':'))
-        seen_key = f'{username}:{conv}:{engine}'
+        # Its own record of what it has been told: omp's conversation is not
+        # opencode's local session, and handing it over needs to know that.
+        seen_key = f'{username}:{conv}:{"omp" if omp_base else engine}'
         seen = _opencode_seen(seen_key) if conv else None
         # A session this engine is new to reads the whole conversation; one it
         # has taken part in, what came since. Go's session from before there
@@ -9248,6 +9536,8 @@ def _turn_attempt_opencode(turn, msg_content):
                            + msg_content)
         watch = _LocalWatch() if local else None
 
+        if omp_base:
+            return _turn_omp(turn, omp_base, msg_content, watch, conv, seen_key)
         if OPENCODE_API == 'v2':
             return _turn_opencode_v2(turn, base, session_id, msg_content, watch,
                                      conv, seen_key)
@@ -9502,7 +9792,10 @@ def _turn_cancel(turn):
     # same half of the same job: closing the socket below only stops *this*
     # side reading, and the turns worth stopping are the ones that are not
     # writing anything -- two minutes inside a tool call.
-    if turn.get('backend') == 'opencode':
+    if turn.get('backend') == 'opencode' and turn.get('harness') == 'omp':
+        _omp_abort(_omp_url(turn['user']), turn.get('oc_key') or turn['chat_id'])
+        api = None
+    elif turn.get('backend') == 'opencode':
         _opencode_abort(_opencode_url(turn['user']), turn.get('oc_key') or turn['chat_id'])
         api = None
     else:
@@ -10101,6 +10394,13 @@ def _turn_deliver(turn, error=None):
         # 2026-09-29 -- left the request and then silence, and whoever was not
         # watching live could not tell a failure from a turn still thinking.
         text = _turn_failure_text(turn['user'], error)
+    elif text and error and turn.get('space') == OPENCODE_SPACE:
+        # And one that failed *after* saying something: the error after what
+        # it said. Without this the reason was dropped -- a local turn handed
+        # to Go with Go out of allowance (2026-11-28) was filed ending on the
+        # handover's `---`, and the "Go is out until …" that explains it was
+        # nowhere.
+        text = re.sub(r'\n+-{3,}\s*$', '', text) + '\n\n' + _turn_failure_text(turn['user'], error)
     if not text:
         return
     stored = append_user_history(

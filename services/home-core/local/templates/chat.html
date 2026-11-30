@@ -4399,6 +4399,11 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     el.classList.toggle('handoff', !!st.handoff);
   }
 
+  /* Which harness is running each turn: `opencode`, or `omp` for the local
+     model's turns since 2026-11-28. The turn says so in a `harness` event;
+     one that never does is opencode, which is all there was before. */
+  var codeHarness = {};
+
   function codeBubble(turnId) {
     if (codeBubbles[turnId]) return codeBubbles[turnId];
     var el = document.createElement('div');
@@ -4411,7 +4416,8 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
               stepsEl: el.querySelector('.cb-steps'),
               elapsedEl: el.querySelector('.cb-elapsed'),
               labelEl: el.querySelector('.cb-label') };
-    b.labelEl.textContent = 'opencode';
+    b.label = codeHarness[turnId] || 'opencode';
+    b.labelEl.textContent = b.label;
     /* Folded and unfolded by tapping the head -- the part that stays once the
        steps are put away. */
     el.querySelector('.cb-head').addEventListener('click', function() {
@@ -4515,7 +4521,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     b.el.classList.remove('running');
     b.el.classList.add(failed ? 'error' : 'done');
     b.el.classList.add('folded');
-    b.labelEl.textContent = 'opencode \u00b7 ' + b.steps
+    b.labelEl.textContent = b.label + ' \u00b7 ' + b.steps
       + (b.steps === 1 ? ' paso' : ' pasos');
     delete codeBubbles[turnId];
   }
@@ -4618,6 +4624,15 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
              in the same space -- which is what happens whenever opencode is
              unreachable -- keeps the hint lines it has always had. */
           if (parsed.backend) { turnBackend = parsed.backend; continue; }
+          if (parsed.harness) {
+            /* A local turn handed to Go moves from omp to opencode mid-turn. */
+            if (turnId) {
+              codeHarness[turnId] = parsed.harness;
+              var hb = codeBubbles[turnId];
+              if (hb && !hb.done) { hb.label = parsed.harness; hb.labelEl.textContent = parsed.harness; }
+            }
+            continue;
+          }
           // Steps and hints are painted into whatever is on screen, so they
           // stop once this turn's conversation is no longer it — otherwise
           // "+ Nuevo" mid-answer leaves the old turn's commentary dripping

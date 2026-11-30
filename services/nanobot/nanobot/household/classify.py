@@ -109,8 +109,8 @@ class TurnClass:
     """What the router decided for one turn, and why.
 
     ``source`` says who decided: ``forced`` (the caller's flag), ``sticky`` (a
-    recent escalation in this session), ``fast_path`` (attachments or length,
-    no model asked), ``model`` (the classifier answered), ``default`` (it did
+    recent escalation in this session), ``fast_path`` (attachments or an empty
+    message, no model asked), ``model`` (the classifier answered), ``default`` (it did
     not, in time or at all), ``off`` (routing disabled). ``ms`` is what the
     decision cost in wall time, because a hint that takes longer than the
     turn it helps is not a hint.
@@ -204,13 +204,25 @@ class TurnClassifier:
         """The cases that need no model, and the ones a dead model must not lose."""
         if attachments > 0:
             return TurnClass("complex", "powerful", "attachment", "fast_path")
-        if len(text or "") > self.long_message_chars:
-            # A long message is usually work handed over -- a pasted document,
-            # a list of things to do -- not a question to answer fast.
-            return TurnClass("long", "everyday", f"{len(text)} chars", "fast_path")
+        # Length alone is not a label. It was (`long` past 600 characters, no
+        # model asked), and `long` tells the turn to plan 3-8 steps -- so a
+        # cron job that is one `curl` with careful instructions, or a message
+        # explaining a correction, planned a single step and paid four to
+        # sixteen plan calls for it (2026-11-29/30). The model reads the first
+        # _MESSAGE_CHARS of a long one like any other; length only decides
+        # what a dead classifier falls back to (`_fallback`).
         if not (text or "").strip():
             return TurnClass("chat", "everyday", "empty", "fast_path")
         return None
+
+    def _fallback(self, text: str, reason: str, ms: float) -> TurnClass:
+        """No answer from the model. A long message is more often work handed
+        over than a quick question, so it keeps the label it used to get
+        without asking; anything else is an action, the cheap tier with
+        escalation armed."""
+        if len(text or "") > self.long_message_chars:
+            return TurnClass("long", "everyday", f"{reason}; {len(text)} chars", "default", ms)
+        return TurnClass("action", "everyday", reason, "default", ms)
 
     async def classify(
         self,
@@ -247,18 +259,18 @@ class TurnClassifier:
             )
         except asyncio.TimeoutError:
             ms = (time.monotonic() - started) * 1000
-            logger.warning("Turn classifier timed out after {:.0f}ms; defaulting to action", ms)
-            return TurnClass("action", "everyday", "classifier timeout", "default", ms)
+            logger.warning("Turn classifier timed out after {:.0f}ms; defaulting", ms)
+            return self._fallback(text, "classifier timeout", ms)
         except Exception as e:  # the classifier is instrumentation, never a failure
             ms = (time.monotonic() - started) * 1000
-            logger.warning("Turn classifier failed ({}); defaulting to action", e)
-            return TurnClass("action", "everyday", f"classifier error: {e}"[:120], "default", ms)
+            logger.warning("Turn classifier failed ({}); defaulting", e)
+            return self._fallback(text, f"classifier error: {e}"[:120], ms)
         ms = (time.monotonic() - started) * 1000
         parsed = parse_label(getattr(response, "content", None))
         if parsed is None:
-            logger.info("Turn classifier answered nothing usable ({!r}); defaulting to action",
+            logger.info("Turn classifier answered nothing usable ({!r}); defaulting",
                         (getattr(response, "content", "") or "")[:80])
-            return TurnClass("action", "everyday", "unparseable", "default", ms)
+            return self._fallback(text, "unparseable", ms)
         label, reason = parsed
         return TurnClass(label, TIER_FOR_LABEL[label], reason, "model", ms)
 
@@ -271,12 +283,17 @@ def continuation_messages(
 ) -> list[dict[str, Any]]:
     """The conversation a stronger model takes over from a failed attempt.
 
-    Two shapes. When nothing executed (``bad_invocation``, an empty or errored
-    answer) the attempt left no trace worth keeping, so the trailing assistant
-    message -- the note, the placeholder, the error string -- is dropped and
-    the strong model answers the same conversation fresh. When tools *did* run
-    (a loop cut short, an iteration budget spent) their results stay: the
-    strong model continues from where the cheap one stalled rather than
+    Three shapes. When nothing executed and the answer was simply wrong or
+    refused (``bad_invocation``, an errored reply) the attempt left no trace
+    worth keeping, so the trailing assistant message -- the note, the placeholder,
+    the error string -- is dropped and the strong model answers the same
+    conversation fresh. When nothing executed *and the reply was empty*
+    (``empty_final_response``) that fresh copy is the wrong thing: it is the
+    identical prompt the model just answered with silence, so the line says
+    what happened and asks for a call or an answer -- the same request the
+    in-turn nudge makes of a model that thought but said nothing. When tools
+    *did* run (a loop cut short, an iteration budget spent) their results stay:
+    the strong model continues from where the cheap one stalled rather than
     re-running side effects, and one bracketed line tells it why it is here.
     Re-running `add_grocery` because the model looped afterwards is the
     mistake that rule exists to stop.
@@ -285,6 +302,16 @@ def continuation_messages(
     if out and out[-1].get("role") == "assistant" and not out[-1].get("tool_calls"):
         out.pop()
     if not tools_ran:
+        if stop_reason == "empty_final_response":
+            out.append({
+                "role": "user",
+                "content": (
+                    "[The previous attempt answered nothing at all: the person saw "
+                    "an empty reply, with no tool call and no text. Make the tool "
+                    "call the task needs now, or reply with the final answer exactly "
+                    "as they should read it, in their language.]"
+                ),
+            })
         return out
     out.append({
         "role": "user",

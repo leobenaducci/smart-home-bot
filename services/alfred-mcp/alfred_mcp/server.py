@@ -110,14 +110,18 @@ def project_status(ctx: Context, project: str) -> dict:
 
 @mcp.tool()
 @tool
-def create_branch(ctx: Context, project: str, name: str) -> dict:
+def create_branch(ctx: Context, project: str, name: str, base: str = "") -> dict:
     """Start a branch, before the first edit.
 
     Not before the commit -- before the *edit*. Committing refuses on main and
     master, so editing first leaves the work stranded on trunk and it has to be
     moved before it can be saved.
+
+    `base` is the remote branch it starts from, fetched first (e.g. "staging").
+    Leave it empty to start from the trunk. Pass it when the project's notes
+    name a working branch other than the trunk.
     """
-    return _broker.branch(project, name)
+    return _broker.branch(project, name, base)
 
 
 @mcp.tool()

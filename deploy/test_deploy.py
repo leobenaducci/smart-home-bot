@@ -2305,6 +2305,29 @@ check("a unit that declares no wiring is untouched",
       D.apply_service_wiring(_BASE, {}, {}) == _BASE)
 
 
+print("\na service that replaces a skill takes it off the list while it runs")
+
+# The devices service controls every lamp; the older lights skill did too, and
+# with both listed one request turned a fan off twice -- once per tool.
+_REPL = {"home-devices": {"replaces_skills": ["lights"]}}
+_repl_on = json.loads(D.apply_service_wiring(
+    _BASE, _REPL, {"services": {"home-devices": {"enabled": True}}}))
+check("on, the replaced skill is disabled",
+      _repl_on["agents"]["defaults"]["disabledSkills"] == ["tasks", "lights"],
+      _repl_on["agents"]["defaults"]["disabledSkills"])
+_repl_off = json.loads(D.apply_service_wiring(
+    json.dumps({"agents": {"defaults": {"disabledSkills": ["tasks", "lights"]}}}),
+    _REPL, {"services": {"home-devices": {"enabled": False}}}))
+check("off, it comes back",
+      _repl_off["agents"]["defaults"]["disabledSkills"] == ["tasks"],
+      _repl_off["agents"]["defaults"]["disabledSkills"])
+_both = [u for svc in ("nanobot", "nanobot-house")
+         for u in D.load_yaml(D.MANIFEST)["services"][svc]["units"]
+         if "lights" in (((u.get("when_service") or {}).get("home-devices") or {})
+                         .get("replaces_skills") or [])]
+check("both assistant units declare it", len(_both) == 2, [u["name"] for u in _both])
+
+
 print("\noptional capabilities are removed, not left pointed at nothing")
 
 # The same idea one level out, for a capability that is an MCP *server* rather
@@ -3860,8 +3883,51 @@ print("\nthe Programmer's local fallback, for when OpenCode Go is out")
 _fb = D.opencode_fallback({"cloud": {"opencode": {"fallback": {"model": "ornith:9b"}}}})
 check("  a model name is enough: the Studio's card, a 64k window, llama.cpp, loopback only",
       _fb == {"model": "ornith:9b", "gpu": 1, "context": 65536, "first": False,
-              "engine": "llamacpp", "lan": "off",
+              "engine": "llamacpp", "lan": "off", "harness": "opencode",
+              "omp_bin": "~/.local/bin/omp", "omp_compact_at": 40960,
               "provider": "home", "port": 11460, "backend": 11461, "lan_port": 11462}, _fb)
+
+print("\nthe local model's turns on omp (2026-11-28)")
+_omp_cfg = {"cloud": {"opencode": {"enabled": True, "fallback": {
+    "model": "ornith:9b", "context": 262144, "harness": "omp"}}}}
+_ofb = D.opencode_fallback(_omp_cfg)
+check("  omp compacts at 160k of a 256k window unless told otherwise",
+      _ofb["harness"] == "omp" and _ofb["omp_compact_at"] == 160000, _ofb)
+for _bad_h in ({"harness": "pi"}, {"harness": "omp", "omp_bin": "omp; rm -rf ~"},
+               {"harness": "omp", "omp_compact_at": 300000}):
+    try:
+        D.opencode_fallback({"cloud": {"opencode": {"fallback": {"model": "ornith:9b", **_bad_h}}}})
+        check(f"  refused: {_bad_h}", False)
+    except SystemExit:
+        check(f"  refused: {_bad_h}", True)
+_models = json.loads(D.build_omp_models(_ofb))["providers"]["home"]
+check("  models.yml: the same socket as opencode, the key by its variable's name",
+      _models["baseUrl"] == "http://127.0.0.1:11460/v1"
+      and _models["apiKey"] == "PROGRAMMER_LOCAL_API_KEY", _models)
+check("  and thinking off reaches the template (qwen-chat-template)",
+      _models["compat"]["thinkingFormat"] == "qwen-chat-template", _models["compat"])
+check("  the model is named without a slash, which --model would split on",
+      "/" not in _models["models"][0]["id"] and _models["models"][0]["contextWindow"] == 262144)
+_set = json.loads(D.build_omp_settings(_ofb))
+check("  config.yml: compaction at the threshold, MCP tools top-level, no update checks",
+      _set["compaction"]["thresholdTokens"] == 160000 and _set["tools"]["xdev"] is False
+      and _set["startup"]["checkUpdate"] is False, _set)
+_mcp = json.loads(D.build_omp_mcp("user1", "tok", 21071))["mcpServers"]["alfred"]
+check("  mcp.json: the member's bridge and headers, as opencode is given them",
+      _mcp["url"] == "http://127.0.0.1:21071/mcp"
+      and _mcp["headers"] == {"X-Alfred-User": "user1", "X-Alfred-Token": "tok"}, _mcp)
+_persona = D.build_omp_persona((D.ROOT / "deploy/host/opencode/agents/alfred-programmer.md")
+                               .read_text(encoding="utf-8"))
+check("  the persona is opencode's agent file without its front matter",
+      not _persona.startswith("---") and "model:" not in _persona.split("\n", 3)[0], _persona[:120])
+_guard = json.loads(D.build_omp_guard("/s/ws", "/s/improve", "user1", "/home/x"))
+check("  the guard allows what opencode's external_directory does, and the same shell rules",
+      _guard["allow"] == ["/s/ws/user1", "/s/improve", "/tmp"]
+      and _guard["bash"] == D.PROGRAMMER_BASH_RULES, _guard["allow"])
+check("  installing past the distribution's refusal is refused by both",
+      D.PROGRAMMER_BASH_RULES.get("*--break-system-packages*") == "deny")
+check("  a household on opencode gets no omp-serve",
+      D.omp_servers({"cloud": {"opencode": {"enabled": True, "fallback": {"model": "x:1"}}}}) == {})
 _gguf = "/var/lib/home-stack/models/hf/a/b/IQ1_M/m-00001-of-00002.gguf"
 check("  Strata serves a .gguf",
       D.opencode_fallback({"cloud": {"opencode": {"fallback": {

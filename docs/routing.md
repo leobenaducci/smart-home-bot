@@ -23,14 +23,20 @@ request and answers one JSON line with one of three labels:
 | `complex` | several steps, more than one system, verifying or comparing, research, code, a document | **powerful** | powerful's | `complex_iterations` |
 
 It sees the message, the previous assistant turn (so *sí, dale* inherits
-what was proposed), and whether attachments came with it. Two fast paths
-never ask the model: an attachment is `complex`, and so is anything over
-`long_message_chars`. The caller's own flags always win and skip the
-classifier: a Profesión, `powerful: true`, an image turn, a named profile.
+what was proposed), and whether attachments came with it. One fast path
+never asks the model: an attachment is `complex`. A long message is asked
+about like any other (the model reads its first 1500 characters): until
+2026-11-30 anything over `long_message_chars` was labelled `long` unasked, and
+`long` tells the turn to plan, so a one-command cron job and a message
+explaining a correction each paid four to sixteen plan calls for one step.
+Length now only picks the fallback when the classifier does not answer. The
+caller's own flags always win and skip the classifier: a Profesión,
+`powerful: true`, an image turn, a named profile.
 
 It is a hint. The turn waits at most `timeout_s` for it; a timeout, a dead
 Ollama or an unparseable answer all mean `action` -- the cheap tier with
-escalation armed -- and say so in `source`. The classifier can never cost the
+escalation armed -- or `long` for a message over `long_message_chars`, and
+say so in `source`. The classifier can never cost the
 household a turn.
 
 The model is `gemma4:e4b` on the local Ollama: already resident as `titles`,

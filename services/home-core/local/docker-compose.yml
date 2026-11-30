@@ -189,6 +189,11 @@ services:
       # its usage limit (`home/<model>`); empty, the turn says when Go is back.
       - OPENCODE_FALLBACK=${OPENCODE_FALLBACK:-}
       - OPENCODE_LOCAL_FIRST=${OPENCODE_LOCAL_FIRST:-}
+      # The local model's turns on omp rather than opencode (`omp`), each
+      # member's omp-serve on loopback, and its derived password.
+      - PROGRAMMER_LOCAL_HARNESS=${PROGRAMMER_LOCAL_HARNESS:-}
+      - OMP_SERVERS=${OMP_SERVERS:-}
+      - OMP_PASSWORD=${OMP_PASSWORD:-}
       - OPENCODE_WORKSPACE_ROOT=${OPENCODE_WORKSPACE_ROOT:-}
       # The self-improvement pipeline's folder, as the host sees it: written
       # into a fix request's prompt for opencode, never opened in here.

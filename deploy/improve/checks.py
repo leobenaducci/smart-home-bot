@@ -76,8 +76,21 @@ def _suites(kind: str, path: Path, files: list[str],
     out: list[tuple[str, list[str], Path]] = []
     if kind == "stack":
         if any(f.startswith("services/nanobot/") for f in files):
+            # The household's own suite, plus every test file the change itself
+            # touches -- not upstream's whole tree. On the interpreter this runs
+            # with, upstream's suite is red before any change (2026-11-30: 47
+            # failed and 93 errors on an untouched checkout, most of them
+            # environment-sensitive update and CLI tests), and with -x the
+            # first of those refused every nanobot fix whatever it changed. The
+            # household code is what a fix here touches; a fix that edits an
+            # upstream file brings, or edits, the test that shows it.
+            nb = path / "services" / "nanobot"
+            own = [f[len("services/nanobot/"):] for f in files
+                   if f.startswith("services/nanobot/tests/") and f.endswith(".py")
+                   and not f.startswith("services/nanobot/tests/household/")
+                   and Path(f).name.startswith("test_") and (path / f).is_file()]
             out.append(("nanobot", [PY, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider",
-                                    "tests"], path / "services" / "nanobot"))
+                                    "tests/household", *own], nb))
         if any(f.startswith("services/home-core/") for f in files):
             for t in sorted((path / "services" / "home-core" / "local").glob("test_*.py")):
                 out.append((f"home-core {t.name}", [PY, t.name], t.parent))

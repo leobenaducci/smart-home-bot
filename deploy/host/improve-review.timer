@@ -1,0 +1,17 @@
+[Unit]
+Description=Alfred's nightly review of yesterday's turns
+
+[Timer]
+# 2am, the house's local time (the host's clock, which is the household's;
+# containers run UTC, the host does not). Late enough that "yesterday" is
+# over, early enough that the report is waiting at breakfast, and when the
+# Studio's card is normally free -- asking the local model reserves it.
+OnCalendar=*-*-* 02:00:00
+# A machine that was off at 2am reviews when it comes back: a missed night is
+# a day nobody looked at, and the review of a past day is just as true later.
+Persistent=true
+AccuracySec=1min
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target

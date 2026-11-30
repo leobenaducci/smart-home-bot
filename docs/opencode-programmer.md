@@ -286,45 +286,100 @@ running or has a *start* job queued; a stop job is a reservation ending.
 ### The other way round: the local model first
 
 `cloud.opencode.fallback.first: true` (the portal's `OPENCODE_LOCAL_FIRST`)
-runs every Programmer turn on the local model and hands it to Go when the local
-one fails -- spending Go's allowance only where the 9B could not cope. Go still
-takes a turn from the start when:
+runs every Programmer turn on the local model. **Go is spent only when the
+person asks for it** (2026-11-29): in their message ("retry on Go", "hacelo
+con Go"; `_ASKED_GO_RE`) or with the *Retry on OpenCode Go* button. Both are
+for that message only, and nothing pins a conversation to Go.
 
-- **the Studio is rendering.** Lending the card means waiting for the running
-  job, up to ~25 minutes; with Go there, that wait buys nothing.
-- **the conversation is already on Go**: the local model failed in it once, or
-  the person asked for it ("retry on Go", "hacelo con Go"; `_ASKED_GO_RE`).
-  Since 2026-11-28 the *Retry on OpenCode Go* button is
-  offered only under a local answer whose last step failed; otherwise Go is
-  spent when somebody asks. It stays there, so an issue the 9B
-  could not do is not retried on it every turn.
+Until then Go also took a turn on its own: when the local model's watch called
+it stuck, every later turn of that conversation, and any turn while the Studio
+rendered. The watch once called a forty-command Linux build stuck and handed it
+to Go, which nobody had asked for. Now a busy Studio is waited for, and a stuck
+local turn stops.
 
 What counts as failing (`_LocalWatch`), because a 9B in trouble rarely errors --
 on #10 it read the same files again and again and committed nothing:
 
 - the same tool call with the same input three times, or one file read four
   times (reads are counted by path, since a long file is read in pieces);
-- forty tool calls without an edit;
+- no edit, and fifteen reads or searches of things already looked at -- or a hundred and twenty in all (reading something new is how an investigation works);
 - tests run red at the end of a turn in which it changed files (red before any
   edit is a bug being reproduced, not a failure);
 - an error opencode reports for the model -- its server did not start, the
   history did not fit.
 
-Then the local session is aborted and the same message goes to Go, at once and
-even after the local model said something: its partial answer stays, a rule
-sets Go's apart, and a hint says why. Go is told the local model went first
-and may have changed files. With Go out there is nowhere to hand it, so the
-turn stops and says that instead of letting the model circle for half an hour.
-
-A turn that simply finishes on the local model ends with a *Retry on OpenCode
-Go* button -- an answer that is wrong without erring is the failure no watch
-catches, and the person reading it is the one who can tell. Tapping it sends
-that label as the message; HomeCore recognises it, pins the conversation to Go
-and tells Go to redo the previous request.
+Then the local session is aborted and the turn ends on what it said plus why
+it stopped. With Go available, the *Retry on OpenCode Go* button follows: the
+person decides. Go is told the local model went first and may have changed
+files. A local answer whose last step failed gets the same button.
 
 This is still a person driving opencode in a conversation they are watching,
 so Go is used as the flat plan intends (see CLAUDE.md): the hand-over happens
 inside their turn, never from a timer.
+
+
+### Local turns on omp
+
+`cloud.opencode.fallback.harness: omp` runs the local model's turns on
+[oh-my-pi](https://omp.sh) instead of opencode. Go's turns stay on opencode
+either way. Go is OpenCode's flat plan, and OpenCode's own binary is the client
+it is sold for (CLAUDE.md).
+
+**Why (2026-11-28).** With Strata Coder on opencode, tool calls came back as
+text, replies mixed languages, and a checkout ended in markup. The same model
+on omp, with the same 256k window, thinking off and compaction at 160k, made its
+calls as calls. omp was tried here once before and removed (docs/roadmap.md).
+That was a different model, and a capture then showed no tool frames. With
+Strata they are all there.
+
+**What runs.** `omp-serve@<member>` is a user unit on the host, like
+`opencode-serve@`, and runs `deploy/host/omp-serve.py`:
+
+- It listens on 127.0.0.1, port 4196 for the first member, with a derived
+  password (`derive_omp_password`).
+- It runs one `omp --mode rpc` per conversation, started on the first prompt and
+  stopped after 20 idle minutes. Each conversation has its own session
+  directory, so a stopped one resumes with `--continue`.
+- It streams normalised NDJSON frames to the portal, which turns them into text
+  and steps. The portal feeds the tool calls to the same `_LocalWatch`, so a
+  stuck local turn is handed to Go exactly as on opencode.
+
+If omp-serve does not answer, the local turn runs on opencode, as before.
+
+**Files.** Each member's config sits beside their opencode config, in
+`<opencode_config>/<member>/omp`, and omp finds it through
+`PI_CODING_AGENT_DIR`:
+
+| File | Holds |
+|---|---|
+| `models.yml` | The same local socket opencode uses (`:11460`), the key by its variable's name |
+| `config.yml` | Compaction threshold, MCP tools top-level, no update checks |
+| `mcp.json` | The member's alfred bridge and token |
+| `persona.md` | `alfred-programmer.md` without its front matter |
+| `guard.json` | The fence |
+
+`thinkingFormat: qwen-chat-template` in `models.yml` is what makes
+`--thinking off` actually off. Without it, omp sends `enable_thinking: false`
+beside the template's kwargs rather than inside them, and the model reasons
+anyway.
+
+**The fence.** omp has no permission system and runs every call it is given.
+`deploy/host/omp/guard.ts` is an omp extension whose `tool_call` handler refuses
+what opencode's `permission` block refuses. It reads the same list from
+`guard.json`, rendered from `PROGRAMMER_BASH_RULES` and opencode's
+`external_directory` allow list, so the two harnesses cannot drift apart. It
+checks paths in shell commands as well as the file tools' own. Measured: refused
+`read /etc/hostname`, the model ran `cat /etc/hostname` next.
+
+omp also **carries on without an extension it could not load**. A guard path
+with an unexpanded `~` failed to load, and the turn that followed read
+`~/.bashrc`. So the fence fails closed:
+
+- omp-serve will not start without its guard and rules;
+- no turn runs in an omp whose stderr says an extension failed to load.
+
+The same run, unfenced, `pip install --break-system-packages`-ed pytest into
+the account. Both harnesses now refuse that flag.
 
 ## Where the configuration lives
 

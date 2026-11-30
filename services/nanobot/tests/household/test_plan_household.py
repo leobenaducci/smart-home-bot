@@ -115,6 +115,58 @@ async def test_a_step_that_called_nothing_is_marked_unchecked():
 
 
 @pytest.mark.asyncio
+async def test_acts_alone_mark_steps_that_may_change_something():
+    # 2026-11-29: told "set the plan again with step 2 in acts", the planner
+    # sent only the acts; they were thrown away and step 2 refused again.
+    seen = []
+
+    async def run(k):
+        seen.append(plan_tool._current.get().acts.copy())
+        return {"text": "ok", "by": "qwen", "tools": ["exec"]}
+    plan = plan_tool.TurnPlan(spec=_spec(), executor=run)
+    plan_tool.begin(plan)
+    tool = plan_tool.PlanTool()
+    await tool.execute("set", steps=["list chores", "edit chore 7", "add a chore"])
+    said = await tool.execute("set", acts=[2, 3])
+    assert "Steps unchanged" in said and "2, 3" in said
+    assert plan.steps == ["list chores", "edit chore 7", "add a chore"] and plan.acts == {2, 3}
+    await tool.execute("run", step=2)
+    assert seen[-1] == {2, 3}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_change_is_named_when_the_answer_is_due():
+    # 2026-11-29: a read-only step's edit was refused and the planner told the
+    # person the chores were split anyway.
+    out = {1: {"text": "7 chores", "by": "qwen", "tools": ["exec"]},
+           2: {"text": "Done, chore 7 renamed.", "by": "qwen", "tools": ["exec"],
+               "refused": ["chores.edit_recurring_chore"]}}
+
+    async def run(k):
+        return out[k]
+    plan = plan_tool.TurnPlan(spec=_spec(), executor=run)
+    plan_tool.begin(plan)
+    tool = plan_tool.PlanTool()
+    await tool.execute("set", steps=["list", "edit"])
+    await tool.execute("run", step=1)
+    last = await tool.execute("run", step=2)
+    assert "NOT MADE" in last and "chores.edit_recurring_chore" in last
+    # Marked done by hand, it is still not made.
+    await tool.execute("set", steps=["list", "edit", "report"])
+    await tool.execute("run", step=1)
+    await tool.execute("run", step=2)
+    said = await tool.execute("done", step=2, note="I'll do it directly")
+    assert "has not been made" in said
+    end = await tool.execute("done", step=3, note="told them")
+    assert "NOT MADE" in end
+    # And once a run with the step in acts goes through, it is no longer named.
+    out[2] = {"text": "chore 7 renamed", "by": "qwen", "tools": ["exec"], "refused": []}
+    await tool.execute("set", acts=[2])
+    end = await tool.execute("run", step=2)
+    assert "NOT MADE" not in end
+
+
+@pytest.mark.asyncio
 async def test_with_no_spec_the_plan_grows_the_run_in_progress():
     run_spec = _spec(40)
     token = R.CURRENT_RUN_SPEC.set(run_spec)

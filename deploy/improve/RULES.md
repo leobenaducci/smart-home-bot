@@ -22,7 +22,10 @@ work around it. The rest are yours to keep, and the person reviews them.
 6. A change to code comes with the test that shows it works — new or changed
    **[enforced]**. It should fail without the fix; say whether you saw it fail.
 7. The suites of what changed pass, run on exactly the change being committed
-   **[enforced: `improve test`]**. Edited after the run, it runs again.
+   **[enforced: `improve test`]**. Edited after the run, it runs again. For the
+   assistant (`services/nanobot/`) that is `tests/household` plus every test file
+   the change touches: upstream's whole tree is red on this machine before any
+   change, so a fix to an upstream file brings or edits the test that shows it.
 8. After a rebase onto a checkout that moved on, the combination is tested again
    before it is published **[enforced]**.
 9. One change, measured, then the next: a commit does one thing.

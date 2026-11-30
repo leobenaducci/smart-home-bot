@@ -5,6 +5,8 @@
     ./home-stack improve collect --days 7        the last seven days
     ./home-stack improve collect --no-model      without the local model's name pass
     ./home-stack improve inbox                   what the inbox holds, by signal
+    ./home-stack improve review                  yesterday, written up on the local model (2am timer)
+    ./home-stack improve review --no-model       the same, code only
     ./home-stack improve repos                   where a fix may be made: this stack and its plugins
     ./home-stack improve start <id> <repo>       a worktree on improve/<id> for request <id>
     ./home-stack improve commit <id> <repo> -m   commit the fix there, after the checks
@@ -41,6 +43,7 @@ import work as W  # noqa: E402
 import ship as S  # noqa: E402
 import checks as K  # noqa: E402
 import measure as M  # noqa: E402
+import review as RV  # noqa: E402
 
 TEXT_FIELDS = ("request", "answer", "next", "feedback")
 
@@ -130,19 +133,7 @@ def cmd_collect(args) -> int:
         (today - timedelta(days=i)).isoformat() for i in range(args.days, 0, -1)]
     total = 0
     for day in days:
-        eps = C.collect(state, day, tz=tz, sample=args.sample)
-        out = []
-        for ep in eps:
-            ep = dict(ep, who=pseudonym(ep.pop("login"), key))
-            clean = red.episode(ep, TEXT_FIELDS)
-            if clean is not None:
-                out.append(clean)
-        path = d / "inbox" / f"{day}.jsonl"
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in out),
-                       encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        tmp.replace(path)
+        out = collect_day(state, d, day, tz, args.sample, red, key)
         sig = Counter(s for e in out for s in e["signals"])
         print(f"  {day}: {len(out)} episode(s)"
               + (f", {sum(1 for e in out if e.get('sampled'))} sampled" if out else "")
@@ -155,6 +146,79 @@ def cmd_collect(args) -> int:
     # a fix may go today.
     RP.write(d, RP.discover(cfg))
     return 0
+
+
+def collect_day(state: Path, d: Path, day: str, tz, sample: float, red, key: bytes) -> list[dict]:
+    """One day's episodes, redacted, written to the inbox and returned."""
+    out = []
+    for ep in C.collect(state, day, tz=tz, sample=sample):
+        ep = dict(ep, who=pseudonym(ep.pop("login"), key))
+        clean = red.episode(ep, TEXT_FIELDS)
+        if clean is not None:
+            out.append(clean)
+    path = d / "inbox" / f"{day}.jsonl"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in out),
+                   encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+    return out
+
+
+def cmd_review(args) -> int:
+    """Yesterday's turns: collected and redacted as `collect` does, then written
+    up by the Programmer's local model (review.py), or code only."""
+    cfg = live_config()
+    state = Path((cfg.get("paths") or {}).get("state") or "/var/lib/home-stack/state")
+    tz = ZoneInfo((cfg.get("site") or {}).get("timezone") or "UTC")
+    d = improve_dir(cfg)
+    key = salt(d)
+    red = R.Redactor(R.harvest(cfg, state), key, sanitize=R.sanitizer(),
+                     names_model=None if args.no_model else names_model(cfg))
+    day = args.day or (datetime.now(tz).date() - timedelta(days=1)).isoformat()
+    eps = collect_day(state, d, day, tz, 0.0, red, key)
+    model = None
+    if not args.no_model:
+        import deploy  # noqa: PLC0415
+        model = RV.local_model(Path.home() / ".config" / "home-stack" / "opencode-providers.env",
+                               deploy.OPENCODE_FALLBACK_PORT, deploy.OMP_MODEL_ID)
+        if model is None:
+            print("  note: no key for the Programmer's local model; code only")
+    lang = str((cfg.get("locale") or {}).get("default") or "en")
+    rep = RV.review(eps, state, model, lang)
+    if args.dry_run:
+        print(RV.markdown(day, rep))
+        return 0
+    path = RV.write(d, day, rep)
+    print(f"review of {day}: {rep['flagged']} flagged, {len(rep['issues'])} issue(s), "
+          f"{rep['source']} -> {path}")
+    login = RV.recipient(cfg)
+    if not login:
+        print("  not sent: assistant.improve.review.to names nobody")
+        return 0
+    if not rep["issues"] and not args.send_quiet:
+        print("  nothing to send: a quiet day")
+        return 0
+    import deploy  # noqa: PLC0415
+    secret = _env_value(Path(deploy.SECRETS), "PROXY_SHARED_SECRET")
+    port = int(((cfg.get("services") or {}).get("home-core") or {}).get("port") or 0)
+    if not secret or not port:
+        print("  not sent: no portal port or proxy secret")
+        return 1
+    today = datetime.now(tz).date().isoformat()
+    filed = RV.deliver(day, today, rep, login, RV.portal(port, secret, login), path)
+    print(f"  sent to the chat, {filed} fix request(s) filed")
+    return 0
+
+
+def _env_value(path: Path, key: str) -> str:
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return ""
 
 
 def cmd_repos(args) -> int:
@@ -401,6 +465,12 @@ def main(argv: list[str] | None = None) -> int:
     i = sub.add_parser("inbox", help="what the inbox holds")
     i.add_argument("--days", type=int, default=14)
     i.set_defaults(func=cmd_inbox)
+    rv = sub.add_parser("review", help="yesterday, written up as issues (the 2am timer)")
+    rv.add_argument("--day", help="YYYY-MM-DD, the house's local day (default: yesterday)")
+    rv.add_argument("--no-model", action="store_true", help="code only")
+    rv.add_argument("--send-quiet", action="store_true", help="send even when nothing was flagged")
+    rv.add_argument("--dry-run", action="store_true", help="print the report instead of saving it (the inbox is still refreshed)")
+    rv.set_defaults(func=cmd_review)
     r = sub.add_parser("repos", help="where a fix may be made")
     r.set_defaults(func=cmd_repos)
     s = sub.add_parser("start", help="a worktree for a fix request")
