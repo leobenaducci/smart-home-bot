@@ -46,14 +46,12 @@ RUN useradd -m -u 1000 -s /bin/bash nanobot && \
 WORKDIR /app
 
 # Python dependencies from pyproject alone (cached until it changes), plus the
-# household's extras: paho-mqtt (mqtt channel), smbprotocol (file share),
-# pandas (documents), brotli >= 1.2.1 (CVE floor the fork states),
-# websocket-client (the home-assistant skill's device registry) and reportlab
-# (the document skill's fallback): fork dependencies v0.4.1 dropped.
+# household's extras, listed (with why) in docker/household/requirements.txt:
+# fork dependencies v0.4.1 dropped. The stack's installer reads the same file.
 COPY pyproject.toml ./
+COPY docker/household/requirements.txt ./household-requirements.txt
 RUN uv pip install --system --no-cache -r pyproject.toml && \
-    uv pip install --system --no-cache paho-mqtt smbprotocol pandas "brotli>=1.2.1" \
-        "websocket-client>=1.9.0,<2.0.0" "reportlab>=4.0.0,<5.0.0"
+    uv pip install --system --no-cache -r household-requirements.txt
 
 # pi (pi.dev) for the harness, pinned by its lockfile; never phones home.
 ENV PI_HOME=/opt/pi PI_TELEMETRY=0 PI_OFFLINE=1
