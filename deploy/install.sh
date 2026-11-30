@@ -680,6 +680,42 @@ OC_PY
     return 0
 }
 
+# What the Programmer's commit gate runs nanobot's tests with: this checkout's
+# .venv (deploy/improve/checks.py, `improve test`). The assistant itself runs in
+# its image and never needs these here -- but without them every nanobot fix
+# the Programmer makes is refused on an ImportError (rapidfuzz, setproctitle),
+# which reads as the fix being wrong. The lists are nanobot's own: its
+# pyproject's dependencies plus the `dev` extra (pytest and friends), and the
+# household's extras in docker/household/requirements.txt, which the image
+# installs from too -- so a dependency added to either arrives here on the next
+# install without this file changing.
+setup_nanobot_test_deps() {
+    local pyproject="$ROOT/services/nanobot/pyproject.toml"
+    [ -f "$pyproject" ] || return 0
+    local reqs; reqs="$(mktemp)"
+    if ! "$VENV/bin/python" - "$pyproject" > "$reqs" 2>/dev/null <<'PY'
+import sys, tomllib
+project = tomllib.load(open(sys.argv[1], "rb"))["project"]
+deps = list(project.get("dependencies", []))
+deps += project.get("optional-dependencies", {}).get("dev", [])
+print("\n".join(deps))
+PY
+    then
+        rm -f "$reqs"
+        warn "could not read nanobot's dependencies (the .venv needs Python 3.11+)"
+        return 0
+    fi
+    local extras="$ROOT/services/nanobot/docker/household/requirements.txt"
+    [ -f "$extras" ] && printf -- '-r %s\n' "$extras" >> "$reqs"
+    if "$VENV/bin/pip" install --quiet -r "$reqs" >/dev/null 2>&1; then
+        ok "nanobot's test dependencies installed (the Programmer's commit gate)"
+    else
+        warn "nanobot's test dependencies did not install; \`improve test\` will refuse nanobot fixes"
+        note "  retry: ./home-stack install --opencode"
+    fi
+    rm -f "$reqs"
+}
+
 setup_opencode() {
     step "opencode (the Programmer profession)"
     [ -f "$CONFIG" ] || die "config/home-stack.yml does not exist; run without --opencode first"
@@ -714,6 +750,8 @@ setup_opencode() {
         note "  then re-run ./home-stack install --opencode"
         return 0
     fi
+
+    setup_nanobot_test_deps
 
     local cfgroot="${XDG_CONFIG_HOME:-$HOME/.config}"
     local dest="$cfgroot/systemd/user"
