@@ -211,35 +211,41 @@ def _covers(asked: list[str], have: set[str]) -> bool:
     return bool(asked) and all(any(_same_word(w, h) for h in have) for w in asked)
 
 
-def resolve(devices: list[dict], name: str) -> dict:
-    """One device by id, name or alias -- accents and case ignored -- or an
-    error listing the candidates. Only devices someone accepted.
-
-    Exact names first, then a name containing what was asked, then the words:
-    every word asked has to be in the device's name, aliases, room or kind
-    ("office light" -> "Luz de Oficina" in Oficina), translated and forgiving
-    of a typo. A device that the name alone covers beats one that needed its
-    room. Never a guess between equals: several matches is an error naming
-    them."""
+def candidates(devices: list[dict], name: str) -> list[dict]:
+    """Every device *name* could mean, as people say it -- accents and case
+    ignored. Exact id, name or alias first; then a name containing what was
+    asked; then the words: every word asked has to be in the device's name,
+    aliases, room or kind ("office light" -> "Luz de Oficina" in Oficina),
+    translated and forgiving of a typo, and a device that the name alone
+    covers beats one that needed its room. `set` wants one of these and `find`
+    lists them all, so the two can never disagree about what a name means."""
     want = fold(name)
     if not want:
+        return []
+    exact = [d for d in devices if want in {fold(d["id"]), fold(d["name"]), *map(fold, d.get("aliases", []))}]
+    if exact:
+        return exact
+    pool = [d for d in devices if want in fold(d["name"]) or
+            any(want in fold(a) for a in d.get("aliases", []))]
+    if pool:
+        return pool
+    asked = words(name)
+    by_name, by_place = [], []
+    for d in devices:
+        own = set(words(d["name"])).union(*(words(a) for a in d.get("aliases", [])))
+        if _covers(asked, own):
+            by_name.append(d)
+        elif _covers(asked, own | set(words(d.get("room") or "")) | KIND_WORDS.get(d.get("kind"), set())):
+            by_place.append(d)
+    return by_name or by_place
+
+
+def resolve(devices: list[dict], name: str) -> dict:
+    """One device for *name* (see `candidates`), or an error listing the
+    candidates. Only devices someone accepted. Never a guess between equals."""
+    if not fold(name):
         raise ActionError("name a device")
-    active = [d for d in devices if d.get("status") == "active"]
-    exact = [d for d in active if want in {fold(d["id"]), fold(d["name"]), *map(fold, d.get("aliases", []))}]
-    if len(exact) == 1:
-        return exact[0]
-    pool = exact or [d for d in active if want in fold(d["name"]) or
-                     any(want in fold(a) for a in d.get("aliases", []))]
-    if not pool:
-        asked = words(name)
-        by_name, by_place = [], []
-        for d in active:
-            own = set(words(d["name"])).union(*(words(a) for a in d.get("aliases", [])))
-            if _covers(asked, own):
-                by_name.append(d)
-            elif _covers(asked, own | set(words(d.get("room") or "")) | KIND_WORDS.get(d.get("kind"), set())):
-                by_place.append(d)
-        pool = by_name or by_place
+    pool = candidates([d for d in devices if d.get("status") == "active"], name)
     if len(pool) == 1:
         return pool[0]
     if not pool:

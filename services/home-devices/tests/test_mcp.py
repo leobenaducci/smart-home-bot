@@ -289,3 +289,18 @@ def test_each_item_of_do_names_its_fields():
     item = next(t for t in TOOLS if t["name"] == "set")["inputSchema"]["properties"]["do"]["items"]
     assert {"device", "room", "action", "value"} <= set(item["properties"])
     assert item["required"] == ["action"]
+
+
+def test_find_reads_a_name_as_people_say_it_like_set_does(tmp_path):
+    """`find` with a query that only `set` could read sent the model searching
+    again and then to Home Assistant (2026-12-01)."""
+    async def scenario(c):
+        out, _ = await call(c, "find", {"query": "office light"})
+        assert [d["name"] for d in out["devices"]] == ["Oficina Tomi"]
+        out, _ = await call(c, "find", {"query": "luz de la oficina"})
+        assert [d["name"] for d in out["devices"]] == ["Oficina Tomi"]
+        out, _ = await call(c, "find", {"query": "Oficina"})
+        assert [d["name"] for d in out["devices"]] == ["Oficina Tomi"]
+        out, _ = await call(c, "find", {"query": "kitchen fan"})
+        assert out["devices"] == []
+    run(tmp_path, scenario)

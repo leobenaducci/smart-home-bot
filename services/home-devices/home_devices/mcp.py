@@ -67,7 +67,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Text in the name, e.g. 'lamp'"},
+                "query": {"type": "string", "description": "A device as people say it, read the same way `set` reads a name: 'lamp', 'office light', 'el ventilador de la pieza'"},
                 "room": {"type": "string"},
                 "floor": {"type": "string", "description": "A floor's name, as `floors` lists them"},
                 "near": {"type": "string", "description": "A label on the plan or a device name; sorts by distance"},
@@ -292,9 +292,10 @@ class McpServer:
         if kind:
             active = [d for d in active if d["kind"] == kind]
         if query:
-            q = control.fold(query)
-            active = [d for d in active if q in control.fold(d["name"]) or
-                      any(q in control.fold(a) for a in d.get("aliases", []))]
+            # The same reading `set` gives a name: "ventilador de la pieza"
+            # used to find nothing here while `set` switched it, and the model
+            # searched again and drifted to Home Assistant (2026-12-01).
+            active = control.candidates(active, query)
         if near:
             matched, points = places.references(views, near)
             ranked = [(dist, d) for d in active if (dist := places.nearest(d, points)) is not None
