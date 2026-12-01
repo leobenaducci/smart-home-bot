@@ -2202,8 +2202,8 @@ def _offers_fallback(turn):
     # Not on Alfred himself: a fix request's turns end with a question of their
     # own -- "shall I apply it?", "shall I publish?" -- and «Publish to master»
     # under an investigation offered the one step it must not take yet.
-    if turn.get('project') == IMPROVE_PROJECT:
-        return ''
+    if turn.get('project') in (IMPROVE_PROJECT, HOUSE_PROJECT):
+        return ''   # nothing to publish: no branch behind either
     text = (turn.get('text') or '').rstrip()
     if not text or ':::' in text:
         return ''
@@ -4644,6 +4644,11 @@ def chat_projects():
     if IMPROVE_DIR and _opencode_url(session['user']):
         projects.insert(0, {'slug': IMPROVE_PROJECT, 'name': t('improve.project_name'),
                             'special': True})
+    # Beside it, for the same people: Alfred's work on the house, not on code.
+    if _opencode_url(session['user']):
+        at = 1 if projects and projects[0]['slug'] == IMPROVE_PROJECT else 0
+        projects.insert(at, {'slug': HOUSE_PROJECT, 'name': t('chat.house_project_name'),
+                             'special': True})
     return jsonify(projects=projects)
 
 
@@ -6472,6 +6477,11 @@ def _nanobot_for(username):
 # worktrees -- rather than one of the code broker's projects. A fix request's
 # conversation is always on it.
 IMPROVE_PROJECT = 'alfred-self'
+# Alfred's work on the house rather than on code: adding a printer, checking
+# the lights or the Zigbee network, something done through the MCP servers. No
+# repository is behind it, so it is built in like the one above rather than a
+# registry row, and its conversations are told to stay out of checkouts.
+HOUSE_PROJECT = 'alfred-house'
 
 
 def _improve_block(username):
@@ -6537,6 +6547,14 @@ def _project_block(project, username=None):
         return ''
     if project == IMPROVE_PROJECT:
         return _improve_block(username) if IMPROVE_DIR else ''
+    if project == HOUSE_PROJECT:
+        return ('[The project this conversation is about]\n'
+                'None of the code projects: this conversation is work on the house '
+                'with your own tools -- its devices, printers and network, and the '
+                'MCP servers you can reach. Do not `checkout` a project or change '
+                'any repository, your own included. If the job turns out to need a '
+                'code change, say so and suggest a fix request instead. Look before '
+                'you change anything, and change only what was asked for.')
     return (f'[The project this conversation is about]\n'
             f'It is `{project}`. When you are asked to change "this app" or '
             f'"the project", that is the one: `checkout("{project}")` before '

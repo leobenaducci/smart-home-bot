@@ -214,8 +214,9 @@ print("\nthe special project: Alfred himself")
 A.PROJECT_SPACES = ("programmer",)
 A._projects_visible_to = lambda login: [{"slug": "fracciones", "name": "Fracciones"}]
 lst = coder.get("/chat/projects?space=programmer").get_json()["projects"]
-check("it is first in the Programmer's selector", lst[0]["slug"] == "alfred-self"
-      and lst[0].get("special") and lst[1]["slug"] == "fracciones", lst)
+check("it is first in the Programmer's list, then the house, then the registry",
+      [p["slug"] for p in lst] == ["alfred-self", "alfred-house", "fracciones"]
+      and lst[0].get("special") and lst[1].get("special"), lst)
 check("and only for somebody whose Programmer can reach the tool",
       [p["slug"] for p in other.get("/chat/projects?space=programmer").get_json()["projects"]]
       == ["fracciones"])

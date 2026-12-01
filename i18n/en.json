@@ -975,6 +975,7 @@
   "chat.project_no_conversations": "No conversations yet.",
   "chat.project_registry_empty": "No projects yet. Add one in 📁 Projects to start a conversation.",
   "chat.project_pick_first": "Every conversation here is about a project: start one with + New beside the project in the history.",
+  "chat.house_project_name": "🏠 Alfred (the house)",
   "chat.reply": "Reply",
   "chat.reply_you": "You",
   "chat.replying_to": "Replying to",
