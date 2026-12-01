@@ -275,6 +275,21 @@ try:
     check("and the turn ends aborted, the cancelled command shown failed",
           frames and frames[-1].get("status") == "aborted" and frames[-2].get("error") is True, frames)
     check("abort with nothing running says so", call("POST", "/v1/abort", {"key": "conv-c"})[1] == {"ok": False})
+
+    print("\na turn stopped as stuck does not resume the loop it was stopped for")
+    call("POST", "/v1/turn", {"key": "conv-c", "text": "after a plain stop"}, stream=True)
+    argv = [json.loads(line)["argv"] for line in FAKE_LOG.read_text().splitlines()]
+    started = len(argv)
+    check("an abort marked fresh_next is accepted",
+          "ok" in call("POST", "/v1/abort", {"key": "conv-c", "fresh_next": True})[1])
+    call("POST", "/v1/turn", {"key": "conv-c", "text": "start over"}, stream=True)
+    argv = [json.loads(line)["argv"] for line in FAKE_LOG.read_text().splitlines()]
+    check("the next turn starts a new omp", len(argv) == started + 1, argv[started:])
+    check("and it does not --continue the stuck session", "--continue" not in argv[-1], argv[-1])
+    sdir = Path(argv[-1][argv[-1].index("--session-dir") + 1])
+    check("the stuck session is kept aside, not deleted", any((sdir / "stale").glob("*/*.jsonl")),
+          list(sdir.rglob("*")))
+    check("the marker is gone, so the turn after resumes normally", not (sdir / "start-fresh").exists())
     check("no password, no turn",
           call("POST", "/v1/turn", {"key": "k", "text": "x"}, auth="Basic " + base64.b64encode(b"omp:no").decode())[0]
           == 401)

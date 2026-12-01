@@ -20,7 +20,8 @@ cleanly. Go turns stay on OpenCode -- see docs/opencode-programmer.md.
 API (basic auth, user `omp`, password OMP_SERVE_PASSWORD):
   POST /v1/turn   {key, text}  -> NDJSON, one normalised frame a line, ending
                                   with {"type": "end", "status": ...}
-  POST /v1/abort  {key}        -> {"ok": bool}
+  POST /v1/abort  {key, [fresh_next]} -> {"ok": bool}; with fresh_next the
+                                  conversation's next turn starts a new session
   GET  /v1/last?key=           -> {"text": str, "busy": bool}
   GET  /v1/health              -> {"healthy": true, "children": n}
 
@@ -280,6 +281,44 @@ children: dict[str, Child] = {}
 children_lock = threading.Lock()
 
 
+STALE = "start-fresh"  # marker: the next turn of this key starts a new session
+
+
+def mark_stale(key: str) -> None:
+    """The portal stopped this conversation's turn as stuck (a call repeated,
+    going nowhere). Resuming that session hands the model the very loop it
+    was stopped for: it resumed and ran the same grep on the next turn, twice
+    (2026-12-01). On disk, so it holds across a restart of either side."""
+    d = _key_dir(key)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / STALE).write_text(str(int(time.time())), encoding="utf-8")
+
+
+def retire_if_stale(key: str) -> bool:
+    """Before a turn: a key marked stale has its process stopped and its
+    session moved aside (kept, under stale/<when>/, for reading what went
+    wrong), so omp starts without --continue. A busy process is left alone --
+    the turn it is running decides nothing -- and the marker waits."""
+    d = _key_dir(key)
+    marker = d / STALE
+    if not marker.exists():
+        return False
+    with children_lock:
+        c = children.get(key)
+        if c is not None and c.busy:
+            return False
+        if c is not None:
+            children.pop(key, None)
+            c.stop()
+    aside = d / "stale" / time.strftime("%Y%m%d-%H%M%S")
+    aside.mkdir(parents=True, exist_ok=True)
+    for f in list(d.glob("*.jsonl")) + [p for p in d.iterdir() if p.is_dir() and p.name != "stale"]:
+        f.rename(aside / f.name)
+    marker.unlink()
+    log(f"omp session for {key[:40]} set aside as stuck; the next turn starts fresh")
+    return True
+
+
 def child_for(key: str, start: bool = True) -> Child | None:
     with children_lock:
         c = children.get(key)
@@ -357,6 +396,8 @@ class Handler(BaseHTTPRequestHandler):
         if not key:
             return self._json(400, {"error": "a key is required"})
         if url.path == "/v1/abort":
+            if body.get("fresh_next"):
+                mark_stale(key)
             c = child_for(key, start=False)
             if c is not None and c.busy:
                 c.send({"type": "abort"})
@@ -370,6 +411,7 @@ class Handler(BaseHTTPRequestHandler):
         if not text.strip():
             return self._json(400, {"error": "nothing to say"})
         try:
+            retire_if_stale(key)
             c = child_for(key)
         except OSError as e:
             return self._json(503, {"error": f"omp would not start: {e}"})

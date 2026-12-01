@@ -7430,6 +7430,17 @@ def _opencode_seen(key, set_ms=None):
         conn.close()
 
 
+def _opencode_seen_forget(key):
+    """Forget what engine key *key* was told, so its next turn is handed the
+    whole conversation, as for a session new to it."""
+    conn = _opencode_conn()
+    try:
+        conn.execute('DELETE FROM seen WHERE key = ?', (key,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _improve_request_of(username, conv):
     """The fix request whose conversation *conv* is, or None."""
     if not conv or not os.path.exists(IMPROVE_DB_PATH):
@@ -7758,7 +7769,14 @@ def _local_failed(turn, base, why, reason):
     not out -- the "Retry on OpenCode Go" button, which is the asking."""
     username = turn['user']
     if turn.get('harness') == 'omp':
-        _omp_abort(_omp_url(username), turn.get('oc_key') or turn['chat_id'])
+        # A resumed session hands the model the very loop it was stopped for:
+        # it came back and ran the same grep again, twice (2026-12-01). So the
+        # next local turn starts a new omp session, and -- forgetting what omp
+        # was told -- is handed the conversation as text, without the loop.
+        _omp_abort(_omp_url(username), turn.get('oc_key') or turn['chat_id'], fresh_next=True)
+        conv, _space = _chat_id_conv(turn['chat_id'].split(':'))
+        if conv:
+            _opencode_seen_forget(f'{username}:{conv}:omp')
     else:
         _opencode_abort(base, turn.get('oc_key') or turn['chat_id'])
     app.logger.warning('opencode: the local model failed a turn for %s: %s', username, why)
@@ -9285,13 +9303,16 @@ def _omp_up(base):
     return ok
 
 
-def _omp_abort(base, key):
+def _omp_abort(base, key, fresh_next=False):
     """Stop the omp turn running for *key*. Closing the stream does not: omp-serve
-    lets a turn the portal stopped listening to finish, like opencode does."""
+    lets a turn the portal stopped listening to finish, like opencode does.
+    *fresh_next*: the turn was stopped as stuck, and the conversation's next
+    local turn starts a new omp session instead of resuming that one."""
     if not base:
         return
+    body = {'key': key, 'fresh_next': True} if fresh_next else {'key': key}
     try:
-        requests.post(f'{base}/v1/abort', json={'key': key}, auth=_omp_auth(), timeout=5)
+        requests.post(f'{base}/v1/abort', json=body, auth=_omp_auth(), timeout=5)
     except Exception as e:                             # noqa: BLE001
         app.logger.info('omp: could not abort %s: %s', key, e)
 
