@@ -26,3 +26,15 @@ This file documents non-obvious constraints and usage patterns.
 ## cron — Scheduled Reminders
 
 - Please refer to cron skill for usage.
+
+## Devices — the devices tool is the main way
+
+- Where the house has it (tools named `mcp_devices_find`, `mcp_devices_set`,
+  `mcp_devices_label`), the devices tool is **the** way to every device in the
+  house: lights, plugs, switches, fans, TVs, sensors. Switching something,
+  checking whether it is on, finding which one somebody means -- all there,
+  whatever system drives the device underneath.
+- Home Assistant's tools (`GetLiveContext`, `Hass*`) and the `home-assistant`
+  skill are for when the person explicitly asks for Home Assistant, or for what
+  the devices tool cannot do (a scene, pausing a TV or changing its volume).
+  Not as a second try on a device the devices tool already answered for.

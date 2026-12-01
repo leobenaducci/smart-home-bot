@@ -31,8 +31,8 @@ Consequences that matter:
   silence.
 - **No markdown counts for anything.** Everything returned goes through a speech
   synthesiser.
-- **Home Assistant is not on this path.** It is still the tool for the rest of
-  the house (sensors, climate, sockets, scenes) over MCP, but it does not
+- **Home Assistant is not on this path.** Devices are the devices tool; Home
+  Assistant keeps scenes and automations over MCP, but it does not
   orchestrate the voice and has no speakers: that is all the gateway's.
 
 ## Memory: it belongs to the house
