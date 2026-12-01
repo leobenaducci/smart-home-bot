@@ -32,33 +32,14 @@ def check(name, ok, why=""):
         failures.append(name)
 
 
-# --- the choice is known before the list arrives ----------------------------
+# --- the project is the conversation's, never a remembered choice -----------
+# The selector, its remembered choice and its race are gone (2026-12-01): a
+# conversation belongs to one project, started from that project's heading.
+# test_conversation_project.py pins the new behaviour.
 
-setup = re.search(r'if \(projectSel\) \{(.*?)\n  \}', src, re.S)
-check("the selector has a setup block", bool(setup),
-      "if (projectSel) { ... } is gone or reshaped; the checks below are blind")
-
-if setup:
-    body = setup.group(1)
-    read_at = body.find("localStorage.getItem('programador-project')")
-    load_at = body.find("loadProjects()")
-    check("the remembered project is read in the setup block", read_at >= 0,
-          "nothing restores it before the fetch, so the first message after a "
-          "page load is sent with no project")
-    check("and read before loadProjects() is called",
-          read_at >= 0 and load_at >= 0 and read_at < load_at,
-          "restoring it inside or after the fetch is the race this fixes")
-
-# The list handler still has to survive a slug whose project is gone, and still
-# has to pick the only project there is.
-check("a remembered slug that matched nothing is forgotten",
-      "removeItem('programador-project')" in src and re.search(
-          r'saved && !matched', src) is not None,
-      "a deleted project stays selected and is sent on every turn")
-check("the sole project is chosen when nothing is remembered",
-      re.search(r'!saved && list\.length === 1', src) is not None,
-      "a person with one project still has to pick it before being understood")
-
+check("no remembered project chooses the next conversation's",
+      "getItem('programador-project')" not in src,
+      "a remembered default is what made one conversation drift between projects")
 
 # --- and the controls are actually on screen --------------------------------
 
@@ -68,7 +49,7 @@ check("the Programmer controls are wrapped", 'id="project-bar"' in src,
 bar = re.search(r'<div id="project-bar">(.*?)</div>', src, re.S)
 check("the wrapper holds all three controls",
       bool(bar) and all(x in bar.group(1) for x in
-                        ('id="project-sel"', 'id="project-btn"',
+                        ('id="project-label"', 'id="project-btn"',
                          'id="credential-btn"')),
       "one left outside the wrapper is the one that gets clipped")
 

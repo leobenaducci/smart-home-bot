@@ -78,7 +78,8 @@ r = post(role="user", text="arreglá el login", ts=T0, conv=T0, space=SPACE, pro
 check("accepted", r.status_code == 200, r.status_code)
 check("filed with the project", stored()[-1].get("project") == "web-app", stored()[-1])
 
-post(role="user", text="y el registro", ts=T0 + 1000, conv=T0, space=SPACE,
+# A conversation of its own: in T0 the conversation's project now wins anyway.
+post(role="user", text="y el registro", ts=T0 + 1000, conv=T0 + 1000, space=SPACE,
      project="../../etc")
 check("a value that is not a slug is not filed", "project" not in stored()[-1], stored()[-1])
 
@@ -95,15 +96,18 @@ check("the reply carries it", stored()[-1].get("project") == "web-app", stored()
 # The page often files the same reply first, with no project; the server's
 # copy is a duplicate then, and its project must not go with it.
 # Now, not T0: the dedup window is about wall-clock time, and the turn files with time.time().
-post(role="bot", text="Ahora el registro también.", ts=int(time.time() * 1000), conv=T0,
+# In a conversation of its own, not yet stamped: in T0 the page's copy would
+# already be filed under T0's project.
+TD = T0 + 2000
+post(role="bot", text="Ahora el registro también.", ts=int(time.time() * 1000), conv=TD,
      space=SPACE)
-turn = A._turn_new(USER, "homeweb:x", DAY, T0, SPACE, project="api")
+turn = A._turn_new(USER, "homeweb:x", DAY, TD, SPACE, project="api")
 turn["text"] = "Ahora el registro también."
 A._turn_deliver(turn)
 last = stored()[-1]
 check("a duplicate's project lands on the page's copy",
       last.get("text") == "Ahora el registro también." and last.get("project") == "api"
-      and last.get("conv") == T0, last)
+      and last.get("conv") == TD, last)
 check("and it was not filed twice",
       sum(m.get("text") == "Ahora el registro también." for m in stored()) == 1)
 
@@ -113,29 +117,56 @@ A._turn_deliver(other)
 check("a space with no selector files no project",
       "project" not in A.load_user_history(USER, DAY, "designer")[-1])
 
-print("\nthe page restores it and asks before a switch")
+print("\na conversation belongs to one project for good")
+T1 = T0 + 600000
+post(role="user", text="empecemos con la api", ts=T1, conv=T1, space=SPACE, project="api")
+post(role="user", text="ahora el front", ts=T1 + 1000, conv=T1, space=SPACE, project="web-app")
+check("a later message naming another project is filed under the conversation's",
+      stored()[-1].get("project") == "api", stored()[-1])
+with A.app.test_request_context():
+    A.session["user"] = USER
+    check("  for a started conversation", A._valid_project(
+        {"conv": T1, "project": "web-app"}, SPACE) == "api")
+    check("  and a new conversation takes the one it is started with", A._valid_project(
+        {"conv": T1 + 999999, "project": "web-app"}, SPACE) == "web-app")
+
+print("\nthe history lists each conversation's project")
+with A.app.test_request_context(f"/chat/sessions?space={SPACE}"):
+    A.session["user"] = USER
+    out = A.chat_sessions().get_json()["sessions"]
+by_start = {s["start"]: s for s in out}
+check("the conversation started on api is listed under api",
+      by_start.get(T1, {}).get("project") == "api", by_start.get(T1))
+check("and the first one under web-app", by_start.get(T0, {}).get("project") == "web-app",
+      by_start.get(T0))
+
+print("\nthe page: grouped by project, no switching, + New per project")
 src = open(os.path.join(SRC, "templates", "chat.html"), encoding="utf-8").read()
 check("persistMsg sends the project",
       re.search(r"project: role === 'user' \? activeProject\(\) : null", src) is not None)
 check("painting a conversation restores its project",
       re.search(r"function markFixConversation[\s\S]*?applyConversationProject\(msgs\);\n  \}",
                 src) is not None)
-check("the newest stamp wins",
-      re.search(r"for \(var i = \(msgs \|\| \[\]\)\.length - 1; i >= 0; i--\)", src) is not None)
-check("the loaded list prefers the conversation's project over localStorage",
-      "if (convMatched) projectSel.value = convProject;" in src)
-change = re.search(r"projectSel\.addEventListener\('change', function\(\) \{([\s\S]*?)\n    \}\);",
-                   src)
-check("a switch mid-conversation asks first",
-      bool(change) and "window.confirm" in change.group(1)
-      and "projectSel.value = convProject" in change.group(1),
-      "a cancelled confirm has to put the conversation's project back")
-check("a repaint does not undo a confirmed switch", "appliedProjectKey" in src)
-# Staged into the build context in the image, at the repository root on a checkout.
+check("the first stamp is the conversation's, as on the server",
+      re.search(r"for \(var i = 0; i < \(msgs \|\| \[\]\)\.length; i\+\+\)", src) is not None)
+check("there is no project selector to switch with",
+      'id="project-sel"' not in src and "projectSel" not in src
+      and "project_switch_confirm" not in src)
+check("the header names the conversation's project", 'id="project-label"' in src)
+check("the sidebar groups by project", "function paintProjectGroups" in src
+      and "if (HAS_PROJECTS) { paintProjectGroups(sessions); return; }" in src)
+check("each project heading starts its own conversations", "startNewChat(slug);" in src)
+check("the space-wide + New is hidden where conversations have projects",
+      '<button id="new-chat-btn"{% if has_projects %} hidden{% endif %}>' in src)
+check("a conversation with no project cannot be started",
+      "if (needsProject()) {" in src)
+check("nothing remembers a project for the next conversation",
+      "getItem('programador-project')" not in src)
 CATALOGUE = next(p for p in (os.path.join(SRC, "i18n", "en.json"),
                              os.path.join(SRC, "..", "..", "..", "i18n", "en.json"))
                  if os.path.exists(p))
-for key in ("chat.project_switch_confirm", "chat.project_none"):
+for key in ("chat.project_none", "chat.project_new_hint", "chat.project_no_conversations",
+            "chat.project_registry_empty", "chat.project_pick_first"):
     check(f"{key} is in en.json",
           f'"{key}"' in open(CATALOGUE, encoding="utf-8").read())
 
