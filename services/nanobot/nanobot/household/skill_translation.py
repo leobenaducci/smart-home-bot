@@ -21,6 +21,7 @@ import asyncio
 import base64 as _base64
 import dataclasses
 import json as _json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,44 @@ from nanobot.household.text_calls import (
 )
 from nanobot.providers.base import LLMResponse, ToolCallRequest
 from nanobot.utils.homeweb_chat_id import is_third_party_session, is_whatsapp_session
+
+
+# Skills the model may reach only when the person asked for them by name, and
+# only where another tool covers the same ground (the tool named second). Home
+# Assistant holds a second copy of the house's devices under its own names;
+# with the devices tool in the turn, a detour there unasked costs a round trip
+# and answers about somebody else's names for the same lamps. The household
+# asked for this on 2026-12-01 after the model kept reaching for it anyway,
+# against a description that said not to.
+ASKED_FOR_BY_NAME = {
+    # "HA" in capitals only: lower-case "ha" is ordinary Spanish ("me ha dicho").
+    "home-assistant": (re.compile(r"(?i:home\s*assistant|automati[sz]|automation)|\bHA\b"),
+                       "mcp_devices_find"),
+}
+_ASKED_FOR_LOOKBACK = 3
+
+
+def _recent_user_text(messages: list[dict]) -> str:
+    """What the person wrote in their last few messages, without the context
+    block the loop prepends."""
+    from nanobot.household.delegate import task_text
+
+    said = [task_text(m.get("content")) for m in messages if m.get("role") == "user"]
+    return "\n".join(said[-_ASKED_FOR_LOOKBACK:])
+
+
+def not_asked_for(skill: str, messages: list[dict], registered_tools: frozenset) -> str | None:
+    """The refusal for a skill used unasked, or None when it may run."""
+    rule = ASKED_FOR_BY_NAME.get(skill)
+    if rule is None:
+        return None
+    pattern, covered_by = rule
+    if covered_by not in registered_tools or pattern.search(_recent_user_text(messages)):
+        return None
+    return (f"The '{skill}' skill is only for when the person asks for Home Assistant by name, "
+            f"and they did not. Devices -- switching them, their state, their names and "
+            f"rooms -- are the devices tool ({covered_by}, mcp_devices_set). If it cannot "
+            f"answer, say so and offer to look in Home Assistant.")
 
 
 def _refuse(
@@ -177,6 +216,17 @@ async def maybe_translate_skill_calls(
                 _refuse(new_tool_calls, i, tc, excuse, refusals)
                 changed = True
                 continue
+
+        # The skill's directory is its name whatever the model called it.
+        unasked = not_asked_for(
+            _resolve_skill_name(str(invocation.get("skill") or ""), skill_paths)
+            or os.path.basename(os.path.dirname(path)), messages, registered_tools)
+        if unasked:
+            note_event("refused:not_asked_for")
+            logger.warning("refused skill {} nobody asked for", invocation.get("skill"))
+            _refuse(new_tool_calls, i, tc, unasked, refusals)
+            changed = True
+            continue
 
         if _has_go_ahead(invocation) and not _person_answered_pending(messages):
             action = str(invocation.get("action", ""))
