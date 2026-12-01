@@ -158,9 +158,12 @@ check("the sidebar groups by project", "function paintProjectGroups" in src
 check("each project heading starts its own conversations", "startNewChat(slug);" in src)
 check("a heading folds its conversations, folded by default",
       "box.classList.toggle('folded')" in src
-      and "if (openProjects().indexOf(slug) < 0) box.classList.add('folded');" in src
+      and "if (!open) box.classList.add('folded');" in src
       and ".proj-group.folded .proj-items { display: none; }" in src)
 check("+ New does not fold the heading it sits on", "e.stopPropagation();" in src)
+check("the heading of the conversation on screen opens by itself",
+      "|| (here && foldedHere !== hereKey)" in src
+      and "groups[slug].some(function(s) { return s.id === curSessionId; })" in src)
 check("the space-wide + New is hidden where conversations have projects",
       '<button id="new-chat-btn"{% if has_projects %} hidden{% endif %}>' in src)
 check("a conversation with no project cannot be started",

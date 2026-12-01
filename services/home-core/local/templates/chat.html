@@ -2669,7 +2669,9 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       return;
     }
     order.forEach(function(slug) {
-      var box = foldableGroup(slug, '📁 ' + projectLabel(slug), groups[slug].length);
+      var here = slug === activeProject()
+              || groups[slug].some(function(s) { return s.id === curSessionId; });
+      var box = foldableGroup(slug, '📁 ' + projectLabel(slug), groups[slug].length, here);
       var head = box.firstChild, items = box.lastChild;
       if (slug !== IMPROVE_PROJECT) {
         // Fix requests start from the request's card, not from here.
@@ -2694,7 +2696,8 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       sessionList.appendChild(box);
     });
     if (loose.length) {
-      var box = foldableGroup('', {{ t('chat.project_none')|tojson }}, loose.length);
+      var box = foldableGroup('', {{ t('chat.project_none')|tojson }}, loose.length,
+          loose.some(function(s) { return s.id === curSessionId; }));
       loose.forEach(function(s) { box.lastChild.appendChild(sessionItem(s)); });
       sessionList.appendChild(box);
     }
@@ -2707,9 +2710,14 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
   function openProjects() {
     try { return JSON.parse(localStorage.getItem(OPEN_KEY) || '[]'); } catch (e) { return []; }
   }
-  function foldableGroup(slug, label, count) {
+  /* The heading of the conversation on screen opens by itself, without being
+     remembered. Folding it holds until another conversation is opened. */
+  var foldedHere = null;
+  function foldableGroup(slug, label, count, here) {
     var box = document.createElement('div'); box.className = 'proj-group';
-    if (openProjects().indexOf(slug) < 0) box.classList.add('folded');
+    var hereKey = slug + '|' + curSessionId;
+    var open = openProjects().indexOf(slug) >= 0 || (here && foldedHere !== hereKey);
+    if (!open) box.classList.add('folded');
     var head = document.createElement('div'); head.className = 'proj-head';
     var caret = document.createElement('b'); caret.className = 'proj-caret';
     var name = document.createElement('span'); name.textContent = label;
@@ -2720,8 +2728,10 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     head.appendChild(caret); head.appendChild(name); head.appendChild(n);
     head.addEventListener('click', function() {
       box.classList.toggle('folded'); paintCaret();
+      var folded = box.classList.contains('folded');
+      if (here) { foldedHere = folded ? hereKey : null; }
       var open = openProjects().filter(function(x) { return x !== slug; });
-      if (!box.classList.contains('folded')) open.push(slug);
+      if (!folded && !here) open.push(slug);
       localStorage.setItem(OPEN_KEY, JSON.stringify(open));
     });
     var items = document.createElement('div'); items.className = 'proj-items';
