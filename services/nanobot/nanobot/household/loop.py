@@ -206,7 +206,7 @@ class HouseholdAgentLoop(AgentLoop):
                 if ctx.stop_reason != "delegated" or ctx.attributes.get(BILL_ATTR):
                     telemetry.report(
                         ctx.session_key, ctx.runtime.model if ctx.runtime else None, ctx.usage,
-                        tools=telemetry.tool_names(ctx.all_messages),
+                        tools=telemetry.tool_names(telemetry.turn_messages(ctx)),
                         route=telemetry.route_dict(ctx.attributes.get(ROUTE_ATTR)),
                         provider=span.outcome.get("provider")
                         or getattr(getattr(ctx.runtime, "provider", None), "provider_name", None),
@@ -445,7 +445,7 @@ class HouseholdAgentLoop(AgentLoop):
             route = ctx.attributes.get(ROUTE_ATTR)
             telemetry.report(
                 ctx.session_key, ctx.runtime.model if ctx.runtime else None, ctx.usage,
-                tools=telemetry.tool_names(ctx.all_messages), route=telemetry.route_dict(route),
+                tools=telemetry.tool_names(telemetry.turn_messages(ctx)), route=telemetry.route_dict(route),
                 provider=getattr(getattr(ctx.runtime, "provider", None), "provider_name", None),
                 stop_reason=ctx.stop_reason)
             reply = delegate.ack("dead_end")
