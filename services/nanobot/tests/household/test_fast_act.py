@@ -187,3 +187,17 @@ async def test_off_runs_nothing(tmp_path):
                               channel="whatsapp", chat_id="56999999999")
     await asyncio.sleep(0.05)
     assert calls.count("tiny") == 1 and not (tmp_path / "fast_act").exists()
+
+
+def test_a_home_assistant_intent_counts_as_done_unless_it_failed():
+    def call(n, name, args, answer):
+        return [{"role": "assistant", "tool_calls": [{"id": f"h{n}", "function": {
+                    "name": f"mcp_homeassistant_intent__{name}", "arguments": json.dumps(args)}}]},
+                {"role": "tool", "tool_call_id": f"h{n}", "content": answer}]
+    msgs = (call(1, "HassTurnOn", {"name": "Luz Paula"}, '{"success": true}')
+            + call(2, "HassLightSet", {"name": "Oficina Tomi", "brightness": 30}, '{"success": true}')
+            + call(3, "HassTurnOff", {"area": "Office"}, "Area 'Office' does not exist"))
+    did = fast_act.alfred_did(msgs)
+    assert did == [{"device": "Luz Paula", "action": "on", "via": "ha"},
+                   {"device": "Oficina Tomi", "action": "brightness", "via": "ha", "value": 30}]
+    assert fast_act.verdict([{"device": "Luz Paula", "action": "on"}], True, [], did[:1]) == "agree"

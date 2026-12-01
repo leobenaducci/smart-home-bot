@@ -38,6 +38,10 @@ from loguru import logger
 
 FIND_TOOL = "mcp_devices_find"
 SET_TOOL = "mcp_devices_set"
+# Home Assistant's own intents, which Alfred still reaches for: the same
+# switch by another road, so the shadow log counts it as done.
+HA_INTENTS = {"mcp_homeassistant_intent__HassTurnOn": "on", "mcp_homeassistant_intent__HassTurnOff": "off",
+              "mcp_homeassistant_intent__HassLightSet": "brightness"}
 ROSTER_TTL_S = 60.0
 LOG_MAX_BYTES = 5 * 1024 * 1024
 # Asked of nobody but a person: the engine never names these, whatever it says.
@@ -155,16 +159,30 @@ def _args(call: dict) -> dict:
 
 
 def alfred_did(messages: list[dict]) -> list[dict]:
-    """What the turn actually did through the devices tool: one
-    ``{device, action[, value]}`` per device a ``set`` reported done, read from
-    the tool's own answers so a room or a floor counts as the lights it hit."""
+    """What the turn actually did to devices: one ``{device, action[, value]}``
+    per device a ``set`` reported done, read from the tool's own answers so a
+    room or a floor counts as the lights it hit -- and each Home Assistant
+    turn-on/off/brightness intent that did not answer an error, marked
+    ``via: ha`` (HA names a device as home-devices does when it came from HA)."""
     results = {m.get("tool_call_id"): m.get("content") for m in messages if m.get("role") == "tool"}
     out = []
     for m in messages:
         if m.get("role") != "assistant":
             continue
         for call in m.get("tool_calls") or []:
-            if (call.get("function") or {}).get("name") != SET_TOOL:
+            name = (call.get("function") or {}).get("name")
+            if name in HA_INTENTS:
+                args, answer = _args(call), str(results.get(call.get("id")) or "")
+                if not args.get("name") or re.search(r"error|failed|not found|does not exist", answer, re.I):
+                    continue
+                step = {"device": args["name"], "action": HA_INTENTS[name], "via": "ha"}
+                if name.endswith("LightSet"):
+                    if args.get("brightness") is None:
+                        continue
+                    step["value"] = args["brightness"]
+                out.append(step)
+                continue
+            if name != SET_TOOL:
                 continue
             args = _args(call)
             items = args.get("do") if isinstance(args.get("do"), list) else [args]
