@@ -280,3 +280,12 @@ def test_label_can_ignore_a_device_and_refuses_an_empty_change(tmp_path):
             assert [d["name"] for d in out["devices"]] == ["Oficina Tomi"]
     asyncio.run(go())
     assert reg.devices["puerta"]["status"] == "ignored"
+
+
+def test_each_item_of_do_names_its_fields():
+    """A bare object schema reached a provider as "no fields", and the model
+    filled the list with {}."""
+    from home_devices.mcp import TOOLS
+    item = next(t for t in TOOLS if t["name"] == "set")["inputSchema"]["properties"]["do"]["items"]
+    assert {"device", "room", "action", "value"} <= set(item["properties"])
+    assert item["required"] == ["action"]

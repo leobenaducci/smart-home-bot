@@ -37,6 +37,17 @@ PROTOCOL = "2025-03-26"
 # broadcast as "WiZ bulb e4f5". A name from one of these is a label, not a name.
 LABEL_ONLY_BACKENDS = {"wiz"}
 
+# The fields of one action, at the top of `set` and in each item of `do`.
+ONE_ACTION = {
+    "device": {"type": "string", "description": "A name from `find`"},
+    "room": {"type": "string"},
+    "floor": {"type": "string"},
+    "kind": {"type": "string"},
+    "action": {"type": "string", "enum": list(control.ACTIONS)},
+    "value": {"type": "number"},
+    "rgb": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3},
+}
+
 TOOLS = [
     {
         "name": "find",
@@ -87,16 +98,14 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "device": {"type": "string", "description": "A name from `find`"},
-                "room": {"type": "string"},
-                "floor": {"type": "string"},
-                "kind": {"type": "string"},
-                "action": {"type": "string", "enum": list(control.ACTIONS)},
-                "value": {"type": "number"},
-                "rgb": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3},
-                "do": {"type": "array", "description": "Several actions at once, each {device or room or "
-                       "floor, kind, action, value, rgb}, instead of the fields above",
-                       "items": {"type": "object"}},
+                **ONE_ACTION,
+                # Each item spelled out: a bare {"type": "object"} reached some
+                # providers as an object with no fields, and the model sent
+                # nineteen {} in a row, seven times (2026-12-01).
+                "do": {"type": "array", "description": "Several actions at once, each with the "
+                       "fields above, instead of them",
+                       "items": {"type": "object", "properties": ONE_ACTION,
+                                 "required": ["action"], "additionalProperties": False}},
             },
             "additionalProperties": False,
         },
