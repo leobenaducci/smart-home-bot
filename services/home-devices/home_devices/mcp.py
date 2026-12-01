@@ -37,6 +37,17 @@ PROTOCOL = "2025-03-26"
 # broadcast as "WiZ bulb e4f5". A name from one of these is a label, not a name.
 LABEL_ONLY_BACKENDS = {"wiz"}
 
+# The fields of one action, at the top of `set` and in each item of `do`.
+ONE_ACTION = {
+    "device": {"type": "string", "description": "A name from `find`"},
+    "room": {"type": "string"},
+    "floor": {"type": "string"},
+    "kind": {"type": "string"},
+    "action": {"type": "string", "enum": list(control.ACTIONS)},
+    "value": {"type": "number"},
+    "rgb": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3},
+}
+
 TOOLS = [
     {
         "name": "find",
@@ -56,7 +67,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Text in the name, e.g. 'lamp'"},
+                "query": {"type": "string", "description": "A device as people say it, read the same way `set` reads a name: 'lamp', 'office light', 'el ventilador de la pieza'"},
                 "room": {"type": "string"},
                 "floor": {"type": "string", "description": "A floor's name, as `floors` lists them"},
                 "near": {"type": "string", "description": "A label on the plan or a device name; sorts by distance"},
@@ -76,7 +87,10 @@ TOOLS = [
             "something other than lights. Actions: on, off, toggle; brightness (value 0-100); "
             "color (rgb [r,g,b]); temperature (value in kelvin, 2000 warm - 6500 cold); position "
             "(covers, value 0-100); target_temperature (climate, value in degrees); identify (blinks "
-            "it and leaves it as it was, to tell which lamp is which). Answers with the state "
+            "it and leaves it as it was, to tell which lamp is which). Names and rooms may be "
+            "given as people say them ('office light', 'la cocina'); a name that could be several "
+            "devices is refused with the candidates. For several things at once ('fan off and the "
+            "office light on') pass them all in `do`, in one call. Answers with the state "
             "each device ended in. When a request could mean more than one device ('turn off "
             "Tomi's light'), look at their state in `find` first: if exactly one of them is on, "
             "switch that one and name it; if several are, ask which; if none is, say they are "
@@ -84,15 +98,15 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "device": {"type": "string", "description": "A name from `find`"},
-                "room": {"type": "string"},
-                "floor": {"type": "string"},
-                "kind": {"type": "string"},
-                "action": {"type": "string", "enum": list(control.ACTIONS)},
-                "value": {"type": "number"},
-                "rgb": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3},
+                **ONE_ACTION,
+                # Each item spelled out: a bare {"type": "object"} reached some
+                # providers as an object with no fields, and the model sent
+                # nineteen {} in a row, seven times (2026-12-01).
+                "do": {"type": "array", "description": "Several actions at once, each with the "
+                       "fields above, instead of them",
+                       "items": {"type": "object", "properties": ONE_ACTION,
+                                 "required": ["action"], "additionalProperties": False}},
             },
-            "required": ["action"],
             "additionalProperties": False,
         },
     },
@@ -209,7 +223,7 @@ class McpServer:
             return self.label(**{k: args.get(k) for k in ("device", "name", "room", "aliases", "ignore")})
         if name == "set":
             return await self.set(**{k: args.get(k) for k in ("device", "room", "floor", "kind", "action",
-                                                                "value", "rgb")})
+                                                                "value", "rgb", "do")})
         raise control.ActionError(f"no tool called {name}")
 
     def unresolved(self, view: dict) -> list[str]:
@@ -270,13 +284,18 @@ class McpServer:
             plan = places.find_floor(floor)
             active = [d for d in active if (places.plan_of(d) or {}).get("id") == plan["id"]]
         if room:
+            try:
+                room = control.match_room(views, room)
+            except control.ActionError as exc:
+                return {"devices": [], "note": str(exc)}
             active = [d for d in active if control.fold(d["room"]) == control.fold(room)]
         if kind:
             active = [d for d in active if d["kind"] == kind]
         if query:
-            q = control.fold(query)
-            active = [d for d in active if q in control.fold(d["name"]) or
-                      any(q in control.fold(a) for a in d.get("aliases", []))]
+            # The same reading `set` gives a name: "ventilador de la pieza"
+            # used to find nothing here while `set` switched it, and the model
+            # searched again and drifted to Home Assistant (2026-12-01).
+            active = control.candidates(active, query)
         if near:
             matched, points = places.references(views, near)
             ranked = [(dist, d) for d in active if (dist := places.nearest(d, points)) is not None
@@ -299,7 +318,34 @@ class McpServer:
             out["note"] = "No accepted devices yet: someone has to accept them on the Devices page."
         return out
 
-    async def set(self, device=None, room=None, floor=None, kind=None, action=None, value=None, rgb=None) -> dict:
+    async def set(self, device=None, room=None, floor=None, kind=None, action=None, value=None, rgb=None,
+                  do=None) -> dict:
+        """One action, or with `do` several ("fan off and the office light on")
+        in one call. Each item stands alone: one that fails is reported beside
+        the ones that worked rather than undoing them."""
+        if do:
+            if device or room or floor or action:
+                raise control.ActionError("give either `do` or one action, not both")
+            if not isinstance(do, list) or not all(isinstance(i, dict) for i in do):
+                raise control.ActionError("`do` is a list of {device|room|floor, action, value, rgb}")
+            done = []
+            for item in do[:20]:
+                try:
+                    out = await self._set_one(**{k: item.get(k) for k in
+                                                 ("device", "room", "floor", "kind", "action", "value", "rgb")})
+                    done.extend(out)
+                except control.ActionError as exc:
+                    asked = item.get("device") or item.get("room") or item.get("floor") or "?"
+                    done.append({"name": asked, "error": str(exc)})
+            if all("error" in r for r in done):
+                raise control.ActionError("; ".join(r["error"] for r in done))
+            return {"done": done}
+        return {"done": await self._set_one(device, room, floor, kind, action, value, rgb)}
+
+    async def _set_one(self, device=None, room=None, floor=None, kind=None, action=None, value=None,
+                       rgb=None) -> list[dict]:
+        if not action:
+            raise control.ActionError("say what to do: an action")
         views = self._views()
         if device:
             targets = [control.resolve(views, device)]
@@ -326,7 +372,7 @@ class McpServer:
                 results.append({"name": d["name"], "error": str(exc)})
         if all("error" in r for r in results):
             raise control.ActionError("; ".join(r["error"] for r in results))
-        return {"done": results}
+        return results
 
 
 def fold_name(d: dict) -> str:

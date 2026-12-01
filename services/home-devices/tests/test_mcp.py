@@ -127,6 +127,33 @@ def test_a_room_action_drives_its_lights(tmp_path):
     assert ha.calls == [("light", "turn_off", "light.oficina_tomi", {})]
 
 
+def test_set_does_several_things_in_one_call(tmp_path):
+    """The list form: each item on its own, one failing beside the rest."""
+    async def scenario(c):
+        out, err = await call(c, "set", {"do": [{"device": "office light", "action": "on"},
+                                                {"device": "Puerta", "action": "on"}]})
+        assert not err
+        assert out["done"][0] == {"name": "Oficina Tomi", "room": "Oficina", "state": "on"}
+        assert "only reports" in out["done"][1]["error"]
+        out, err = await call(c, "set", {"do": [{"device": "x", "action": "on"}], "action": "on"})
+        assert err and "not both" in out["error"]
+        out, err = await call(c, "set", {"device": "Oficina Tomi"})
+        assert err and "an action" in out["error"]
+    ha = run(tmp_path, scenario)
+    assert ha.calls == [("light", "turn_on", "light.oficina_tomi", {})]
+
+
+def test_find_and_set_take_a_room_as_people_say_it(tmp_path):
+    async def scenario(c):
+        out, _ = await call(c, "find", {"room": "Office"})
+        assert [d["name"] for d in out["devices"]] == ["Oficina Tomi"]
+        out, _ = await call(c, "find", {"room": "kitchen"})
+        assert out["devices"] == [] and "no room called" in out["note"] and "Oficina" in out["note"]
+        out, err = await call(c, "set", {"room": "the office", "action": "off"})
+        assert not err and [r["name"] for r in out["done"]] == ["Oficina Tomi"]
+    run(tmp_path, scenario)
+
+
 def run_with_plans(tmp_path, scenario):
     """Two floors: the flat downstairs (Living, Dormitorio, a window labelled
     on the plan) and a study upstairs. Oficina Tomi sits by the window, Luz
@@ -253,3 +280,27 @@ def test_label_can_ignore_a_device_and_refuses_an_empty_change(tmp_path):
             assert [d["name"] for d in out["devices"]] == ["Oficina Tomi"]
     asyncio.run(go())
     assert reg.devices["puerta"]["status"] == "ignored"
+
+
+def test_each_item_of_do_names_its_fields():
+    """A bare object schema reached a provider as "no fields", and the model
+    filled the list with {}."""
+    from home_devices.mcp import TOOLS
+    item = next(t for t in TOOLS if t["name"] == "set")["inputSchema"]["properties"]["do"]["items"]
+    assert {"device", "room", "action", "value"} <= set(item["properties"])
+    assert item["required"] == ["action"]
+
+
+def test_find_reads_a_name_as_people_say_it_like_set_does(tmp_path):
+    """`find` with a query that only `set` could read sent the model searching
+    again and then to Home Assistant (2026-12-01)."""
+    async def scenario(c):
+        out, _ = await call(c, "find", {"query": "office light"})
+        assert [d["name"] for d in out["devices"]] == ["Oficina Tomi"]
+        out, _ = await call(c, "find", {"query": "luz de la oficina"})
+        assert [d["name"] for d in out["devices"]] == ["Oficina Tomi"]
+        out, _ = await call(c, "find", {"query": "Oficina"})
+        assert [d["name"] for d in out["devices"]] == ["Oficina Tomi"]
+        out, _ = await call(c, "find", {"query": "kitchen fan"})
+        assert out["devices"] == []
+    run(tmp_path, scenario)

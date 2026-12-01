@@ -921,10 +921,10 @@ class MainActivity : FragmentActivity() {
             Manifest.permission.CAMERA,
             Manifest.permission.ACCESS_FINE_LOCATION,
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.POST_NOTIFICATIONS else null,
-            // The family chat's way through with no data: texting the family
-            // from this SIM, and recognising a family text when one arrives.
-            Manifest.permission.SEND_SMS,
-            Manifest.permission.RECEIVE_SMS,
+            // SMS is not asked here. Recent Samsung phones refuse it to an app
+            // installed outside the store ("restricted setting"), and the app
+            // works without it: the family chat offers it as an option and
+            // explains the way round the block (FamilyActivity.askForSms).
         ).filter { !hasPermission(it) }
         if (needed.isNotEmpty()) {
             permissionLauncher.launch(needed.toTypedArray())

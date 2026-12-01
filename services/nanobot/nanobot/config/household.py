@@ -45,6 +45,9 @@ class RoutingConfig(Base):
     plan_chat_seconds: int = Field(default=300, ge=30)
     plan_executor: Literal["subagent", "everyday"] = "subagent"
     everyday_iterations: int = Field(default=40, ge=1)
+    # Light-speed step 3 (household/fast_act.py): ``shadow`` runs the device
+    # decision engine beside ``action`` turns and only records it.
+    fast_act: Literal["off", "shadow"] = "off"
 
 
 class HarnessConfig(Base):

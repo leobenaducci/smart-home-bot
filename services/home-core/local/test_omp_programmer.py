@@ -206,6 +206,11 @@ check("after the failures it counts, not before", len(steps("tool")) == A.LOCAL_
       len(steps("tool")))
 check("omp is told to stop", fake.to("/v1/abort") and fake.to("/v1/abort")[0]["json"]["key"]
       == A.OPENCODE_LOCAL_PREFIX + t["chat_id"], fake.calls[-3:])
+check("and to start the next turn fresh rather than resume the loop",
+      fake.to("/v1/abort")[0]["json"].get("fresh_next") is True, fake.to("/v1/abort"))
+_conv, _ = A._chat_id_conv(t["chat_id"].split(":"))
+check("what omp was told is forgotten, so the next turn is handed the conversation",
+      A._opencode_seen(f"{LOGIN}:{_conv}:omp") is None)
 A._opencode_on_go(LOGIN, t.get("conv"), pin=False)
 
 print("\nomp failing, or going away")
@@ -248,6 +253,8 @@ A.requests = Fake()
 A._turn_cancel(t)
 check("the abort is sent for its key", A.requests.to("/v1/abort")
       and A.requests.to("/v1/abort")[0]["json"]["key"] == t["oc_key"], A.requests.calls)
+check("a person's Stop keeps the session (no fresh_next)",
+      "fresh_next" not in A.requests.to("/v1/abort")[0]["json"], A.requests.to("/v1/abort"))
 
 print("\nwhen the turn does not go to omp")
 t, _, fake = run(GOOD, health=False)

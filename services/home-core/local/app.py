@@ -1700,6 +1700,15 @@ def _valid_project(body, space):
     if has_request_context() and session.get('user') and _improve_conversation(
             session['user'], body.get('conv')):
         return IMPROVE_PROJECT
+    # A conversation belongs to one project, for good: the one its first
+    # stamped message carries. There is no switching (2026-12-01) -- a
+    # conversation's context is one checkout's, and another project is a new
+    # conversation, started from that project's heading in the sidebar. So
+    # whatever a stale page sends, a conversation that has a project keeps it.
+    if has_request_context() and session.get('user'):
+        held = _conversation_project(session['user'], body.get('conv'))
+        if held:
+            return held
     slug = body.get('project')
     if not isinstance(slug, str):
         return None
@@ -3014,6 +3023,11 @@ def _iter_sessions(msgs, space=None):
         cur_msgs.append(m)
         cur['last'] = ts
         cur['count'] += 1
+        # The project a Programmer conversation belongs to: its first stamp,
+        # which `_valid_project` keeps for the rest of it. The sidebar groups
+        # by it; other spaces never stamp one, and carry no key.
+        if m.get('project') and not cur.get('project'):
+            cur['project'] = m['project']
         text = (m.get('text') or '').strip()
         if text:
             cur['preview'] = text[:120]          # ends up holding the last thing said
@@ -7430,6 +7444,17 @@ def _opencode_seen(key, set_ms=None):
         conn.close()
 
 
+def _opencode_seen_forget(key):
+    """Forget what engine key *key* was told, so its next turn is handed the
+    whole conversation, as for a session new to it."""
+    conn = _opencode_conn()
+    try:
+        conn.execute('DELETE FROM seen WHERE key = ?', (key,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _improve_request_of(username, conv):
     """The fix request whose conversation *conv* is, or None."""
     if not conv or not os.path.exists(IMPROVE_DB_PATH):
@@ -7451,6 +7476,21 @@ def _opencode_conv_msgs(username, conv):
                  if str(m.get('conv') or '') == str(conv)]
     msgs.sort(key=lambda m: m.get('ts') or 0)
     return msgs
+
+
+def _conversation_project(username, conv):
+    """The project a Programmer conversation already belongs to -- its first
+    stamped message's -- or None for one not started yet."""
+    try:
+        conv = int(conv or 0)
+    except (TypeError, ValueError):
+        return None
+    if not conv:
+        return None
+    for m in _opencode_conv_msgs(username, conv):
+        if m.get('project'):
+            return m['project']
+    return None
 
 
 def _opencode_handover(username, conv, since_ms, engine):
@@ -7758,7 +7798,14 @@ def _local_failed(turn, base, why, reason):
     not out -- the "Retry on OpenCode Go" button, which is the asking."""
     username = turn['user']
     if turn.get('harness') == 'omp':
-        _omp_abort(_omp_url(username), turn.get('oc_key') or turn['chat_id'])
+        # A resumed session hands the model the very loop it was stopped for:
+        # it came back and ran the same grep again, twice (2026-12-01). So the
+        # next local turn starts a new omp session, and -- forgetting what omp
+        # was told -- is handed the conversation as text, without the loop.
+        _omp_abort(_omp_url(username), turn.get('oc_key') or turn['chat_id'], fresh_next=True)
+        conv, _space = _chat_id_conv(turn['chat_id'].split(':'))
+        if conv:
+            _opencode_seen_forget(f'{username}:{conv}:omp')
     else:
         _opencode_abort(base, turn.get('oc_key') or turn['chat_id'])
     app.logger.warning('opencode: the local model failed a turn for %s: %s', username, why)
@@ -9285,13 +9332,16 @@ def _omp_up(base):
     return ok
 
 
-def _omp_abort(base, key):
+def _omp_abort(base, key, fresh_next=False):
     """Stop the omp turn running for *key*. Closing the stream does not: omp-serve
-    lets a turn the portal stopped listening to finish, like opencode does."""
+    lets a turn the portal stopped listening to finish, like opencode does.
+    *fresh_next*: the turn was stopped as stuck, and the conversation's next
+    local turn starts a new omp session instead of resuming that one."""
     if not base:
         return
+    body = {'key': key, 'fresh_next': True} if fresh_next else {'key': key}
     try:
-        requests.post(f'{base}/v1/abort', json={'key': key}, auth=_omp_auth(), timeout=5)
+        requests.post(f'{base}/v1/abort', json=body, auth=_omp_auth(), timeout=5)
     except Exception as e:                             # noqa: BLE001
         app.logger.info('omp: could not abort %s: %s', key, e)
 

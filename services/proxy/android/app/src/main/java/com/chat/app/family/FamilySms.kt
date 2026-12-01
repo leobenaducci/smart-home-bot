@@ -61,6 +61,10 @@ object FamilySms {
         Parsed(m.groupValues[1].isNotEmpty(), m.groupValues[2], m.groupValues[3], m.groupValues[4], m.groupValues[5])
     }
 
+    /** Both halves of the way through with no data: texting from this SIM and
+     *  recognising a family text arriving. Optional -- see FamilyActivity. */
+    val PERMISSIONS = arrayOf(Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS)
+
     fun canSend(ctx: Context) =
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
 

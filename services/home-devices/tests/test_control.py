@@ -75,3 +75,37 @@ def test_a_room_means_its_lights_unless_a_kind_is_named():
     assert [d["name"] for d in control.in_room(devs, "Living", "switch")] == ["Enchufe tele"]
     with pytest.raises(ActionError, match="Rooms: Living"):
         control.in_room(devs, "Cocina")
+
+
+def test_a_name_as_people_say_it_finds_the_device():
+    """'office light' is the one light in Oficina, in either language and with
+    a slip of the finger; the name alone beats a room match; equals are refused."""
+    devs = [device("Luz de Oficina Tomi", "light.a"),
+            device("Lámpara Paula", "light.b", room="Living"),
+            device("Enchufe tele", "switch.t", room="Living", kind="switch"),
+            device("Ventilador", "fan.v", room="Dormitorio Tomi", kind="fan")]
+    assert control.resolve(devs, "office light")["name"] == "Luz de Oficina Tomi"
+    assert control.resolve(devs, "the office lamp")["name"] == "Luz de Oficina Tomi"
+    assert control.resolve(devs, "luz oficina")["name"] == "Luz de Oficina Tomi"
+    assert control.resolve(devs, "lampra de paula")["name"] == "Lámpara Paula"
+    assert control.resolve(devs, "living tv")["name"] == "Enchufe tele"
+    assert control.resolve(devs, "the bedroom fan")["name"] == "Ventilador"
+    with pytest.raises(ActionError, match="no device"):
+        control.resolve(devs, "kitchen light")
+    two = devs + [device("Lámpara escritorio", "light.c")]
+    assert control.resolve(two, "luz oficina")["name"] == "Luz de Oficina Tomi"   # its own name says so
+    with pytest.raises(ActionError, match="several"):
+        control.resolve(two, "office lamp")
+
+
+def test_a_room_as_people_say_it():
+    devs = [device("Luz Paula", "light.a", room="Living"), device("Luz Tomi", "light.b", room="Dormitorio Tomi"),
+            device("Luz Mora", "light.c", room="Dormitorio Mora"), device("Luz", "light.d", room="Oficina")]
+    assert control.match_room(devs, "Office") == "Oficina"
+    assert control.match_room(devs, "the living room") == "Living"
+    assert control.match_room(devs, "Tomi's bedroom") == "Dormitorio Tomi"
+    assert [d["name"] for d in control.in_room(devs, "office")] == ["Luz"]
+    with pytest.raises(ActionError, match="several rooms"):
+        control.match_room(devs, "bedroom")
+    with pytest.raises(ActionError, match="no room"):
+        control.match_room(devs, "kitchen")

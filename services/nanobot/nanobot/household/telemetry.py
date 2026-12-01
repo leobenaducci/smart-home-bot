@@ -106,6 +106,22 @@ def tool_names(messages: list[dict[str, Any]] | None) -> list[str]:
     return names
 
 
+def turn_messages(ctx: Any) -> list[dict[str, Any]]:
+    """The messages this turn added: ``all_messages`` is the whole transcript,
+    history included, so counting tools over it gave every turn of a
+    conversation the tools of every turn before it (a 6.7 s turn recorded 31
+    calls, and the nightly review read that as looping). The turn starts
+    after the messages it was built from; if the runner shortened the
+    transcript mid-turn, after the last message from the person instead."""
+    messages = list(getattr(ctx, "all_messages", None) or [])
+    transcript = getattr(ctx, "transcript_input", None)
+    start = transcript.message_count if transcript is not None else 0
+    if not start or start > len(messages):
+        start = next((i + 1 for i in range(len(messages) - 1, -1, -1)
+                      if messages[i].get("role") == "user"), 0)
+    return messages[start:]
+
+
 def route_dict(route: Any) -> dict[str, Any] | None:
     if route is None:
         return None

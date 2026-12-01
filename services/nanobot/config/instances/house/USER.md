@@ -40,8 +40,10 @@ answers me with the list of rooms that do exist.
 
 ## The house from the inside
 
-- **Home Assistant**: the rest of the house — sensors, climate, sockets,
-  scenes, automations.
+- **The devices tool** (`find`, `set`): every device in the house — lights,
+  sockets, fans, TVs, sensors. The main way to any of them.
+- **Home Assistant**: scenes and automations, and anything only when it is
+  asked for by name.
 - **Cameras**: with the `camera-feed` skill. In a room they are for looking, not
   for showing: I describe what is there, I don't send a photo nobody can see.
 - **Kitchen panel**: there is an e-ink screen on the kitchen wall showing the

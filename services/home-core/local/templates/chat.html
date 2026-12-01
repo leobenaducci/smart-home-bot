@@ -169,16 +169,29 @@
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
 
-    #project-sel {
-      font-family: var(--sans); font-size: .82rem; font-weight: 600;
-      color: var(--ink); background: var(--plaster); border: 1px solid var(--line);
-      border-radius: 8px; padding: 4px 8px; cursor: pointer; max-width: 42%;
+    #project-label {
+      font-family: var(--sans); font-size: .82rem; font-weight: 600; color: var(--ink);
+      padding: 4px 8px; max-width: 42%; white-space: nowrap; overflow: hidden;
+      text-overflow: ellipsis;
     }
+    /* The Programmer's sidebar: one heading per project, its conversations
+       under it, and its own + New -- the only way to start one. */
+    .proj-group { padding: 4px 0 6px; }
+    .proj-head {
+      display: flex; align-items: center; gap: 6px; padding: 8px 12px 4px;
+      font-size: .72rem; font-weight: 700; letter-spacing: .03em; text-transform: uppercase;
+      color: var(--honey-lt, #d9a54a);
+    }
+    .proj-head span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .proj-new {
+      flex: 0 0 auto; font-size: .7rem; padding: 1px 7px; border-radius: 6px; cursor: pointer;
+      background: transparent; color: inherit; border: 1px solid currentColor;
+    }
+    .proj-empty { padding: 2px 14px 6px; font-size: .72rem; color: #9E7A5A; }
     /* Transparent by default: the select and the two buttons stay direct
        children of the header's flex row, laid out exactly as they were. The
        wrapper only becomes a box on a phone -- see the media query. */
     #project-bar { display: contents; }
-    #project-sel:disabled { opacity: .55; cursor: not-allowed; }
 
     /* ── Messages ── */
     /* ── Per-profession paper ──
@@ -1236,7 +1249,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
       #project-bar {
         display: flex; flex-basis: 100%; align-items: center; gap: 8px;
       }
-      #project-sel { max-width: none; flex: 1 1 auto; min-width: 0; }
+      #project-label { max-width: none; flex: 1 1 auto; min-width: 0; }
       /* The row has a gap; the margin would double it on the first button and
          sit outside it on the wrap. */
       #project-btn, #credential-btn { margin-left: 0; flex: 0 0 auto; }
@@ -1335,7 +1348,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
   <aside id="sidebar">
     <div class="sidebar-header">
       <span>{% if space %}{{ space_icon }} {{ space_title }}{% else %}History{% endif %}</span>
-      <button id="new-chat-btn">+ New</button>
+      <button id="new-chat-btn"{% if has_projects %} hidden{% endif %}>+ New</button>
     </div>
     <div id="session-list"></div>
   </aside>
@@ -1361,9 +1374,10 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
          they stay direct children of the header's flex row exactly as before. #}
       {% if space == 'programmer' %}
       <div id="project-bar">
-        <select id="project-sel" aria-label="Active project" title="Active project" disabled>
-          <option value="">— Project —</option>
-        </select>
+        {# Not a control: a conversation belongs to one project for good, and
+           another project is a new conversation from its heading in the
+           sidebar (2026-12-01). This only says which one this is. #}
+        <span id="project-label" title="This conversation's project"></span>
         {% if is_admin %}
         <button id="project-btn" title="Manage projects">📁 Projects</button>
         <button id="credential-btn" title="Manage credentials">🔑 Credentials</button>
@@ -2010,7 +2024,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
   const sendBtn       = document.getElementById('send-btn');
   const attachBtn     = document.getElementById('attach-btn');
   const fileInput     = document.getElementById('file-input');
-  const projectSel    = document.getElementById('project-sel');
+  const projectLabelEl = document.getElementById('project-label');
   const cameraBtn     = document.getElementById('camera-btn');
   const cameraInput   = document.getElementById('camera-input');
   const micBtn        = document.getElementById('mic-btn');
@@ -2064,68 +2078,54 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
 const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
   function spaceQ(sep) { return SPACE ? (sep + 'space=' + encodeURIComponent(SPACE)) : ''; }
 
-  /* Project selector for the Programador space. */
-  function activeProject() {
-    if (fixConv) return IMPROVE_PROJECT;
-    return (projectSel && HAS_PROJECTS) ? (projectSel.value || null) : null;
-  }
-  /* A fix request's conversation (docs/self-improvement.md) is on the special
-     project, Alfred himself: the fix is in the stack or one of its plugins,
-     through the improve tool. The selector is one remembered choice for the
-     whole space, so without this, answering the investigation sent that
-     choice along and pointed the Programmer at the wrong checkout. Shown and
-     locked while the conversation is open; the remembered choice is left
-     alone and comes back in the next one. The server applies it there too. */
+  /* Projects, in the Programmer space. A conversation belongs to one project
+     for good: the one its first message was filed with, which the server keeps
+     whatever a page sends (`_valid_project`). There is no switching
+     (2026-12-01) -- a conversation's context is one checkout's, and moving it
+     to another left the Programmer with the first one's context and the
+     second one's instructions. Another project is a new conversation, started
+     from that project's heading in the sidebar. */
   var IMPROVE_PROJECT = 'alfred-self';
+  /* A fix request's conversation (docs/self-improvement.md) is on Alfred
+     himself: the fix is in the stack or one of its plugins. The server
+     applies it too. */
   var fixConv = false;
-  /* The project the conversation on screen is about: the newest message the
-     server filed one with (`append_chat_history`, `_turn_deliver`). Stored with
-     the history, not in localStorage, so the same conversation opened in
-     another browser comes back on the same project -- localStorage is only the
-     default for a conversation that has none yet. */
-  var convProject = null;
+  var convProject = null;   // the project the conversation on screen is filed under
+  var newProject = null;    // a conversation not started yet: the heading its + New came from
+  var projectList = [];     // [{slug, name}], from /chat/projects
+  function activeProject() {
+    if (!HAS_PROJECTS) return null;
+    if (fixConv) return IMPROVE_PROJECT;
+    return convProject || newProject || null;
+  }
+  // The first stamp, which is the one the server holds the conversation to.
   function conversationProject(msgs) {
-    for (var i = (msgs || []).length - 1; i >= 0; i--) {
+    for (var i = 0; i < (msgs || []).length; i++) {
       if (msgs[i].project) return msgs[i].project;
     }
     return null;
   }
   function projectLabel(slug) {
-    if (!projectSel) return slug;
-    for (var i = 0; i < projectSel.options.length; i++) {
-      if (projectSel.options[i].value === slug) return projectSel.options[i].textContent || slug;
+    for (var i = 0; i < projectList.length; i++) {
+      if (projectList[i].slug === slug) return projectList[i].name || slug;
     }
     return slug;
   }
-  function selectProject(slug) {
-    // Before the list has arrived the option may not exist yet; put a
-    // placeholder in under the slug, as the setup block does, so the message
-    // typed in that window still carries it.
-    var found = Array.prototype.some.call(projectSel.options,
-      function(o) { return o.value === slug; });
-    if (!found) {
-      var pre = document.createElement('option');
-      pre.value = slug; pre.textContent = slug;
-      projectSel.appendChild(pre);
-    }
-    projectSel.value = slug;
+  function paintProject() {
+    if (!projectLabelEl) return;
+    var p = activeProject();
+    projectLabelEl.textContent = p ? '📁 ' + projectLabel(p)
+                                   : {{ t('chat.project_none')|tojson }};
   }
-  /* Repaints come often (catchUp, a queued turn starting), and one that brings
-     nothing new must not undo a switch the person just confirmed before they
-     have sent anything on it. So the stamp is applied once per conversation
-     and per value: only a different conversation, or a newer project filed in
-     this one, moves the selector. */
-  var appliedProjectKey = null;
+  /* A conversation with nothing in it yet and no project cannot be sent:
+     every conversation here is some project's. */
+  function needsProject() {
+    return HAS_PROJECTS && !activeProject() && !allMsgs.length;
+  }
   function applyConversationProject(msgs) {
-    var stamp = conversationProject(msgs);
-    var key = (convStart() || '') + ':' + (stamp || '');
-    if (key === appliedProjectKey) return;
-    appliedProjectKey = key;
-    convProject = stamp;
-    if (!projectSel || !HAS_PROJECTS || fixConv) return;
-    // A conversation with no project yet keeps whatever is on screen: a new
-    // chat starts on the project you were last using.
-    if (convProject && projectSel.value !== convProject) selectProject(convProject);
+    convProject = conversationProject(msgs);
+    if (convProject || (msgs && msgs.length)) newProject = null;
+    paintProject();
   }
   function markFixConversation(msgs) {
     // Any of the person's messages, not only the first: a conversation made a
@@ -2133,107 +2133,26 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     fixConv = (msgs || []).some(function(m) {
       return m.role === 'user' && /^Fix request #\d+/.test(m.text || '');
     });
-    if (!projectSel || !HAS_PROJECTS) return;
-    if (fixConv) {
-      projectSel.dataset.fix = '1';
-      projectSel.value = IMPROVE_PROJECT;
-      projectSel.disabled = true;
-    } else if (projectSel.dataset.fix) {
-      delete projectSel.dataset.fix;
-      projectSel.value = localStorage.getItem('programador-project') || '';
-      projectSel.disabled = false;
-    }
     applyConversationProject(msgs);
   }
   async function loadProjects() {
-    if (!projectSel || !HAS_PROJECTS) return false;
-    var loaded = false;
+    if (!HAS_PROJECTS) return false;
     try {
       var r = await fetch('/chat/projects?space=' + encodeURIComponent(SPACE), { cache: 'no-store' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      var data = await r.json();
-      loaded = true;
-      projectSel.innerHTML = '';
-      var none = document.createElement('option');
-      none.value = ''; none.textContent = '— Proyecto —';
-      projectSel.appendChild(none);
-      /* `programador-project` keeps its name on purpose: it is a stored key,
-         like `homeweb:` chat ids, and renaming it would orphan the choice
-         every phone in the house has already made. The space was renamed;
-         what somebody saved under the old name was not. */
-      var saved = localStorage.getItem('programador-project') || '';
-      var list = data.projects || [];
-      var matched = false, convMatched = false;
-      list.forEach(function(p) {
-        var opt = document.createElement('option');
-        opt.value = p.slug; opt.textContent = p.name;
-        if (p.slug === saved) { opt.selected = true; matched = true; }
-        if (p.slug === convProject) convMatched = true;
-        projectSel.appendChild(opt);
-      });
-      // The conversation's own project beats this browser's last choice.
-      if (convMatched) projectSel.value = convProject;
-      /* A remembered slug that is no longer in the list names a project that
-         was deleted or is no longer shared with this person. Forgetting it is
-         the honest move: kept, it is sent on every turn and the assistant
-         checks out something that is not there. */
-      if (saved && !matched) localStorage.removeItem('programador-project');
-      /* Nothing chosen and exactly one project to choose: choose it. The
-         placeholder is there so "no project" stays possible, but making
-         somebody pick the only one there is buys nothing and is the other half
-         of how this space came to ask which project was meant. */
-      if (!saved && list.length === 1) {
-        projectSel.value = list[0].slug;
-        localStorage.setItem('programador-project', list[0].slug);
-      }
+      projectList = (await r.json()).projects || [];
     } catch (e) {
-      /* A 500 while the box warms up, or a stale cookie for one request. The
-         list stays as it was and the control stays usable: left disabled here,
-         one bad fetch greyed the selector out until the page was reloaded, and
-         nothing on screen said why. */
+      /* A 500 while the box warms up: the headings fall back to the slugs the
+         conversations carry, and the next sidebar paint tries again. */
+      return false;
     }
-    projectSel.disabled = fixConv;
-    if (fixConv) projectSel.value = IMPROVE_PROJECT;
-    return loaded;
+    /* The old selector's remembered choice (`programador-project`) chose the
+       project of every new conversation. Nothing reads it now. */
+    localStorage.removeItem('programador-project');
+    paintProject();
+    return true;
   }
-  if (projectSel) {
-    /* The remembered choice goes in before the list is fetched, and that is the
-       whole point. `loadProjects` is a network round trip; until it resolves the
-       only option is the placeholder, so `activeProject()` answers null and a
-       message typed in that window is sent with no project at all. What came
-       back was «Necesito saber a qué proyecto te refieres» about the project the
-       person could see selected on screen -- because by the time they read the
-       reply, the list had arrived. localStorage is synchronous, so this race
-       does not have to exist. The label is the slug until the real list replaces
-       it a moment later. */
-    var remembered = HAS_PROJECTS
-      ? (localStorage.getItem('programador-project') || '') : '';
-    if (remembered) {
-      var pre = document.createElement('option');
-      pre.value = remembered; pre.textContent = remembered; pre.selected = true;
-      projectSel.appendChild(pre);
-    }
-    projectSel.addEventListener('change', function() {
-      /* Switching project in the middle of a conversation about another one
-         leaves the Programmer with one session's worth of context about the
-         first checkout and instructions for the second. Ask; a new
-         conversation (✚) is the clean way to move. */
-      if (convProject && projectSel.value !== convProject && allMsgs.length) {
-        var msg = {{ t('chat.project_switch_confirm')|tojson }}
-          .replace('{from}', projectLabel(convProject))
-          .replace('{to}', projectSel.value ? projectLabel(projectSel.value)
-                                            : {{ t('chat.project_none')|tojson }});
-        if (!window.confirm(msg)) {
-          projectSel.value = convProject;
-          return;
-        }
-        convProject = projectSel.value || null;
-      }
-      if (projectSel.value) localStorage.setItem('programador-project', projectSel.value);
-      else localStorage.removeItem('programador-project');
-    });
-    loadProjects();
-  }
+  if (HAS_PROJECTS) loadProjects().then(function(ok) { if (ok) renderSidebar(); });
 
   /* Registry panel (admin only, Programador only): projects + credentials. */
   var registryPanel = document.getElementById('registry-panel');
@@ -2302,7 +2221,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     // Tuesday in the sidebar stays there.
     if (!dayView) {
       curDay = TODAY;
-      startNewChat();
+      startNewChat(fixConv ? null : activeProject());
       addHint('The day changed — I started a new conversation.');
     }
     return true;
@@ -2699,24 +2618,85 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     lastSessions = sessions;
     paintBranchSwitch();
     sessionList.innerHTML = '';
+    if (HAS_PROJECTS) { paintProjectGroups(sessions); return; }
     if (!sessions.length) {
       sessionList.innerHTML = '<div style="padding:14px;font-size:.75rem;color:#9E7A5A;">No history yet.</div>';
       return;
     }
+    sessions.forEach(function(s) { sessionList.appendChild(sessionItem(s)); });
+  }
+
+  function sessionItem(s) {
+    var item = document.createElement('div'); item.className = 'sess-item';
+    if (s.id === curSessionId) item.classList.add('active');
+    var titleEl = document.createElement('div'); titleEl.className = 'sess-title';
+    // Alfred's title once the conversation is over; the opening line until then.
+    titleEl.textContent = s.title || titleFromText(s.first_user);
+    var dateEl = document.createElement('div'); dateEl.className = 'sess-date';
+    dateEl.textContent = sessionLabel(s);
+    var prev = document.createElement('div'); prev.className = 'sess-preview';
+    prev.textContent = s.preview || '—';
+    item.appendChild(titleEl); item.appendChild(dateEl); item.appendChild(prev);
+    item.addEventListener('click', function() { openSessionEntry(s); });
+    return item;
+  }
+
+  /* The Programmer's history: grouped by project, in the registry's order,
+     each heading with its own + New -- the only way to start a conversation
+     here. A project nobody has talked about yet still has its heading, so it
+     can be started; one that left the registry keeps its conversations under
+     its slug. Conversations from before projects were filed come last. */
+  function paintProjectGroups(sessions) {
+    var groups = {}, order = [];
+    function group(slug) {
+      if (!groups[slug]) { groups[slug] = []; order.push(slug); }
+      return groups[slug];
+    }
+    projectList.forEach(function(p) { group(p.slug); });
     sessions.forEach(function(s) {
-      var item = document.createElement('div'); item.className = 'sess-item';
-      if (s.id === curSessionId) item.classList.add('active');
-      var titleEl = document.createElement('div'); titleEl.className = 'sess-title';
-      // Alfred's title once the conversation is over; the opening line until then.
-      titleEl.textContent = s.title || titleFromText(s.first_user);
-      var dateEl = document.createElement('div'); dateEl.className = 'sess-date';
-      dateEl.textContent = sessionLabel(s);
-      var prev = document.createElement('div'); prev.className = 'sess-preview';
-      prev.textContent = s.preview || '—';
-      item.appendChild(titleEl); item.appendChild(dateEl); item.appendChild(prev);
-      item.addEventListener('click', function() { openSessionEntry(s); });
-      sessionList.appendChild(item);
+      if (s.project) group(s.project).push(s);
     });
+    var loose = sessions.filter(function(s) { return !s.project; });
+    if (!order.length && !loose.length) {
+      sessionList.innerHTML = '<div class="proj-empty"></div>';
+      sessionList.firstChild.textContent = {{ t('chat.project_registry_empty')|tojson }};
+      return;
+    }
+    order.forEach(function(slug) {
+      var box = document.createElement('div'); box.className = 'proj-group';
+      var head = document.createElement('div'); head.className = 'proj-head';
+      var name = document.createElement('span'); name.textContent = '📁 ' + projectLabel(slug);
+      head.appendChild(name);
+      if (slug !== IMPROVE_PROJECT) {
+        // Fix requests start from the request's card, not from here.
+        var add = document.createElement('button'); add.className = 'proj-new';
+        add.textContent = '+ New';
+        add.title = {{ t('chat.project_new_hint')|tojson }}.replace('{project}', projectLabel(slug));
+        add.addEventListener('click', function() {
+          inputEl.value = '';
+          startNewChat(slug);
+          closeSidebarMobile();
+          inputEl.focus();
+        });
+        head.appendChild(add);
+      }
+      box.appendChild(head);
+      if (!groups[slug].length) {
+        var none = document.createElement('div'); none.className = 'proj-empty';
+        none.textContent = {{ t('chat.project_no_conversations')|tojson }};
+        box.appendChild(none);
+      }
+      groups[slug].forEach(function(s) { box.appendChild(sessionItem(s)); });
+      sessionList.appendChild(box);
+    });
+    if (loose.length) {
+      var box = document.createElement('div'); box.className = 'proj-group';
+      var head = document.createElement('div'); head.className = 'proj-head';
+      var name = document.createElement('span'); name.textContent = {{ t('chat.project_none')|tojson }};
+      head.appendChild(name); box.appendChild(head);
+      loose.forEach(function(s) { box.appendChild(sessionItem(s)); });
+      sessionList.appendChild(box);
+    }
   }
 
   /* Load one conversation into the main view (not the whole day). */
@@ -2841,7 +2821,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
 
      Deliberately does not touch the input box: `?new=1` calls this at load,
      where a prefill may already be staged, and the button clears it itself. */
-  function startNewChat() {
+  function startNewChat(project) {
     viewEpoch++;         // anything already reading history is now out of date
     curDay = TODAY;
     curSessionId = curDay + ':' + Date.now();
@@ -2852,6 +2832,10 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     lastMsgDay = null;
     messagesEl.innerHTML = '';
     markFixConversation([]);   // a new chat is nobody's fix request
+    // The project it is for: the heading its + New came from. Nothing else
+    // chooses one -- not the last conversation, not a remembered default.
+    newProject = project || null;
+    paintProject();
     connectEvents();     // stop listening to the conversation just left
     renderSidebar();
   }
@@ -4986,6 +4970,11 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     }
     var docs = pendingDocs.slice();
     if (!content && !images.length && !docs.length) return;
+    if (needsProject()) {
+      addHint({{ t('chat.project_pick_first')|tojson }});
+      sidebarOpen = true; applySidebar(); renderSidebar();
+      return;
+    }
 
     busy = true; inputEl.value = ''; autoResize(); renderQueue();
     clearReply();
@@ -7890,6 +7879,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         fetch('/improve/api/requests/' + fix + '/prompt').then(function(r) { return r.json(); })
           .then(function(d) {
             if (!d || !d.prompt || inputEl.value) return;
+            if (!allMsgs.length) { newProject = IMPROVE_PROJECT; paintProject(); }
             inputEl.value = d.prompt; autoResize(); inputEl.focus();
             inputEl.setSelectionRange(0, 0);
           }).catch(function() {});

@@ -68,6 +68,23 @@ it wins over every backend for good. The assistant asks rather than guesses:
 `set ... identify` blinks a lamp so a person can say which one it is. The
 household's assistant (`nanobot-house`) runs that check from its heartbeat.
 
+## Names as people say them
+
+`set`, `label` and `find`'s `room` take a device or room the way someone says
+it, not only as the registry spells it (`control.resolve`, `match_room`). An
+exact name or alias wins; then a name containing what was asked; then the
+words: every word asked must be in the device's name, aliases, room or kind,
+compared after a small two-language table ("office" is "oficina", "lamp" is
+"lampara", "light" is any light) and forgiving one typo in a long word. So
+"office light" is the one light in Oficina. A device its name alone covers
+beats one that needed its room; anything still tied is refused with the
+candidates, never picked. The table matches what people type, so it carries
+both languages and gains entries rather than losing them.
+
+`set` also takes `do`, a list of actions ("fan off and the office light on")
+done in one call. Each item stands alone: one that fails is reported beside the
+ones that worked.
+
 ## Where things are, for the assistant
 
 `find` and `set` take a `floor` (a plan's name: "everything upstairs"), and

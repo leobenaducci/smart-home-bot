@@ -7,6 +7,8 @@ error the assistant can read back, not a silent no-op.
 """
 from __future__ import annotations
 
+import difflib
+import re
 import unicodedata
 
 ACTIONS = ("on", "off", "toggle", "brightness", "color", "temperature", "position",
@@ -154,18 +156,96 @@ def plan(device: dict, action: str, value=None, rgb=None) -> tuple[str, str, str
     return domain, "set_temperature", entity, {"temperature": degrees}
 
 
-def resolve(devices: list[dict], name: str) -> dict:
-    """One device by id, name or alias -- accents and case ignored -- or an
-    error listing the candidates. Only devices someone accepted."""
+# --- what a person types ------------------------------------------------
+#
+# A request names a device the way people talk -- "the office light", "la
+# lámpara de Paula", "luz cocina" -- not the way a registry spells it. These
+# tables match what a person typed, so they carry both languages and gain
+# entries rather than lose them. Each word maps to the form a household is
+# likely to have stored; a word not here is compared as it is.
+WORDS = {
+    "office": "oficina", "study": "oficina", "kitchen": "cocina", "bedroom": "dormitorio",
+    "pieza": "dormitorio", "habitacion": "dormitorio", "cuarto": "dormitorio",
+    "bathroom": "bano", "toilet": "bano", "lounge": "living", "sala": "living", "estar": "living",
+    "dining": "comedor", "garden": "jardin", "yard": "patio", "garage": "garaje",
+    "cochera": "garaje", "hallway": "pasillo", "hall": "pasillo", "corridor": "pasillo",
+    "entrance": "entrada", "laundry": "lavadero", "terrace": "terraza", "balcony": "balcon",
+    "upstairs": "arriba", "downstairs": "abajo",
+    "light": "luz", "lights": "luz", "luces": "luz", "lamp": "lampara", "lamps": "lampara",
+    "lamparas": "lampara", "bulb": "ampolleta", "fan": "ventilador", "plug": "enchufe",
+    "socket": "enchufe", "tv": "tele", "television": "tele", "televisor": "tele",
+}
+# Words that say nothing about which device: articles, "room", possessives.
+FILLER = {"de", "del", "la", "el", "los", "las", "lo", "the", "of", "in", "en", "a", "al",
+          "my", "mi", "mis", "y", "and", "room", "s"}
+# The words a kind answers to, so "the office light" finds the one light in the
+# office whatever it is called.
+KIND_WORDS = {"light": {"luz", "lampara", "ampolleta", "foco"}, "switch": {"enchufe"},
+              "plug": {"enchufe"}, "fan": {"ventilador"}, "media": {"tele"}}
+
+
+def words(text: str) -> list[str]:
+    out = []
+    for w in re.findall(r"[a-z0-9]+", fold(text).replace("'s", "")):
+        w = WORDS.get(w, w)
+        if w not in FILLER:
+            out.append(w)
+    return out
+
+
+def _same_word(a: str, b: str) -> bool:
+    """Equal, a plural or a prefix of four letters or more ("lamp" for
+    "lampara" already went through WORDS), or one slip of the finger in a word
+    long enough to have one."""
+    if a == b:
+        return True
+    short, long_ = sorted((a, b), key=len)
+    if len(short) >= 4 and long_.startswith(short):
+        return True
+    if len(short) >= 5 and difflib.SequenceMatcher(None, a, b).ratio() >= 0.84:
+        return True
+    return False
+
+
+def _covers(asked: list[str], have: set[str]) -> bool:
+    return bool(asked) and all(any(_same_word(w, h) for h in have) for w in asked)
+
+
+def candidates(devices: list[dict], name: str) -> list[dict]:
+    """Every device *name* could mean, as people say it -- accents and case
+    ignored. Exact id, name or alias first; then a name containing what was
+    asked; then the words: every word asked has to be in the device's name,
+    aliases, room or kind ("office light" -> "Luz de Oficina" in Oficina),
+    translated and forgiving of a typo, and a device that the name alone
+    covers beats one that needed its room. `set` wants one of these and `find`
+    lists them all, so the two can never disagree about what a name means."""
     want = fold(name)
     if not want:
+        return []
+    exact = [d for d in devices if want in {fold(d["id"]), fold(d["name"]), *map(fold, d.get("aliases", []))}]
+    if exact:
+        return exact
+    pool = [d for d in devices if want in fold(d["name"]) or
+            any(want in fold(a) for a in d.get("aliases", []))]
+    if pool:
+        return pool
+    asked = words(name)
+    by_name, by_place = [], []
+    for d in devices:
+        own = set(words(d["name"])).union(*(words(a) for a in d.get("aliases", [])))
+        if _covers(asked, own):
+            by_name.append(d)
+        elif _covers(asked, own | set(words(d.get("room") or "")) | KIND_WORDS.get(d.get("kind"), set())):
+            by_place.append(d)
+    return by_name or by_place
+
+
+def resolve(devices: list[dict], name: str) -> dict:
+    """One device for *name* (see `candidates`), or an error listing the
+    candidates. Only devices someone accepted. Never a guess between equals."""
+    if not fold(name):
         raise ActionError("name a device")
-    active = [d for d in devices if d.get("status") == "active"]
-    exact = [d for d in active if want in {fold(d["id"]), fold(d["name"]), *map(fold, d.get("aliases", []))}]
-    if len(exact) == 1:
-        return exact[0]
-    pool = exact or [d for d in active if want in fold(d["name"]) or
-                     any(want in fold(a) for a in d.get("aliases", []))]
+    pool = candidates([d for d in devices if d.get("status") == "active"], name)
     if len(pool) == 1:
         return pool[0]
     if not pool:
@@ -174,12 +254,25 @@ def resolve(devices: list[dict], name: str) -> dict:
     raise ActionError(f"'{name}' matches several devices: {names}. Use the exact name.")
 
 
-def in_room(devices: list[dict], room: str, kind: str | None = None) -> list[dict]:
-    want = fold(room)
-    kinds = (kind,) if kind else ROOM_DEFAULT_KINDS
+def match_room(devices: list[dict], room: str) -> str:
+    """The room as the registry spells it, for what someone typed ("Office",
+    "the kitchen", "living room"), or an error naming the rooms there are."""
     rooms = {fold(d["room"]): d["room"] for d in devices if d.get("room")}
-    if want not in rooms:
-        raise ActionError(f"no room called '{room}'. Rooms: {', '.join(sorted(rooms.values()))}")
+    want = fold(room)
+    if want in rooms:
+        return rooms[want]
+    asked = words(room)
+    hits = [r for f, r in rooms.items() if asked and _covers(asked, set(words(r)))]
+    if len(hits) == 1:
+        return hits[0]
+    if hits:
+        raise ActionError(f"'{room}' could be several rooms: {', '.join(sorted(hits))}")
+    raise ActionError(f"no room called '{room}'. Rooms: {', '.join(sorted(rooms.values()))}")
+
+
+def in_room(devices: list[dict], room: str, kind: str | None = None) -> list[dict]:
+    want = fold(match_room(devices, room))
+    kinds = (kind,) if kind else ROOM_DEFAULT_KINDS
     return [d for d in devices if d.get("status") == "active" and fold(d["room"]) == want
             and d.get("kind") in kinds and not d.get("missing")]
 

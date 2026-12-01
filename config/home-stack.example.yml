@@ -968,6 +968,7 @@ assistant:
     subagents: true
     complex_iterations: 80
     everyday_iterations: 40   # a cheap turn still calling tools after this escalates
+    fast_act: "off"           # shadow: the device decision engine records beside action turns (docs/routing.md)
 
   price_check: daily                # daily | weekly | off
 

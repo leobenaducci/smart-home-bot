@@ -339,7 +339,15 @@ Strata they are all there.
   password (`derive_omp_password`).
 - It runs one `omp --mode rpc` per conversation, started on the first prompt and
   stopped after 20 idle minutes. Each conversation has its own session
-  directory, so a stopped one resumes with `--continue`.
+  directory, so a stopped one resumes with `--continue` -- except after a turn
+  stopped as stuck. Resuming that session handed the model the loop it was
+  stopped for, and it ran the same grep again on the next turn, twice
+  (2026-12-01). So `_local_failed` aborts with `fresh_next`: omp-serve marks
+  the conversation (`start-fresh`, on disk), and its next turn stops the old
+  process, moves the session to `stale/<when>/` (kept, for reading what went
+  wrong) and starts without `--continue`. The portal forgets what omp was told,
+  so that turn is handed the whole conversation as text. A person's Stop keeps
+  the session.
 - It streams normalised NDJSON frames to the portal, which turns them into text
   and steps. The portal feeds the tool calls to the same `_LocalWatch`, so a
   stuck local turn is handed to Go exactly as on opencode.
