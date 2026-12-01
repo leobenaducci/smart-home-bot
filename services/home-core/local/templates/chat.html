@@ -183,6 +183,12 @@
       color: var(--honey-lt, #d9a54a);
     }
     .proj-head span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* A heading folds its conversations away, so every project fits on one
+       screen; folded is the default. */
+    .proj-head { cursor: pointer; user-select: none; }
+    .proj-head .proj-caret { flex: 0 0 auto; width: 1em; text-align: center; }
+    .proj-head .proj-count { flex: 0 0 auto; font-weight: 600; opacity: .7; }
+    .proj-group.folded .proj-items { display: none; }
     .proj-new {
       flex: 0 0 auto; font-size: .7rem; padding: 1px 7px; border-radius: 6px; cursor: pointer;
       background: transparent; color: inherit; border: 1px solid currentColor;
@@ -2663,16 +2669,15 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       return;
     }
     order.forEach(function(slug) {
-      var box = document.createElement('div'); box.className = 'proj-group';
-      var head = document.createElement('div'); head.className = 'proj-head';
-      var name = document.createElement('span'); name.textContent = '📁 ' + projectLabel(slug);
-      head.appendChild(name);
+      var box = foldableGroup(slug, '📁 ' + projectLabel(slug), groups[slug].length);
+      var head = box.firstChild, items = box.lastChild;
       if (slug !== IMPROVE_PROJECT) {
         // Fix requests start from the request's card, not from here.
         var add = document.createElement('button'); add.className = 'proj-new';
         add.textContent = '+ New';
         add.title = {{ t('chat.project_new_hint')|tojson }}.replace('{project}', projectLabel(slug));
-        add.addEventListener('click', function() {
+        add.addEventListener('click', function(e) {
+          e.stopPropagation();   // + New starts a conversation; it does not fold the heading
           inputEl.value = '';
           startNewChat(slug);
           closeSidebarMobile();
@@ -2680,23 +2685,48 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         });
         head.appendChild(add);
       }
-      box.appendChild(head);
       if (!groups[slug].length) {
         var none = document.createElement('div'); none.className = 'proj-empty';
         none.textContent = {{ t('chat.project_no_conversations')|tojson }};
-        box.appendChild(none);
+        items.appendChild(none);
       }
-      groups[slug].forEach(function(s) { box.appendChild(sessionItem(s)); });
+      groups[slug].forEach(function(s) { items.appendChild(sessionItem(s)); });
       sessionList.appendChild(box);
     });
     if (loose.length) {
-      var box = document.createElement('div'); box.className = 'proj-group';
-      var head = document.createElement('div'); head.className = 'proj-head';
-      var name = document.createElement('span'); name.textContent = {{ t('chat.project_none')|tojson }};
-      head.appendChild(name); box.appendChild(head);
-      loose.forEach(function(s) { box.appendChild(sessionItem(s)); });
+      var box = foldableGroup('', {{ t('chat.project_none')|tojson }}, loose.length);
+      loose.forEach(function(s) { box.lastChild.appendChild(sessionItem(s)); });
       sessionList.appendChild(box);
     }
+  }
+
+  /* Which headings are open, kept on this device: '' is "No project". Every
+     heading starts folded, so the list is the projects and nothing else
+     until one is opened. */
+  var OPEN_KEY = 'programmer-open-projects';
+  function openProjects() {
+    try { return JSON.parse(localStorage.getItem(OPEN_KEY) || '[]'); } catch (e) { return []; }
+  }
+  function foldableGroup(slug, label, count) {
+    var box = document.createElement('div'); box.className = 'proj-group';
+    if (openProjects().indexOf(slug) < 0) box.classList.add('folded');
+    var head = document.createElement('div'); head.className = 'proj-head';
+    var caret = document.createElement('b'); caret.className = 'proj-caret';
+    var name = document.createElement('span'); name.textContent = label;
+    var n = document.createElement('b'); n.className = 'proj-count';
+    n.textContent = count ? String(count) : '';
+    function paintCaret() { caret.textContent = box.classList.contains('folded') ? '▸' : '▾'; }
+    paintCaret();
+    head.appendChild(caret); head.appendChild(name); head.appendChild(n);
+    head.addEventListener('click', function() {
+      box.classList.toggle('folded'); paintCaret();
+      var open = openProjects().filter(function(x) { return x !== slug; });
+      if (!box.classList.contains('folded')) open.push(slug);
+      localStorage.setItem(OPEN_KEY, JSON.stringify(open));
+    });
+    var items = document.createElement('div'); items.className = 'proj-items';
+    box.appendChild(head); box.appendChild(items);
+    return box;
   }
 
   /* Load one conversation into the main view (not the whole day). */
