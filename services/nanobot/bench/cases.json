@@ -121,9 +121,9 @@
     {
       "id": "light_on",
       "prompt": "prendé la luz del living",
-      "_why": "Either route is right. The lights skill knows the rooms (list_rooms, room_on) and drives the bulbs locally; Home Assistant's intents (HassTurnOn, HassLightSet) switch the same lamps through its own copies, and since 2026-09-22 the lights are exposed to Assist on purpose. Until then this case forbade the HA intents, and every model -- deepseek-v4-flash and gemma4:e4b included -- failed a light it had actually turned on. What is still a failure is not switching anything.",
+      "_why": "Either route is right. The lights skill knows the rooms (list_rooms, room_on) and drives the bulbs locally; Home Assistant's intents (HassTurnOn, HassLightSet) switch the same lamps through its own copies, and since 2026-09-22 the lights are exposed to Assist on purpose. Until then this case forbade the HA intents, and every model -- deepseek-v4-flash and gemma4:e4b included -- failed a light it had actually turned on. What is still a failure is not switching anything. Since 2026-12-01 the devices tool (`set`) is the house's route and HA's copies leave Assist; the older routes still count for a house without it.",
       "expect_tools": [
-        "skill:lights|HassTurnOn|HassLightSet"
+        "devices_set|skill:lights|HassTurnOn|HassLightSet"
       ],
       "reply": {
         "nonempty": true

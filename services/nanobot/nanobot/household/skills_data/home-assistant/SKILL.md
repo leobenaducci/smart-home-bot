@@ -1,6 +1,6 @@
 ---
 name: home-assistant
-description: "Invoke with JSON: {\"skill\":\"home-assistant\",\"action\":\"...\"}. NOT for live state — 'is the door open', 'what is the temperature' are GetLiveContext, and switching lights is the lights skill (or HassTurnOn/HassLightSet for Home Assistant's copies). Read and edit Home Assistant *configuration* — automations, devices, entities, and what lights are called and where they are in HA. Reads: search_ha(search) | automations_for(thing) — what is wired to a switch or device | list_automations | get_automation(automation) | get_entity(entity_id) | describe_device(device) | list_ha_lights — every HA light with its entity_id, device, area | list_automation_backups([automation]) | new_devices([hours]) — what just paired | device_triggers(device) | listen_button([device], [seconds]) — what a button sends when pressed. Writes: set_automation(automation, config, [confirmed], [allow_removals]) | create_automation(config, [confirmed]) | delete_automation(automation, [confirmed]) | restore_automation(backup, [confirmed]) | enable_automation(automation) | disable_automation(automation) | reload_automations | rename_entity(entity, name) | rename_device(device, name) | set_area(target, area) | create_area(name) | pair_zigbee([seconds]) | identify_device(device) — make a Zigbee device blink. Use it whenever a message is about how something in the house is *wired* — why a button does not work, what an automation triggers on, changing what a switch does. Turning things on and off is NOT this skill: lights are the lights skill, and other devices are the Home Assistant tools."
+description: "Invoke with JSON: {\"skill\":\"home-assistant\",\"action\":\"...\"}. NOT for live state — 'is the door open', 'what is the temperature' are GetLiveContext, and switching a light, plug, switch or fan is the devices tool (`find`/`set`) where the house has one -- the lights skill or HassTurnOn/HassLightSet only where it does not. Read and edit Home Assistant *configuration* — automations, devices, entities, and what lights are called and where they are in HA. Reads: search_ha(search) | automations_for(thing) — what is wired to a switch or device | list_automations | get_automation(automation) | get_entity(entity_id) | describe_device(device) | list_ha_lights — every HA light with its entity_id, device, area | list_automation_backups([automation]) | new_devices([hours]) — what just paired | device_triggers(device) | listen_button([device], [seconds]) — what a button sends when pressed. Writes: set_automation(automation, config, [confirmed], [allow_removals]) | create_automation(config, [confirmed]) | delete_automation(automation, [confirmed]) | restore_automation(backup, [confirmed]) | enable_automation(automation) | disable_automation(automation) | reload_automations | rename_entity(entity, name) | rename_device(device, name) | set_area(target, area) | create_area(name) | pair_zigbee([seconds]) | identify_device(device) — make a Zigbee device blink. Use it whenever a message is about how something in the house is *wired* — why a button does not work, what an automation triggers on, changing what a switch does. Turning things on and off is NOT this skill: it is the devices tool (`set`) where the house has one, and otherwise the lights skill and the Home Assistant tools."
 metadata: {"nanobot":{"translatable":true,"requires":{"env":["HOMEASSISTANT_TOKEN","HOMEASSISTANT_URL"]}}}
 ---
 
@@ -29,8 +29,10 @@ is this skill's JSON block.
 **And the converse: a question about *state* is not for this skill.** "Is the
 door open", "what is the temperature", "is the alarm armed" — those are
 `GetLiveContext` and the `Hass*` tools, which you already hold and which answer
-in one call. **Anything about a light — which one is on, what colour, find it,
-turn it off — belongs to the `lights` skill**, which owns them and says so.
+in one call. **Anything about switching a device — which light is on, what
+colour, find it, turn it off — belongs to the devices tool (`find`, `set`)**
+where the house has one; it lists every device whatever system reaches it.
+Without it, lights are the `lights` skill.
 The exception is **Home Assistant's own record of a light** — what HA calls it,
 which area it is in, which device it is: that is configuration, and it is this
 skill (see *Lights in Home Assistant* below). This skill cannot see live state at
@@ -156,11 +158,12 @@ one back. `list_automation_backups` finds them again.
 
 ## Lights in Home Assistant
 
-The house's bulbs exist twice: in the `lights` skill (the plugin that drives
-them locally, and the one to use to switch them) and in Home Assistant, which
-reaches the same bulbs through SmartThings, plus Zigbee relays only HA can
-switch. HA's names and areas are what automations, dashboards and Assist use,
-so they are worth keeping right.
+A bulb can exist twice: in the devices tool (which drives it by the best
+route it has, locally where it can, and is the one to switch it with) and in
+Home Assistant, which may reach the same bulb through a cloud integration, plus
+Zigbee relays only HA can switch. HA's names and areas are what automations,
+dashboards and the devices tool's HA route read, so they are worth keeping
+right.
 
 ```json
 {"skill": "home-assistant", "action": "list_ha_lights"}
