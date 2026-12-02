@@ -248,8 +248,8 @@
         else line = line ? line + '   ' + k : k;
       });
       if (line) hx.fillText(line, 30, y);
-      // right: minimap, 5 m around you, the way you face pointing up
-      var cxm = 790, cym = 256, R = 220, s = R / 5;
+      // right: minimap, 10 m around you, the way you face pointing up
+      var cxm = 790, cym = 256, R = 220, s = R / 10;
       hx.save();
       hx.beginPath(); hx.arc(cxm, cym, R, 0, 7); hx.fillStyle = 'rgba(255,255,255,0.08)'; hx.fill(); hx.clip();
       function M(x, z) {   // a floor point to the map: right of you is right, ahead is up
@@ -257,7 +257,7 @@
         return [cxm + (dx * -fz + dz * fx) * s, cym - (dx * fx + dz * fz) * s];
       }
       hx.strokeStyle = 'rgba(255,255,255,0.10)'; hx.lineWidth = 1;
-      for (var rr = 1; rr <= 5; rr++) { hx.beginPath(); hx.arc(cxm, cym, rr * s, 0, 7); hx.stroke(); }
+      for (var rr = 2; rr <= 10; rr += 2) { hx.beginPath(); hx.arc(cxm, cym, rr * s, 0, 7); hx.stroke(); }
       var planes = {};
       items.forEach(function (q) { if (q.kind === 'plane' && q.poly) planes[q.pid] = q; });
       Object.keys(planes).forEach(function (k) {
@@ -265,7 +265,7 @@
         hx.beginPath(); poly.forEach(function (v, i) { (i ? hx.lineTo : hx.moveTo).call(hx, v[0], v[1]); });
         hx.closePath();
         if (q.orient === 'horizontal') { hx.fillStyle = 'rgba(255,255,255,0.06)'; hx.fill(); }
-        else { hx.strokeStyle = 'rgba(160,190,230,0.85)'; hx.lineWidth = 4; hx.stroke(); }
+        else { hx.strokeStyle = 'rgba(160,190,230,0.85)'; hx.lineWidth = 3; hx.stroke(); }
       });
       hx.fillStyle = 'rgba(255,255,255,0.35)';
       items.forEach(function (q) { if (q.kind === 'path') { var v = M(q.p[0], q.p[2]); hx.fillRect(v[0] - 2, v[1] - 2, 4, 4); } });
@@ -273,7 +273,7 @@
       items.forEach(function (q) { if (q.kind === 'corner') (byRoom[q.room] = byRoom[q.room] || []).push(M(q.p[0], q.p[2])); });
       Object.keys(byRoom).forEach(function (r) {
         var c = byRoom[r];
-        hx.strokeStyle = +r === room ? '#f2c46b' : '#a9c08a'; hx.lineWidth = 5;
+        hx.strokeStyle = +r === room ? '#f2c46b' : '#a9c08a'; hx.lineWidth = 4;
         hx.beginPath(); c.forEach(function (v, i) { (i ? hx.lineTo : hx.moveTo).call(hx, v[0], v[1]); });
         if (c.length > 2 && +r !== room) hx.closePath();
         hx.stroke();
@@ -282,12 +282,12 @@
         if (q.kind !== 'corner' && q.kind !== 'door') return;
         var v = M(q.p[0], q.p[2]);
         hx.fillStyle = q.kind === 'door' ? '#6f9cf0' : '#f2c46b';
-        hx.beginPath(); hx.arc(v[0], v[1], 9, 0, 7); hx.fill();
+        hx.beginPath(); hx.arc(v[0], v[1], 7, 0, 7); hx.fill();
       });
       hx.restore();
       hx.fillStyle = '#fff';   // you, facing up
       hx.beginPath(); hx.moveTo(cxm, cym - 18); hx.lineTo(cxm - 12, cym + 12); hx.lineTo(cxm + 12, cym + 12); hx.closePath(); hx.fill();
-      hx.fillStyle = '#cfc2a8'; hx.font = '22px system-ui, sans-serif'; hx.fillText('1 m', cxm + s - 18, cym + 30);
+      hx.fillStyle = '#cfc2a8'; hx.font = '22px system-ui, sans-serif'; hx.fillText('2 m', cxm + 2 * s - 18, cym + 30);
       gl.bindTexture(gl.TEXTURE_2D, htex);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, hc);
