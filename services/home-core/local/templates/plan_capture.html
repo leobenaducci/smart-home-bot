@@ -32,6 +32,8 @@
     <div><b>{{ t('plan_capture.key_right') }}</b> {{ t('plan_capture.key_right_does') }}</div>
     <div><b>{{ t('plan_capture.key_left') }}</b> {{ t('plan_capture.key_left_does') }}</div>
     <div><b>{{ t('plan_capture.key_grip') }}</b> {{ t('plan_capture.key_grip_does') }}</div>
+    <div><b>{{ t('plan_capture.key_undo') }}</b> {{ t('plan_capture.key_undo_does') }}</div>
+    <p>{{ t('plan_capture.one_hand') }}</p>
   </div>
   <p>{{ t('plan_capture.tips') }}</p>
   <button id="start">{{ t('plan_capture.start') }}</button>
@@ -95,7 +97,8 @@
     document.getElementById('undo').disabled = !items.some(function (x) { return x.kind !== 'path'; });
     drawPreview();
   }
-  document.getElementById('undo').addEventListener('click', function () {
+  document.getElementById('undo').addEventListener('click', undoLast);
+  function undoLast() {
     for (var i = items.length - 1; i >= 0; i--) {
       if (items[i].kind === 'corner' || items[i].kind === 'door') {
         var it = items[i];
@@ -106,7 +109,7 @@
       }
     }
     drawPreview();
-  });
+  }
 
   /* ---- Top-down preview: x to the right, z down the page, as seen from above ---- */
   var cv = document.getElementById('preview'), cx = cv.getContext('2d');
@@ -195,7 +198,7 @@
     xr.addEventListener('select', function (e) {
       var p = lastFrame && tip(e.inputSource, e.frame || lastFrame);
       if (!p) return;
-      record(e.inputSource.handedness === 'left' ? 'door' : 'corner', p, {hand: e.inputSource.handedness});
+      record('corner', p, {hand: e.inputSource.handedness});
       buzz(e.inputSource);
     });
     xr.addEventListener('squeeze', function (e) {
@@ -207,7 +210,7 @@
     });
     xr.addEventListener('end', function () { flush(); say(MSG.ended.replace('{n}', corners).replace('{r}', room + 1)); drawPreview(); });
 
-    var lastPath = 0, planeSeen = new Map(), planeIds = new Map();
+    var lastPath = 0, planeSeen = new Map(), planeIds = new Map(), pressed = new Map();
     xr.requestAnimationFrame(function onFrame(t, frame) {
       xr.requestAnimationFrame(onFrame);
       lastFrame = frame;
@@ -238,6 +241,19 @@
       items.forEach(function (q) {
         if (q.kind === 'corner') corner.push(q.p[0], q.p[1], q.p[2]);
         else if (q.kind === 'door') door.push(q.p[0], q.p[1], q.p[2]);
+      });
+      // A/X: a doorway side; B/Y: undo. Everything works from one controller,
+      // so the other hand can hold a phone filming.
+      frame.session.inputSources.forEach(function (src) {
+        var b = src.gamepad && src.gamepad.buttons;
+        if (!b) return;
+        var was = pressed.get(src) || [], now = [4, 5].map(function (i) { return !!(b[i] && b[i].pressed); });
+        pressed.set(src, now);
+        if (now[0] && !was[0]) {
+          var tp = frame.getPose(src.targetRaySpace, ref);
+          if (tp) { record('door', tp.transform.position, {hand: src.handedness}); buzz(src); }
+        }
+        if (now[1] && !was[1]) { undoLast(); buzz(src); }
       });
       frame.session.inputSources.forEach(function (src) {
         var p = frame.getPose(src.targetRaySpace, ref);
