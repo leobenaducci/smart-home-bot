@@ -11883,6 +11883,115 @@ def plan_capture_points():
     return jsonify(ok=True, saved=len(rows))
 
 
+# The phone that films the walk, for a person wearing the headset: they cannot
+# see its screen, and the Quest 2's passthrough is grey infrared, so the phone
+# sends what it sees a few times a second and the headset's panel shows it.
+# The page records the video itself (a camera app would hold the camera), in
+# pieces, each its own file so a retried upload is a rewrite and never a
+# duplicate. Videos are large and static: `plan_capture_video` is a bulk
+# directory, kept out of the nightly archives (deploy/manifest.yml).
+PLAN_VIDEO_DIR = os.path.join('backup_data', 'plan_capture_video')
+_PLAN_CAM_RE = re.compile(r'^[0-9a-f]{16,32}$')
+_PLAN_FRAME_MAX = 400 * 1024
+_PLAN_PIECE_MAX = 24 * 1024 * 1024
+_PLAN_LIVE_SECONDS = 6   # an older preview is a phone that stopped, not a view
+
+
+def _plan_video_dir(*parts):
+    d = os.path.join(PLAN_VIDEO_DIR, session['user'], *parts)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+@app.route('/chat/plan-capture/camera')
+@login_required
+def plan_camera_page():
+    return render_template('plan_camera.html')
+
+
+@app.route('/chat/plan-capture/frame', methods=['POST'])
+@api_login_required
+def plan_camera_frame_put():
+    data = request.get_data(cache=False)
+    if not data or len(data) > _PLAN_FRAME_MAX or not data.startswith(b'\xff\xd8'):
+        return jsonify(error='Not a JPEG frame'), 400
+    status = {'t': time.time()}
+    for k in ('rec', 'secs', 'pending'):
+        try:
+            status[k] = max(0, min(int(request.args.get(k, 0)), 10 ** 7))
+        except ValueError:
+            pass
+    d = _plan_video_dir()
+    tmp = os.path.join(d, '.live.jpg.tmp')
+    with open(tmp, 'wb') as f:
+        f.write(data)
+    os.replace(tmp, os.path.join(d, 'live.jpg'))
+    with open(os.path.join(d, '.live.json.tmp'), 'w', encoding='utf-8') as f:
+        json.dump(status, f)
+    os.replace(os.path.join(d, '.live.json.tmp'), os.path.join(d, 'live.json'))
+    return jsonify(ok=True)
+
+
+@app.route('/chat/plan-capture/frame')
+@api_login_required
+def plan_camera_frame_get():
+    d = os.path.join(PLAN_VIDEO_DIR, session['user'])
+    try:
+        with open(os.path.join(d, 'live.json'), encoding='utf-8') as f:
+            status = json.load(f)
+        with open(os.path.join(d, 'live.jpg'), 'rb') as f:
+            data = f.read()
+    except (OSError, ValueError):
+        return '', 204
+    if time.time() - float(status.get('t') or 0) > _PLAN_LIVE_SECONDS:
+        return '', 204
+    try:
+        since = float(request.args.get('since') or 0)
+    except ValueError:
+        since = 0
+    if status['t'] <= since:
+        return '', 204
+    return Response(data, 200, {'Content-Type': 'image/jpeg',
+                                'X-Frame-Time': repr(status['t']),
+                                'X-Cam-Status': json.dumps({k: status.get(k) for k in ('rec', 'secs', 'pending')})})
+
+
+@app.route('/chat/plan-capture/video', methods=['POST'])
+@api_login_required
+def plan_camera_video():
+    cam = request.args.get('cam', '')
+    if not _PLAN_CAM_RE.match(cam):
+        return jsonify(error='Invalid recording'), 400
+    if request.args.get('meta'):
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify(error='Invalid meta'), 400
+        meta = {'server_t': time.time()}
+        for k in ('t0', 'w', 'h'):
+            if isinstance(body.get(k), (int, float)):
+                meta[k] = body[k]
+        if isinstance(body.get('mime'), str):
+            meta['mime'] = body['mime'][:80]
+        with open(os.path.join(_plan_video_dir(cam), 'meta.json'), 'w', encoding='utf-8') as f:
+            json.dump(meta, f)
+        return jsonify(ok=True)
+    try:
+        seq = int(request.args.get('seq', ''))
+    except ValueError:
+        return jsonify(error='Invalid piece'), 400
+    if not 0 <= seq < 10 ** 6:
+        return jsonify(error='Invalid piece'), 400
+    data = request.get_data(cache=False)
+    if not data or len(data) > _PLAN_PIECE_MAX:
+        return jsonify(error='Invalid piece'), 400
+    d = _plan_video_dir(cam)
+    tmp = os.path.join(d, '.%06d.tmp' % seq)
+    with open(tmp, 'wb') as f:
+        f.write(data)
+    os.replace(tmp, os.path.join(d, '%06d.part' % seq))
+    return jsonify(ok=True, seq=seq)
+
+
 @app.route('/files/api/mkdir', methods=['POST'])
 @api_login_required
 def files_mkdir():

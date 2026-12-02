@@ -233,8 +233,12 @@ services:
           NANOBOT_API_PORT_BASE: "{services.nanobot.api_port_base}"
           NANOBOT_WEBSOCKET_PORT_BASE: "{services.nanobot.websocket_port_base}"
         state:
+          # `plan_capture_video/` is the walks filmed for a floor plan
+          # (/chat/plan-capture/camera): hundreds of MB each and never changed
+          # after, so bulk -- out of the nightly archive, named in its meta.
           - { path: "{paths.state}/home-core/data", mount: /app/backup_data,
-              env: HOMECORE_DATA_DIR, renamed_from: "{paths.state}/home-web/data" }
+              env: HOMECORE_DATA_DIR, renamed_from: "{paths.state}/home-web/data",
+              bulk_dirs: [plan_capture_video] }
           # opencode_sessions.db lives in the directory above rather than in a
           # `state:` entry of its own. It is already outside the pushed tree,
           # already in the backup inventory and already covered by
