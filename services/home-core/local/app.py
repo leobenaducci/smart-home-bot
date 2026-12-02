@@ -11904,7 +11904,7 @@ def files_upload_chunk():
 # capture is read whole, once, to draw a plan from.
 PLAN_CAPTURE_DIR = os.path.join('backup_data', 'plan_capture')
 _PLAN_SID_RE = re.compile(r'^[0-9a-f]{16,32}$')
-_PLAN_KINDS = {'corner', 'door', 'room', 'path', 'reset', 'undo'}
+_PLAN_KINDS = {'corner', 'door', 'room', 'path', 'reset', 'undo', 'plane'}
 
 
 @app.route('/chat/plan-capture')
@@ -11936,6 +11936,17 @@ def plan_capture_points():
                 row[k] = it[k]
         if it.get('hand') in ('left', 'right'):
             row['hand'] = it['hand']
+        if it['kind'] == 'plane':   # a wall or floor from the headset's own room setup
+            poly = it.get('poly')
+            if isinstance(poly, list) and len(poly) <= 64 and all(
+                    isinstance(q, list) and len(q) == 3
+                    and all(isinstance(v, (int, float)) and abs(v) < 1e4 for v in q) for q in poly):
+                row['poly'] = [[float(v) for v in q] for q in poly]
+            for k in ('orient', 'label'):
+                if isinstance(it.get(k), str):
+                    row[k] = it[k][:40]
+            if isinstance(it.get('pid'), int):
+                row['pid'] = it['pid']
         rows.append(row)
     d = os.path.join(PLAN_CAPTURE_DIR, session['user'])
     os.makedirs(d, exist_ok=True)
