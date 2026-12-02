@@ -137,6 +137,13 @@ check("a 409 moves it to the server's offset", "r.status === 409" in src)
 check("the id comes from the file, so a re-pick resumes", "crypto.subtle.digest('SHA-256'" in src)
 check("the one-request upload is gone from the page", "'/files/api/upload'" not in src)
 
+print("\nthe app's Files panel uploads too, into the Alfred folder it shows")
+chat = open(os.path.join(SRC, "templates", "chat.html"), encoding="utf-8").read()
+check("it has an upload button", 'id="files-upload-btn"' in chat and 'id="files-upload-input"' in chat)
+check("it sends pieces to the chunk route", "fetch('/files/api/upload-chunk'" in chat and "status === 409" in chat)
+check("into the folder the panel lists", "upOne(f, filesFolder," in chat
+      and "filesFolder = data.folder || filesFolder;" in chat)
+
 shutil.rmtree(tmp, ignore_errors=True)
 print()
 if failures:

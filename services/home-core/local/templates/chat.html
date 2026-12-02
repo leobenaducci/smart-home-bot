@@ -680,6 +680,11 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     #files-panel-title { flex:1; font-size:.95rem; font-weight:700; color:var(--ink); }
     #files-refresh-btn { padding:5px 13px; border:1px solid var(--line); border-radius:999px; background:var(--paper-2); color:var(--ink-soft); font-size:.8rem; font-weight:600; cursor:pointer; transition:background .15s,border-color .15s; flex-shrink:0; }
     #files-refresh-btn:hover { border-color:var(--honey-lt); color:var(--olive); }
+    #files-upload-btn { padding:5px 13px; border:1px solid var(--honey-lt); border-radius:999px; background:var(--paper-2); color:var(--olive); font-size:.8rem; font-weight:700; cursor:pointer; flex-shrink:0; }
+    #files-upload-btn:disabled { opacity:.55; cursor:wait; }
+    #files-upload-status { padding:8px 16px; font-size:.78rem; color:var(--ink-soft); border-bottom:1px solid var(--line); }
+    #files-upload-status[hidden] { display:none; }
+    #files-upload-status.bad { color:#AC4B36; }
     #files-list { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:8px; }
     #files-list::-webkit-scrollbar { width:4px; }
     #files-list::-webkit-scrollbar-thumb { background:#d8ccb4; border-radius:4px; }
@@ -1685,8 +1690,11 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
       <div id="files-panel-header">
         <button id="files-back-btn">&#8592; Back</button>
         <div id="files-panel-title">📁 My files</div>
+        <button id="files-upload-btn">{{ t('chat.files_upload') }}</button>
         <button id="files-refresh-btn">&#8635; Refresh</button>
+        <input type="file" id="files-upload-input" multiple hidden>
       </div>
+      <div id="files-upload-status" hidden></div>
       <div id="files-list"></div>
     </div>
 
@@ -6056,6 +6064,10 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
   var filesList = document.getElementById('files-list');
   var filesBackBtn = document.getElementById('files-back-btn');
   var filesRefreshBtn = document.getElementById('files-refresh-btn');
+  var filesUploadBtn = document.getElementById('files-upload-btn');
+  var filesUploadInput = document.getElementById('files-upload-input');
+  var filesUploadStatus = document.getElementById('files-upload-status');
+  var filesFolder = null;   // this person's Alfred folder, as /chat/workspace reports it
 
   function formatSize(bytes) {
     if (bytes < 1024) return bytes + ' B';
@@ -6099,6 +6111,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         filesList.innerHTML = '<div style="padding:20px;text-align:center;color:#9E7A5A;font-size:.85rem;">No files here yet. Whatever Alfred saves for you appears in this folder.</div>';
         return;
       }
+      filesFolder = data.folder || filesFolder;
       var prefix = data.folder ? data.folder + '/' : '';
       var shortName = function(p) { return prefix && p.indexOf(prefix) === 0 ? p.slice(prefix.length) : p; };
       data.files.forEach(function(f) {
@@ -6149,6 +6162,80 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
   }
 
   function openFiles() { filesPanel.classList.add('open'); loadFiles(); }
+
+  /* Upload into the Alfred folder this panel shows, so what is sent here is
+     what Alfred can see. In pieces, each its own request, as on the Files
+     page (files_upload_chunk): a phone on mobile data loses one piece to a
+     dropped connection, not the whole file, and picking the same file again
+     after a failure resumes it -- the id comes from the file and the folder. */
+  var UP_CHUNK = 8 * 1024 * 1024;
+  function upSay(text, bad) {
+    filesUploadStatus.hidden = !text; filesUploadStatus.textContent = text || '';
+    filesUploadStatus.classList.toggle('bad', !!bad);
+  }
+  async function upId(f, path) {
+    var key = path + '|' + f.name + '|' + f.size + '|' + f.lastModified;
+    var bytes;
+    try { bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))); }
+    catch (e) { bytes = crypto.getRandomValues(new Uint8Array(32)); }
+    return Array.prototype.map.call(bytes.slice(0, 16), function(b) { return b.toString(16).padStart(2, '0'); }).join('');
+  }
+  async function upHas(path, id) {
+    var r = await fetch('/files/api/upload-chunk?' + new URLSearchParams({path: path, upload_id: id}));
+    var d = await r.json();
+    if (!r.ok || typeof d.size !== 'number') throw new Error(d.error || ('HTTP ' + r.status));
+    return d.size;
+  }
+  async function upOne(f, path, onBytes) {
+    var id = await upId(f, path), offset = 0, tries = 0;
+    try { offset = await upHas(path, id); } catch (e) {}
+    if (offset > f.size) offset = 0;
+    while (true) {
+      var fd = new FormData();
+      fd.append('path', path); fd.append('name', f.name); fd.append('upload_id', id);
+      fd.append('offset', String(offset)); fd.append('total', String(f.size));
+      fd.append('chunk', f.slice(offset, offset + UP_CHUNK), 'chunk');
+      var r = null, d = {};
+      try {
+        r = await fetch('/files/api/upload-chunk', {method: 'POST', headers: {'X-CSRF-Token': CSRF_TOKEN}, body: fd});
+        d = await r.json().catch(function() { return {}; });
+      } catch (e) { r = null; }
+      if (r && r.status === 409 && typeof d.size === 'number') { offset = d.size; continue; }
+      if (r && r.ok) {
+        offset = d.size; tries = 0; onBytes(offset);
+        if (d.saved) return d.saved;
+        continue;
+      }
+      if (r && r.status >= 400 && r.status < 500) throw new Error(d.error || ('HTTP ' + r.status));
+      if (++tries > 10) throw new Error({{ t('chat.files_upload_kept_failing')|tojson }});
+      upSay({{ t('chat.files_upload_retrying')|tojson }}.replace('{name}', f.name).replace('{n}', tries), true);
+      await new Promise(function(res) { setTimeout(res, Math.min(30000, 1000 * Math.pow(2, tries))); });
+      try { offset = await upHas(path, id); } catch (e) {}
+    }
+  }
+  filesUploadBtn.addEventListener('click', function() { filesUploadInput.click(); });
+  filesUploadInput.addEventListener('change', async function() {
+    var list = Array.prototype.slice.call(filesUploadInput.files || []);
+    filesUploadInput.value = '';
+    if (!list.length) return;
+    if (!filesFolder) { upSay({{ t('chat.files_upload_no_folder')|tojson }}, true); return; }
+    var all = list.reduce(function(n, f) { return n + f.size; }, 0) || 1, before = 0, errors = [];
+    filesUploadBtn.disabled = true;
+    for (var i = 0; i < list.length; i++) {
+      var f = list[i];
+      try {
+        await upOne(f, filesFolder, function(n) {
+          upSay({{ t('chat.files_uploading')|tojson }}.replace('{name}', f.name)
+                .replace('{pct}', Math.floor((before + n) / all * 100)));
+        });
+      } catch (e) { errors.push(f.name + ' (' + e.message + ')'); }
+      before += f.size;
+    }
+    filesUploadBtn.disabled = false;
+    if (errors.length) upSay({{ t('chat.files_upload_failed')|tojson }}.replace('{files}', errors.join(', ')), true);
+    else upSay({{ t('chat.files_uploaded')|tojson }}.replace('{n}', list.length));
+    loadFiles();
+  });
   filesBackBtn.addEventListener('click', function() { filesPanel.classList.remove('open'); });
   filesRefreshBtn.addEventListener('click', loadFiles);
 
