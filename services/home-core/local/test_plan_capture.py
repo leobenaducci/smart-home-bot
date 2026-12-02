@@ -82,11 +82,13 @@ check("a room-setup wall keeps its outline and label", rows[4].get("poly") == [[
       [3.0, 2.5, -4.0], [0.0, 2.5, -4.0]] and rows[4].get("label") == "wall" and rows[4].get("pid") == 1, rows[4])
 check("a broken outline is dropped, the plane kept", "poly" not in rows[5], rows[5])
 c.post("/chat/plan-capture/points", headers=H, json={"sid": SID, "items": [
-    {"kind": "orient", "p": [0, 1.6, 0], "t": 6, "room": 0, "face": [0.6, -0.8], "toward": "left"},
+    {"kind": "orient", "p": [0, 1.6, 0], "t": 6, "room": 0, "face": [0.6, -0.8], "toward": "left",
+     "device": "phone", "space": "local"},
     {"kind": "orient", "p": [0, 1.6, 0], "t": 7, "room": 0, "face": [5, 0], "toward": "sideways"}]})
 rows = [json.loads(line) for line in open(path)]
 check("the facing at Start is kept, with the side of the plan it points to",
-      rows[6].get("face") == [0.6, -0.8] and rows[6].get("toward") == "left", rows[6])
+      rows[6].get("face") == [0.6, -0.8] and rows[6].get("toward") == "left"
+      and rows[6].get("device") == "phone" and rows[6].get("space") == "local", rows[6])
 check("a facing that is not a direction, or a side that is not one, is dropped",
       "face" not in rows[7] and "toward" not in rows[7], rows[7])
 check("too many points in one batch are refused", c.post(

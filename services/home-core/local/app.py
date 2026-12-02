@@ -11960,6 +11960,10 @@ def plan_capture_points():
                 row['face'] = [float(v) for v in face]
             if it.get('toward') in ('up', 'left', 'right', 'down'):
                 row['toward'] = it['toward']
+            if it.get('device') in ('headset', 'phone'):
+                row['device'] = it['device']
+            if it.get('space') in ('local-floor', 'local'):
+                row['space'] = it['space']
         rows.append(row)
     d = os.path.join(PLAN_CAPTURE_DIR, session['user'])
     os.makedirs(d, exist_ok=True)
