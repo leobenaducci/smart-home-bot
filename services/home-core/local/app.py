@@ -11688,6 +11688,8 @@ def files_list():
         for e in smbclient.scandir(unc):
             if e.name in FILES_HIDDEN:
                 continue  # hidden deploy folder — never list it (incl. admin root browse)
+            if _UPLOAD_PART_RE.match(e.name):
+                continue  # a chunked upload still arriving; see files_upload_chunk
             try:
                 st = e.stat()
                 size, mtime = st.st_size, int(st.st_mtime)
@@ -11828,6 +11830,69 @@ def files_upload():
         except Exception:
             errors.append(name)
     return jsonify(ok=not errors, saved=saved, errors=errors)
+
+
+# --- Chunked, resumable uploads ------------------------------------------------
+# One request per file was fine on the wifi and lost on a phone: the chat proxy
+# holds a request's whole body before passing it on, and a video of a few
+# hundred MB over mobile data is one long request that any dropped connection
+# throws away entire. The page now sends files in pieces of a few MB, each its
+# own request, into a hidden part file beside the destination; a piece that
+# fails is sent again, and the server says how much it already has, so a drop
+# costs one piece and an interrupted upload picks up where it stopped. The last
+# piece renames the part file into place.
+UPLOAD_CHUNK_MAX = 16 * 1024 * 1024
+_UPLOAD_ID_RE = re.compile(r'^[0-9a-f]{16,64}$')
+_UPLOAD_PART_RE = re.compile(r'^\.upload-[0-9a-f]{16,64}\.part$')
+
+
+@app.route('/files/api/upload-chunk', methods=['GET', 'POST'])
+@api_login_required
+def files_upload_chunk():
+    src = request.args if request.method == 'GET' else request.form
+    upload_id = str(src.get('upload_id') or '')
+    if not _UPLOAD_ID_RE.match(upload_id):
+        return jsonify(error='Invalid upload id'), 400
+    dir_unc = _files_resolve(session['user'], src.get('path', ''))
+    if dir_unc is None:
+        return jsonify(error='Acceso denegado'), 403
+    part = fr'{dir_unc}\.upload-{upload_id}.part'
+    try:
+        have = smbclient.stat(part).st_size
+    except OSError:
+        have = 0
+    if request.method == 'GET':
+        return jsonify(size=have)
+
+    name = os.path.basename((request.form.get('name') or '').replace('\\', '/'))
+    if not name or name in ('.', '..') or _UPLOAD_PART_RE.match(name):
+        return jsonify(error='Invalid name'), 400
+    try:
+        offset = int(request.form.get('offset', ''))
+        total = int(request.form.get('total', ''))
+    except ValueError:
+        return jsonify(error='Invalid offset'), 400
+    if total < 0 or offset < 0:
+        return jsonify(error='Invalid offset'), 400
+    # Not where the server is: the page resumes from what it is told here.
+    if offset != have:
+        return jsonify(error='offset', size=have), 409
+    piece = request.files.get('chunk')
+    data = piece.stream.read(UPLOAD_CHUNK_MAX + 1) if piece else b''
+    if len(data) > UPLOAD_CHUNK_MAX:
+        return jsonify(error='That piece is too large.'), 413
+    if offset + len(data) > total:
+        return jsonify(error='More than the file\'s size'), 400
+    try:
+        with smbclient.open_file(part, mode='ab') as out:
+            out.write(data)
+        have = offset + len(data)
+        if have < total:
+            return jsonify(size=have)
+        smbclient.replace(part, fr'{dir_unc}\{name}')
+    except Exception as ex:
+        return jsonify(error=str(ex)), 500
+    return jsonify(size=have, saved=name)
 
 
 @app.route('/files/api/mkdir', methods=['POST'])
