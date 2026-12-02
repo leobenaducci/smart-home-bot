@@ -11895,6 +11895,56 @@ def files_upload_chunk():
     return jsonify(size=have, saved=name)
 
 
+# --- Floor-plan capture with a headset ----------------------------------------
+# A WebXR page for a standalone headset (Quest): its tracking is metric and does
+# not drift across a house the way a reconstruction from a phone video does.
+# The person walks the house touching wall corners with a controller; each
+# point, and the headset's path every half second, lands here as it is taken.
+# Under /chat so the public proxy already carries it. Files, not a table: a
+# capture is read whole, once, to draw a plan from.
+PLAN_CAPTURE_DIR = os.path.join('backup_data', 'plan_capture')
+_PLAN_SID_RE = re.compile(r'^[0-9a-f]{16,32}$')
+_PLAN_KINDS = {'corner', 'door', 'room', 'path', 'reset', 'undo'}
+
+
+@app.route('/chat/plan-capture')
+@login_required
+def plan_capture_page():
+    return render_template('plan_capture.html')
+
+
+@app.route('/chat/plan-capture/points', methods=['POST'])
+@api_login_required
+def plan_capture_points():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not _PLAN_SID_RE.match(str(body.get('sid') or '')):
+        return jsonify(error='Invalid capture'), 400
+    items = body.get('items')
+    if not isinstance(items, list) or len(items) > 500:
+        return jsonify(error='Invalid points'), 400
+    rows = []
+    for it in items:
+        if not isinstance(it, dict) or it.get('kind') not in _PLAN_KINDS:
+            continue
+        p = it.get('p')
+        if not (isinstance(p, list) and len(p) == 3
+                and all(isinstance(v, (int, float)) and abs(v) < 1e4 for v in p)):
+            continue
+        row = {'kind': it['kind'], 'p': [float(v) for v in p]}
+        for k in ('t', 'room', 'of'):
+            if isinstance(it.get(k), (int, float)):
+                row[k] = it[k]
+        if it.get('hand') in ('left', 'right'):
+            row['hand'] = it['hand']
+        rows.append(row)
+    d = os.path.join(PLAN_CAPTURE_DIR, session['user'])
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, body['sid'] + '.jsonl'), 'a', encoding='utf-8') as f:
+        for row in rows:
+            f.write(json.dumps(row) + '\n')
+    return jsonify(ok=True, saved=len(rows))
+
+
 @app.route('/files/api/mkdir', methods=['POST'])
 @api_login_required
 def files_mkdir():
