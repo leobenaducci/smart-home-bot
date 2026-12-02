@@ -53,6 +53,7 @@
     <p>{{ t('plan_capture.one_hand') }}</p>
   </div>
   <p>{{ t('plan_capture.phone') }}</p>
+  <p>{{ t('plan_capture.camera_link').replace('{url}', request.url_root ~ 'chat/plan-capture/camera') }}</p>
   <p>{{ t('plan_capture.tips') }}</p>
   <label class="face">{{ t('plan_capture.face') }}
     <select id="face">
@@ -95,7 +96,8 @@
       'hud_sent': t('plan_capture.hud_sent'), 'hud_waiting': t('plan_capture.hud_waiting'),
       'hud_keys': t('plan_capture.hud_keys'), 'hud_reset': t('plan_capture.hud_reset'),
       'hud_keys_phone': t('plan_capture.hud_keys_phone'), 'hud_aim': t('plan_capture.hud_aim'),
-      'hud_looking': t('plan_capture.hud_looking')}|tojson }};
+      'hud_looking': t('plan_capture.hud_looking'), 'hud_cam_rec': t('plan_capture.hud_cam_rec'),
+      'hud_cam_idle': t('plan_capture.hud_cam_idle'), 'hud_cam_sending': t('plan_capture.hud_cam_sending')}|tojson }};
   var statusEl = document.getElementById('status');
   function say(text, bad) { statusEl.textContent = text; statusEl.className = bad ? 'bad' : ''; }
 
@@ -389,9 +391,54 @@
       [[-1, 1], [-1, -1], [1, 1], [1, -1]].forEach(function (sgn) {
         for (var i = 0; i < 3; i++) q.push(c[i] + r[i] * w * sgn[0] + u[i] * h * sgn[1]);
       });
-      return {quad: q, fx: Math.sin(yaw), fz: Math.cos(yaw)};
+      // The phone's view, when one is filming: beside the panel, on the left.
+      var cq = [], off = PW / 2 + 0.02 + CW / 2;
+      [[-1, 1], [-1, -1], [1, 1], [1, -1]].forEach(function (sgn) {
+        for (var i = 0; i < 3; i++) cq.push(c[i] - r[i] * off + r[i] * CW / 2 * sgn[0] + u[i] * CW / 2 * sgn[1]);
+      });
+      return {quad: q, cam: cq, fx: Math.sin(yaw), fz: Math.cos(yaw)};
     }
-    function drawHud(quad, view) {
+
+    /* ---- The filming phone's view (/chat/plan-capture/camera) ---- */
+    var CW = 0.30, cc = document.createElement('canvas'); cc.width = 512; cc.height = 512;
+    var ccx = cc.getContext('2d'), ctex = gl.createTexture(), cam = {at: 0, since: 0, dirty: false, live: false};
+    gl.bindTexture(gl.TEXTURE_2D, ctex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    var camBusy = false, camTimer = phone ? null : setInterval(function () {
+      if (camBusy) return;
+      camBusy = true;
+      fetch('/chat/plan-capture/frame?since=' + cam.since, {cache: 'no-store'}).then(function (r) {
+        if (r.status !== 200) {
+          if (cam.live && Date.now() - cam.at > 6000) { cam.live = false; }
+          return null;
+        }
+        cam.since = parseFloat(r.headers.get('X-Frame-Time')) || cam.since;
+        var st = {}; try { st = JSON.parse(r.headers.get('X-Cam-Status') || '{}'); } catch (e) {}
+        return r.blob().then(createImageBitmap).then(function (img) {
+          var W = 512, H = 512, bar = 56, s = Math.min(W / img.width, (H - bar) / img.height);
+          var w = img.width * s, h = img.height * s;
+          ccx.clearRect(0, 0, W, H);
+          ccx.fillStyle = 'rgba(28,24,18,0.85)'; ccx.fillRect(0, 0, W, H);
+          ccx.drawImage(img, (W - w) / 2, (H - bar - h) / 2, w, h);
+          ccx.font = '700 32px system-ui, sans-serif';
+          if (st.rec) {
+            var m = Math.floor(st.secs / 60), sec = String(st.secs % 60).padStart(2, '0');
+            ccx.fillStyle = '#ef4b36'; ccx.beginPath(); ccx.arc(26, H - 28, 11, 0, 7); ccx.fill();
+            ccx.fillStyle = '#fff'; ccx.fillText(MSG.hud_cam_rec.replace('{t}', m + ':' + sec), 46, H - 17);
+            if (st.pending > 1) {
+              ccx.fillStyle = '#f2c46b'; ccx.textAlign = 'right';
+              ccx.fillText(MSG.hud_cam_sending.replace('{n}', st.pending), W - 16, H - 17); ccx.textAlign = 'left';
+            }
+          } else { ccx.fillStyle = '#ef8f78'; ccx.fillText(MSG.hud_cam_idle, 16, H - 17); }
+          if (img.close) img.close();
+          cam.at = Date.now(); cam.live = true; cam.dirty = true;
+        });
+      }).catch(function () {}).then(function () { camBusy = false; });
+    }, 300);
+
+    function drawHud(quad, view, tex) {
       gl.useProgram(hprog);
       gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.bindBuffer(gl.ARRAY_BUFFER, hbuf);
@@ -401,7 +448,7 @@
       gl.enableVertexAttribArray(hloc.uv); gl.vertexAttribPointer(hloc.uv, 2, gl.FLOAT, false, 0, 0);
       gl.uniformMatrix4fv(hloc.proj, false, view.projectionMatrix);
       gl.uniformMatrix4fv(hloc.view, false, view.transform.inverse.matrix);
-      gl.bindTexture(gl.TEXTURE_2D, htex);
+      gl.bindTexture(gl.TEXTURE_2D, tex || htex);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.disableVertexAttribArray(hloc.uv);
       gl.disable(gl.BLEND);
@@ -453,7 +500,7 @@
       note(MSG.room.replace('{r}', room + 1));
       buzz(e.inputSource);
     });
-    xr.addEventListener('end', function () { ov.hidden = true; flush(); say(MSG.ended.replace('{n}', corners).replace('{r}', room + 1)); drawPreview(); });
+    xr.addEventListener('end', function () { ov.hidden = true; if (camTimer) clearInterval(camTimer); flush(); say(MSG.ended.replace('{n}', corners).replace('{r}', room + 1)); drawPreview(); });
 
     var lastHead = null, lastPath = 0, lastT = 0, planeSeen = new Map(), planeIds = new Map(), pressed = new Map();
     xr.requestAnimationFrame(function onFrame(t, frame) {
@@ -493,6 +540,13 @@
       if (t - lastPath > 500) { lastPath = t; record('path', head.transform.position); hudDirty = true; }
       var dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0; lastT = t;
       var panel = placeHud(head, dt);
+      if (cam.dirty) {
+        cam.dirty = false;
+        gl.bindTexture(gl.TEXTURE_2D, ctex);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cc);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      }
       if ((hud.on || phone) && (hudDirty || t - hud.drawn > 250)) {
         hud.drawn = t; hudDirty = false;
         paintHud(head.transform.position, panel.fx, panel.fz);
@@ -537,6 +591,7 @@
         draw(rays, gl.LINES, [1, 1, 1, 0.9], 1, view);
         if (aim) draw([aim.x, aim.y, aim.z], gl.POINTS, [0.66, 0.75, 0.54, 1], 14, view);
         if (hud.on) drawHud(panel.quad, view);
+        if (hud.on && cam.live) drawHud(panel.cam, view, ctex);
         gl.useProgram(prog);
       });
     });

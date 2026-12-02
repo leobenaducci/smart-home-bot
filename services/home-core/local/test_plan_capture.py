@@ -97,6 +97,46 @@ check("too many points in one batch are refused", c.post(
 check("without the CSRF token nothing is stored", c.post(
     "/chat/plan-capture/points", json={"sid": SID, "items": []}).status_code in (400, 403))
 
+print("\nthe filming phone")
+r = c.get("/chat/plan-capture/camera")
+check("its page renders", r.status_code == 200 and "MediaRecorder" in r.get_data(as_text=True), r.status_code)
+check("the headset page says where it is", "chat/plan-capture/camera" in c.get("/chat/plan-capture").get_data(as_text=True))
+check("no preview yet: nothing to show", c.get("/chat/plan-capture/frame").status_code == 204)
+JPG = b"\xff\xd8" + b"x" * 100
+check("something that is not a JPEG is refused", c.post(
+    "/chat/plan-capture/frame", headers=H, data=b"nope").status_code == 400)
+check("a preview is accepted", c.post(
+    "/chat/plan-capture/frame?rec=1&secs=12&pending=3", headers=H, data=JPG).status_code == 200)
+r = c.get("/chat/plan-capture/frame")
+st = json.loads(r.headers.get("X-Cam-Status") or "{}")
+check("the headset gets it, with what the phone is doing",
+      r.status_code == 200 and r.data == JPG and st == {"rec": 1, "secs": 12, "pending": 3}, (r.status_code, st))
+check("and not again until there is a newer one", c.get(
+    "/chat/plan-capture/frame?since=" + r.headers["X-Frame-Time"]).status_code == 204)
+live = os.path.join(dst, "backup_data", "plan_capture_video", USER, "live.json")
+old = json.load(open(live)); old["t"] -= 60; json.dump(old, open(live, "w"))
+check("a preview from a phone that stopped is not shown", c.get("/chat/plan-capture/frame").status_code == 204)
+check("another person's preview is not this one's", anon.get("/chat/plan-capture/frame").status_code in (302, 401))
+CAM = "cd" * 12
+check("the recording's meta is kept", c.post(
+    "/chat/plan-capture/video?cam=%s&meta=1" % CAM, headers=H,
+    json={"t0": 1700000000000, "mime": "video/mp4", "w": 1920, "h": 1080}).status_code == 200)
+for seq in (0, 1, 1):
+    c.post("/chat/plan-capture/video?cam=%s&seq=%d" % (CAM, seq), headers=H, data=b"piece%d" % seq)
+vd = os.path.join(dst, "backup_data", "plan_capture_video", USER, CAM)
+check("pieces are stored one file each, a retry rewriting its own",
+      sorted(f for f in os.listdir(vd) if f.endswith(".part")) == ["000000.part", "000001.part"]
+      and open(os.path.join(vd, "000001.part"), "rb").read() == b"piece1", os.listdir(vd))
+meta = json.load(open(os.path.join(vd, "meta.json")))
+check("with when it started", meta.get("t0") == 1700000000000 and meta.get("mime") == "video/mp4", meta)
+check("a recording id that is not one is refused", c.post(
+    "/chat/plan-capture/video?cam=../x&seq=0", headers=H, data=b"x").status_code == 400)
+check("a piece number that is not one is refused", c.post(
+    "/chat/plan-capture/video?cam=%s&seq=-1" % CAM, headers=H, data=b"x").status_code == 400)
+check("without the CSRF token no piece is stored", c.post(
+    "/chat/plan-capture/video?cam=%s&seq=5" % CAM, data=b"x").status_code in (400, 403)
+      and not os.path.exists(os.path.join(vd, "000005.part")))
+
 shutil.rmtree(tmp, ignore_errors=True)
 print()
 if failures:
