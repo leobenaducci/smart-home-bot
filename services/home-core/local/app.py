@@ -11820,7 +11820,7 @@ def files_upload():
 # capture is read whole, once, to draw a plan from.
 PLAN_CAPTURE_DIR = os.path.join('backup_data', 'plan_capture')
 _PLAN_SID_RE = re.compile(r'^[0-9a-f]{16,32}$')
-_PLAN_KINDS = {'corner', 'door', 'room', 'path', 'reset', 'undo', 'plane'}
+_PLAN_KINDS = {'corner', 'door', 'room', 'path', 'reset', 'undo', 'plane', 'orient'}
 
 
 @app.route('/chat/plan-capture')
@@ -11863,6 +11863,13 @@ def plan_capture_points():
                     row[k] = it[k][:40]
             if isinstance(it.get('pid'), int):
                 row['pid'] = it['pid']
+        if it['kind'] == 'orient':  # which way the head faced at Start, and where that is on the plan
+            face = it.get('face')
+            if isinstance(face, list) and len(face) == 2 and all(
+                    isinstance(v, (int, float)) and abs(v) <= 1.0001 for v in face):
+                row['face'] = [float(v) for v in face]
+            if it.get('toward') in ('up', 'left', 'right', 'down'):
+                row['toward'] = it['toward']
         rows.append(row)
     d = os.path.join(PLAN_CAPTURE_DIR, session['user'])
     os.makedirs(d, exist_ok=True)

@@ -16,6 +16,9 @@
              background: #7E8A61; color: #fff; cursor: pointer; margin: 14px 8px 0 0; }
     button.ghost { background: #fff; color: #7E8A61; border: 1px solid #7E8A61; }
     button:disabled { opacity: .5; cursor: not-allowed; }
+    label.face { display: block; margin-top: 10px; font-weight: 600; }
+    label.face select { font: inherit; padding: 8px 12px; border-radius: 10px; margin-left: 6px; }
+    .hint { font-size: .9rem; color: #6b5a45; margin: 6px 0 0; }
     #status { margin-top: 14px; font-weight: 600; }
     #status.bad { color: #AC4B36; }
     canvas#preview { width: 100%; height: 420px; background: #fff; border: 1px solid #e3d3b5;
@@ -36,6 +39,15 @@
     <p>{{ t('plan_capture.one_hand') }}</p>
   </div>
   <p>{{ t('plan_capture.tips') }}</p>
+  <label class="face">{{ t('plan_capture.face') }}
+    <select id="face">
+      <option value="up">↑ {{ t('plan_capture.face_up') }}</option>
+      <option value="left">← {{ t('plan_capture.face_left') }}</option>
+      <option value="right">→ {{ t('plan_capture.face_right') }}</option>
+      <option value="down">↓ {{ t('plan_capture.face_down') }}</option>
+    </select>
+  </label>
+  <p class="hint">{{ t('plan_capture.face_hint') }}</p>
   <button id="start">{{ t('plan_capture.start') }}</button>
   <button id="undo" class="ghost" disabled>{{ t('plan_capture.undo') }}</button>
   <div id="status"></div>
@@ -66,6 +78,21 @@
   var sid = Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(12)),
       function (b) { return b.toString(16).padStart(2, '0'); }).join('');
   var items = [], queue = [], room = 0, corners = 0, doors = 0;
+  // Which way the plan is turned: the head's facing at Start is the plan's
+  // `toward` side. Until Start, the plan is drawn as the headset sees it.
+  var faceSel = document.getElementById('face');
+  try { faceSel.value = localStorage.getItem('plan-capture-face') || 'up'; } catch (e) {}
+  faceSel.addEventListener('change', function () {
+    try { localStorage.setItem('plan-capture-face', faceSel.value); } catch (e) {}
+  });
+  var SCREEN = {up: [0, -1], left: [-1, 0], right: [1, 0], down: [0, 1]};
+  var orient = null;   // {f: [fx, fz] at Start, D: screen direction it points}
+  // A floor direction (dx, dz) to the plan's screen axes (y down).
+  function toPlan(dx, dz) {
+    if (!orient) return [dx, dz];
+    var f = orient.f, D = orient.D, a = dx * f[0] + dz * f[1], b = dx * -f[1] + dz * f[0];
+    return [a * D[0] - b * D[1], a * D[1] + b * D[0]];
+  }
   // What the headset's panel shows: the last thing that happened, for a moment.
   var flash = {text: '', until: 0, bad: false}, online = true, hudDirty = true;
   function note(text, bad) { flash = {text: text, until: Date.now() + 2500, bad: !!bad}; hudDirty = true; }
@@ -129,11 +156,13 @@
     cx.clearRect(0, 0, w, h);
     var pts = items.filter(function (x) { return x.kind === 'corner' || x.kind === 'door' || x.kind === 'path'; });
     if (!pts.length) return;
-    var xs = pts.map(function (q) { return q.p[0]; }), zs = pts.map(function (q) { return q.p[2]; });
+    var pl = new Map();
+    pts.forEach(function (q) { pl.set(q, toPlan(q.p[0], q.p[2])); });
+    var xs = pts.map(function (q) { return pl.get(q)[0]; }), zs = pts.map(function (q) { return pl.get(q)[1]; });
     var x0 = Math.min.apply(null, xs) - 1, x1 = Math.max.apply(null, xs) + 1;
     var z0 = Math.min.apply(null, zs) - 1, z1 = Math.max.apply(null, zs) + 1;
     var s = Math.min(w / (x1 - x0), h / (z1 - z0));
-    function X(q) { return (q.p[0] - x0) * s; } function Z(q) { return (q.p[2] - z0) * s; }
+    function X(q) { return (pl.get(q)[0] - x0) * s; } function Z(q) { return (pl.get(q)[1] - z0) * s; }
     cx.fillStyle = '#bbb';
     pts.forEach(function (q) { if (q.kind === 'path') cx.fillRect(X(q) - 1, Z(q) - 1, 2, 2); });
     // corners of one room joined in the order taken
@@ -248,13 +277,13 @@
         else line = line ? line + '   ' + k : k;
       });
       if (line) hx.fillText(line, 30, y);
-      // right: minimap, 10 m around you, the way you face pointing up
+      // right: minimap, 10 m around you, turned like your plan
       var cxm = 790, cym = 256, R = 220, s = R / 10;
       hx.save();
       hx.beginPath(); hx.arc(cxm, cym, R, 0, 7); hx.fillStyle = 'rgba(255,255,255,0.08)'; hx.fill(); hx.clip();
-      function M(x, z) {   // a floor point to the map: right of you is right, ahead is up
-        var dx = x - hp.x, dz = z - hp.z;
-        return [cxm + (dx * -fz + dz * fx) * s, cym - (dx * fx + dz * fz) * s];
+      function M(x, z) {   // a floor point to the map, around you
+        var v = toPlan(x - hp.x, z - hp.z);
+        return [cxm + v[0] * s, cym + v[1] * s];
       }
       hx.strokeStyle = 'rgba(255,255,255,0.10)'; hx.lineWidth = 1;
       for (var rr = 2; rr <= 10; rr += 2) { hx.beginPath(); hx.arc(cxm, cym, rr * s, 0, 7); hx.stroke(); }
@@ -285,8 +314,11 @@
         hx.beginPath(); hx.arc(v[0], v[1], 7, 0, 7); hx.fill();
       });
       hx.restore();
-      hx.fillStyle = '#fff';   // you, facing up
-      hx.beginPath(); hx.moveTo(cxm, cym - 18); hx.lineTo(cxm - 12, cym + 12); hx.lineTo(cxm + 12, cym + 12); hx.closePath(); hx.fill();
+      var dir = toPlan(fx, fz), ang = Math.atan2(dir[1], dir[0]) + Math.PI / 2;
+      hx.save(); hx.translate(cxm, cym); hx.rotate(ang);   // you, pointing the way you face
+      hx.fillStyle = '#fff';
+      hx.beginPath(); hx.moveTo(0, -18); hx.lineTo(-12, 12); hx.lineTo(12, 12); hx.closePath(); hx.fill();
+      hx.restore();
       hx.fillStyle = '#cfc2a8'; hx.font = '22px system-ui, sans-serif'; hx.fillText('2 m', cxm + 2 * s - 18, cym + 30);
       gl.bindTexture(gl.TEXTURE_2D, htex);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
@@ -378,6 +410,12 @@
       });
       var head = frame.getViewerPose(ref);
       if (!head) return;
+      if (!orient) {   // the first look: this way is the plan's chosen side
+        var hm = head.transform.matrix, hl = Math.hypot(hm[8], hm[10]) || 1;
+        orient = {f: [-hm[8] / hl, -hm[10] / hl], D: SCREEN[faceSel.value] || SCREEN.up};
+        record('orient', head.transform.position, {face: [+orient.f[0].toFixed(4), +orient.f[1].toFixed(4)],
+                                                   toward: faceSel.value});
+      }
       if (t - lastPath > 500) { lastPath = t; record('path', head.transform.position); hudDirty = true; }
       var dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0; lastT = t;
       var panel = placeHud(head, dt);
