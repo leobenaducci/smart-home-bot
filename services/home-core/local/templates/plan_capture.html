@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{{ t('plan_capture.title') }}</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #f4ede0; color: #3b2f22; }
+    main { max-width: 760px; margin: 0 auto; padding: 24px 18px; }
+    h1 { font-size: 1.5rem; margin: 0 0 8px; }
+    p, li { line-height: 1.45; }
+    .keys { background: #fffaf0; border: 1px solid #e3d3b5; border-radius: 12px; padding: 12px 16px; }
+    .keys b { display: inline-block; min-width: 9.5em; }
+    button { font: inherit; font-weight: 700; padding: 12px 20px; border-radius: 999px; border: 0;
+             background: #7E8A61; color: #fff; cursor: pointer; margin: 14px 8px 0 0; }
+    button.ghost { background: #fff; color: #7E8A61; border: 1px solid #7E8A61; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    #status { margin-top: 14px; font-weight: 600; }
+    #status.bad { color: #AC4B36; }
+    canvas#preview { width: 100%; height: 420px; background: #fff; border: 1px solid #e3d3b5;
+                     border-radius: 12px; margin-top: 16px; touch-action: none; }
+    .legend span { margin-right: 14px; font-size: .85rem; }
+    .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>{{ t('plan_capture.title') }}</h1>
+  <p>{{ t('plan_capture.intro') }}</p>
+  <div class="keys">
+    <div><b>{{ t('plan_capture.key_right') }}</b> {{ t('plan_capture.key_right_does') }}</div>
+    <div><b>{{ t('plan_capture.key_left') }}</b> {{ t('plan_capture.key_left_does') }}</div>
+    <div><b>{{ t('plan_capture.key_grip') }}</b> {{ t('plan_capture.key_grip_does') }}</div>
+  </div>
+  <p>{{ t('plan_capture.tips') }}</p>
+  <button id="start">{{ t('plan_capture.start') }}</button>
+  <button id="undo" class="ghost" disabled>{{ t('plan_capture.undo') }}</button>
+  <div id="status"></div>
+  <canvas id="preview"></canvas>
+  <div class="legend">
+    <span><i style="background:#C6892B"></i>{{ t('plan_capture.legend_corner') }}</span>
+    <span><i style="background:#3b6fd6"></i>{{ t('plan_capture.legend_door') }}</span>
+    <span><i style="background:#bbb"></i>{{ t('plan_capture.legend_path') }}</span>
+  </div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var CSRF = document.querySelector('meta[name="csrf-token"]').content;
+  var MSG = {{ {
+      'no_xr': t('plan_capture.no_xr'), 'saved': t('plan_capture.saved'),
+      'offline': t('plan_capture.offline'), 'room': t('plan_capture.room'),
+      'reset': t('plan_capture.reset'), 'ended': t('plan_capture.ended')}|tojson }};
+  var statusEl = document.getElementById('status');
+  function say(text, bad) { statusEl.textContent = text; statusEl.className = bad ? 'bad' : ''; }
+
+  // One capture per page load; its points go to the house as they are taken,
+  // and wait in this browser when the network is away.
+  var sid = Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(12)),
+      function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+  var items = [], queue = [], room = 0, corners = 0;
+  var KEEP = 'plan-capture-pending';
+  try {   // what a previous page could not send
+    var old = JSON.parse(localStorage.getItem(KEEP) || 'null');
+    if (old && old.sid && old.queue && old.queue.length) flushOld(old);
+  } catch (e) {}
+  function flushOld(old) {
+    post(old.sid, old.queue).then(function (ok) { if (ok) localStorage.removeItem(KEEP); });
+  }
+  function post(id, list) {
+    return fetch('/chat/plan-capture/points', {
+      method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': CSRF},
+      body: JSON.stringify({sid: id, items: list})
+    }).then(function (r) { return r.ok; }).catch(function () { return false; });
+  }
+  var sending = false;
+  function flush() {
+    if (sending || !queue.length) return;
+    sending = true;
+    var batch = queue.slice(0, 200);
+    post(sid, batch).then(function (ok) {
+      sending = false;
+      if (ok) { queue.splice(0, batch.length); localStorage.removeItem(KEEP); }
+      else localStorage.setItem(KEEP, JSON.stringify({sid: sid, queue: queue}));
+      say(ok ? MSG.saved.replace('{n}', corners).replace('{r}', room + 1) : MSG.offline, !ok);
+    });
+  }
+  setInterval(flush, 2000);
+  function record(kind, p, extra) {
+    var it = {kind: kind, p: [+p.x.toFixed(4), +p.y.toFixed(4), +p.z.toFixed(4)], t: Date.now(), room: room};
+    if (extra) for (var k in extra) it[k] = extra[k];
+    items.push(it); queue.push(it);
+    if (kind === 'corner') corners++;
+    document.getElementById('undo').disabled = !items.some(function (x) { return x.kind !== 'path'; });
+    drawPreview();
+  }
+  document.getElementById('undo').addEventListener('click', function () {
+    for (var i = items.length - 1; i >= 0; i--) {
+      if (items[i].kind === 'corner' || items[i].kind === 'door') {
+        var it = items[i];
+        if (it.kind === 'corner') corners--;
+        record('undo', {x: it.p[0], y: it.p[1], z: it.p[2]}, {of: it.t});
+        items.splice(i, 1);
+        break;
+      }
+    }
+    drawPreview();
+  });
+
+  /* ---- Top-down preview: x to the right, z down the page, as seen from above ---- */
+  var cv = document.getElementById('preview'), cx = cv.getContext('2d');
+  function drawPreview() {
+    var w = cv.width = cv.clientWidth * devicePixelRatio, h = cv.height = cv.clientHeight * devicePixelRatio;
+    cx.clearRect(0, 0, w, h);
+    var pts = items.filter(function (x) { return x.kind === 'corner' || x.kind === 'door' || x.kind === 'path'; });
+    if (!pts.length) return;
+    var xs = pts.map(function (q) { return q.p[0]; }), zs = pts.map(function (q) { return q.p[2]; });
+    var x0 = Math.min.apply(null, xs) - 1, x1 = Math.max.apply(null, xs) + 1;
+    var z0 = Math.min.apply(null, zs) - 1, z1 = Math.max.apply(null, zs) + 1;
+    var s = Math.min(w / (x1 - x0), h / (z1 - z0));
+    function X(q) { return (q.p[0] - x0) * s; } function Z(q) { return (q.p[2] - z0) * s; }
+    cx.fillStyle = '#bbb';
+    pts.forEach(function (q) { if (q.kind === 'path') cx.fillRect(X(q) - 1, Z(q) - 1, 2, 2); });
+    // corners of one room joined in the order taken
+    var byRoom = {};
+    pts.forEach(function (q) { if (q.kind === 'corner') (byRoom[q.room] = byRoom[q.room] || []).push(q); });
+    cx.strokeStyle = '#7E8A61'; cx.lineWidth = 2 * devicePixelRatio;
+    Object.keys(byRoom).forEach(function (r) {
+      var c = byRoom[r]; cx.beginPath();
+      c.forEach(function (q, i) { (i ? cx.lineTo : cx.moveTo).call(cx, X(q), Z(q)); });
+      if (c.length > 2) cx.closePath();
+      cx.stroke();
+    });
+    pts.forEach(function (q) {
+      if (q.kind === 'path') return;
+      cx.fillStyle = q.kind === 'door' ? '#3b6fd6' : '#C6892B';
+      cx.beginPath(); cx.arc(X(q), Z(q), 4 * devicePixelRatio, 0, 7); cx.fill();
+    });
+    // 1 m scale bar
+    cx.fillStyle = '#3b2f22'; cx.fillRect(10, h - 14, s, 3);
+    cx.font = (11 * devicePixelRatio) + 'px system-ui'; cx.fillText('1 m', 10, h - 20);
+  }
+  window.addEventListener('resize', drawPreview);
+
+  /* ---- WebXR ---- */
+  var startBtn = document.getElementById('start');
+  if (!navigator.xr) { say(MSG.no_xr, true); startBtn.disabled = true; return; }
+
+  var VS = 'attribute vec3 pos; uniform mat4 proj, view; uniform float size;' +
+           'void main(){ gl_Position = proj*view*vec4(pos,1.0); gl_PointSize = size; }';
+  var FS = 'precision mediump float; uniform vec4 col; void main(){ gl_FragColor = col; }';
+
+  startBtn.addEventListener('click', async function () {
+    var mode = (await navigator.xr.isSessionSupported('immersive-ar')) ? 'immersive-ar' : 'immersive-vr';
+    var xr;
+    try {
+      xr = await navigator.xr.requestSession(mode, {requiredFeatures: ['local-floor']});
+    } catch (e) { say(MSG.no_xr + ' (' + e.message + ')', true); return; }
+    var canvas = document.createElement('canvas');
+    var gl = canvas.getContext('webgl', {xrCompatible: true, alpha: true});
+    await xr.updateRenderState({baseLayer: new XRWebGLLayer(xr, gl)});
+    var ref = await xr.requestReferenceSpace('local-floor');
+    // The headset re-centred: points before and after no longer share an origin.
+    ref.addEventListener('reset', function () { record('reset', {x: 0, y: 0, z: 0}); say(MSG.reset, true); });
+
+    function sh(type, src) { var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
+    var prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+    gl.linkProgram(prog);
+    var loc = {pos: gl.getAttribLocation(prog, 'pos'), proj: gl.getUniformLocation(prog, 'proj'),
+               view: gl.getUniformLocation(prog, 'view'), col: gl.getUniformLocation(prog, 'col'),
+               size: gl.getUniformLocation(prog, 'size')};
+    var buf = gl.createBuffer();
+    function draw(arr, prim, col, size, view) {
+      if (!arr.length) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(loc.pos);
+      gl.vertexAttribPointer(loc.pos, 3, gl.FLOAT, false, 0, 0);
+      gl.uniform4fv(loc.col, col); gl.uniform1f(loc.size, size);
+      gl.uniformMatrix4fv(loc.proj, false, view.projectionMatrix);
+      gl.uniformMatrix4fv(loc.view, false, view.transform.inverse.matrix);
+      gl.drawArrays(prim, 0, arr.length / 3);
+    }
+    function tip(src, frame) {   // the front of the controller: what touches the corner
+      var pose = frame.getPose(src.targetRaySpace, ref);
+      return pose && pose.transform.position;
+    }
+    function buzz(src) {
+      var h = src.gamepad && src.gamepad.hapticActuators && src.gamepad.hapticActuators[0];
+      if (h && h.pulse) h.pulse(0.7, 70);
+    }
+    var lastFrame = null;
+    xr.addEventListener('select', function (e) {
+      var p = lastFrame && tip(e.inputSource, e.frame || lastFrame);
+      if (!p) return;
+      record(e.inputSource.handedness === 'left' ? 'door' : 'corner', p, {hand: e.inputSource.handedness});
+      buzz(e.inputSource);
+    });
+    xr.addEventListener('squeeze', function (e) {
+      var p = lastFrame && tip(e.inputSource, e.frame || lastFrame);
+      room++;
+      if (p) record('room', p);
+      say(MSG.room.replace('{r}', room + 1));
+      buzz(e.inputSource);
+    });
+    xr.addEventListener('end', function () { flush(); say(MSG.ended.replace('{n}', corners).replace('{r}', room + 1)); drawPreview(); });
+
+    var lastPath = 0;
+    xr.requestAnimationFrame(function onFrame(t, frame) {
+      xr.requestAnimationFrame(onFrame);
+      lastFrame = frame;
+      var head = frame.getViewerPose(ref);
+      if (!head) return;
+      if (t - lastPath > 500) { lastPath = t; record('path', head.transform.position); }
+      var layer = xr.renderState.baseLayer;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+      gl.clearColor(0, 0, 0, mode === 'immersive-ar' ? 0 : 1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.useProgram(prog);
+      var corner = [], door = [], rays = [];
+      items.forEach(function (q) {
+        if (q.kind === 'corner') corner.push(q.p[0], q.p[1], q.p[2]);
+        else if (q.kind === 'door') door.push(q.p[0], q.p[1], q.p[2]);
+      });
+      frame.session.inputSources.forEach(function (src) {
+        var p = frame.getPose(src.targetRaySpace, ref);
+        if (!p) return;
+        var m = p.transform.matrix;   // a short ray, 30 cm forward
+        rays.push(m[12], m[13], m[14], m[12] - m[8] * 0.3, m[13] - m[9] * 0.3, m[14] - m[10] * 0.3);
+      });
+      head.views.forEach(function (view) {
+        var vp = layer.getViewport(view);
+        gl.viewport(vp.x, vp.y, vp.width, vp.height);
+        draw(corner, gl.POINTS, [0.78, 0.54, 0.17, 1], 18, view);
+        draw(door, gl.POINTS, [0.23, 0.44, 0.84, 1], 18, view);
+        draw(rays, gl.LINES, [1, 1, 1, 0.9], 1, view);
+      });
+    });
+    document.getElementById('undo').disabled = true;
+  });
+})();
+</script>
+</body>
+</html>
