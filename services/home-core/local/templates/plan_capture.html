@@ -53,7 +53,11 @@
   var MSG = {{ {
       'no_xr': t('plan_capture.no_xr'), 'saved': t('plan_capture.saved'),
       'offline': t('plan_capture.offline'), 'room': t('plan_capture.room'),
-      'reset': t('plan_capture.reset'), 'ended': t('plan_capture.ended')}|tojson }};
+      'reset': t('plan_capture.reset'), 'ended': t('plan_capture.ended'),
+      'hud_counts': t('plan_capture.hud_counts'), 'hud_corner': t('plan_capture.hud_corner'),
+      'hud_door': t('plan_capture.hud_door'), 'hud_undo': t('plan_capture.hud_undo'),
+      'hud_sent': t('plan_capture.hud_sent'), 'hud_waiting': t('plan_capture.hud_waiting'),
+      'hud_keys': t('plan_capture.hud_keys'), 'hud_reset': t('plan_capture.hud_reset')}|tojson }};
   var statusEl = document.getElementById('status');
   function say(text, bad) { statusEl.textContent = text; statusEl.className = bad ? 'bad' : ''; }
 
@@ -61,7 +65,10 @@
   // and wait in this browser when the network is away.
   var sid = Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(12)),
       function (b) { return b.toString(16).padStart(2, '0'); }).join('');
-  var items = [], queue = [], room = 0, corners = 0;
+  var items = [], queue = [], room = 0, corners = 0, doors = 0;
+  // What the headset's panel shows: the last thing that happened, for a moment.
+  var flash = {text: '', until: 0, bad: false}, online = true, hudDirty = true;
+  function note(text, bad) { flash = {text: text, until: Date.now() + 2500, bad: !!bad}; hudDirty = true; }
   var KEEP = 'plan-capture-pending';
   try {   // what a previous page could not send
     var old = JSON.parse(localStorage.getItem(KEEP) || 'null');
@@ -83,6 +90,7 @@
     var batch = queue.slice(0, 200);
     post(sid, batch).then(function (ok) {
       sending = false;
+      if (online !== ok) { online = ok; hudDirty = true; }
       if (ok) { queue.splice(0, batch.length); localStorage.removeItem(KEEP); }
       else localStorage.setItem(KEEP, JSON.stringify({sid: sid, queue: queue}));
       say(ok ? MSG.saved.replace('{n}', corners).replace('{r}', room + 1) : MSG.offline, !ok);
@@ -93,7 +101,9 @@
     var it = {kind: kind, p: [+p.x.toFixed(4), +p.y.toFixed(4), +p.z.toFixed(4)], t: Date.now(), room: room};
     if (extra) for (var k in extra) it[k] = extra[k];
     items.push(it); queue.push(it);
-    if (kind === 'corner') corners++;
+    if (kind === 'corner') { corners++; note(MSG.hud_corner.replace('{n}', corners)); }
+    if (kind === 'door') { doors++; note(MSG.hud_door); }
+    if (kind !== 'path') hudDirty = true;
     document.getElementById('undo').disabled = !items.some(function (x) { return x.kind !== 'path'; });
     drawPreview();
   }
@@ -102,9 +112,10 @@
     for (var i = items.length - 1; i >= 0; i--) {
       if (items[i].kind === 'corner' || items[i].kind === 'door') {
         var it = items[i];
-        if (it.kind === 'corner') corners--;
+        if (it.kind === 'corner') corners--; else doors--;
         record('undo', {x: it.p[0], y: it.p[1], z: it.p[2]}, {of: it.t});
         items.splice(i, 1);
+        note(MSG.hud_undo);
         break;
       }
     }
@@ -165,7 +176,7 @@
     await xr.updateRenderState({baseLayer: new XRWebGLLayer(xr, gl)});
     var ref = await xr.requestReferenceSpace('local-floor');
     // The headset re-centred: points before and after no longer share an origin.
-    ref.addEventListener('reset', function () { record('reset', {x: 0, y: 0, z: 0}); say(MSG.reset, true); });
+    ref.addEventListener('reset', function () { record('reset', {x: 0, y: 0, z: 0}); say(MSG.reset, true); note(MSG.hud_reset, true); });
 
     function sh(type, src) { var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
     var prog = gl.createProgram();
@@ -186,6 +197,141 @@
       gl.uniformMatrix4fv(loc.view, false, view.transform.inverse.matrix);
       gl.drawArrays(prim, 0, arr.length / 3);
     }
+    /* ---- The panel: what this page says, drawn where the headset can show it ---- */
+    // Immersive mode hides the page, so the instructions, the counts and a
+    // minimap are painted on a canvas and shown on a panel that follows the
+    // head lazily, low in the view: look down to read it, up to work.
+    var HVS = 'attribute vec3 pos; attribute vec2 uv; uniform mat4 proj, view; varying vec2 v;' +
+              'void main(){ v = uv; gl_Position = proj*view*vec4(pos,1.0); }';
+    var HFS = 'precision mediump float; uniform sampler2D tex; varying vec2 v;' +
+              'void main(){ gl_FragColor = texture2D(tex, v); }';
+    var hprog = gl.createProgram();
+    gl.attachShader(hprog, sh(gl.VERTEX_SHADER, HVS)); gl.attachShader(hprog, sh(gl.FRAGMENT_SHADER, HFS));
+    gl.linkProgram(hprog);
+    var hloc = {pos: gl.getAttribLocation(hprog, 'pos'), uv: gl.getAttribLocation(hprog, 'uv'),
+                proj: gl.getUniformLocation(hprog, 'proj'), view: gl.getUniformLocation(hprog, 'view')};
+    var hbuf = gl.createBuffer(), uvbuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, uvbuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 0, 1, 1, 0, 1, 1]), gl.STATIC_DRAW);
+    var hc = document.createElement('canvas'); hc.width = 1024; hc.height = 512;
+    var hx = hc.getContext('2d');
+    var htex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, htex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    var hud = {on: true, yaw: null, pos: null, drawn: 0};
+    var PW = 0.60, PH = 0.30, AHEAD = 0.7, BELOW = 0.36, TILT = Math.atan2(BELOW, AHEAD);
+
+    function paintHud(hp, fx, fz) {
+      var W = 1024, H = 512, now = Date.now();
+      hx.clearRect(0, 0, W, H);
+      hx.fillStyle = 'rgba(28,24,18,0.78)';
+      hx.beginPath(); hx.roundRect ? hx.roundRect(0, 0, W, H, 28) : hx.rect(0, 0, W, H); hx.fill();
+      // left: where things stand
+      hx.fillStyle = '#fff'; hx.font = '700 46px system-ui, sans-serif';
+      hx.fillText(MSG.room.replace('{r}', room + 1).replace(/\.$/, ''), 30, 70);
+      var walls = new Set(); items.forEach(function (q) { if (q.kind === 'plane') walls.add(q.pid); });
+      hx.font = '30px system-ui, sans-serif'; hx.fillStyle = '#e8dcc6';
+      hx.fillText(MSG.hud_counts.replace('{c}', corners).replace('{d}', doors).replace('{w}', walls.size), 30, 118);
+      hx.fillStyle = online ? '#a9c08a' : '#ef8f78';
+      hx.fillText(!online ? MSG.offline.split(/[;.]/)[0] :
+                  queue.length ? MSG.hud_waiting.replace('{n}', queue.length) : MSG.hud_sent, 30, 162);
+      if (flash.until > now) {
+        hx.fillStyle = flash.bad ? '#ef8f78' : '#f2c46b'; hx.font = '700 40px system-ui, sans-serif';
+        hx.fillText(flash.text, 30, 240);
+      }
+      hx.fillStyle = '#cfc2a8'; hx.font = '24px system-ui, sans-serif';
+      var line = '', y = 330;
+      MSG.hud_keys.split(/\s{2,}/).forEach(function (k) {
+        if (hx.measureText(line + '   ' + k).width > 520 && line) { hx.fillText(line, 30, y); y += 34; line = k; }
+        else line = line ? line + '   ' + k : k;
+      });
+      if (line) hx.fillText(line, 30, y);
+      // right: minimap, 5 m around you, the way you face pointing up
+      var cxm = 790, cym = 256, R = 220, s = R / 5;
+      hx.save();
+      hx.beginPath(); hx.arc(cxm, cym, R, 0, 7); hx.fillStyle = 'rgba(255,255,255,0.08)'; hx.fill(); hx.clip();
+      function M(x, z) {   // a floor point to the map: right of you is right, ahead is up
+        var dx = x - hp.x, dz = z - hp.z;
+        return [cxm + (dx * -fz + dz * fx) * s, cym - (dx * fx + dz * fz) * s];
+      }
+      hx.strokeStyle = 'rgba(255,255,255,0.10)'; hx.lineWidth = 1;
+      for (var rr = 1; rr <= 5; rr++) { hx.beginPath(); hx.arc(cxm, cym, rr * s, 0, 7); hx.stroke(); }
+      var planes = {};
+      items.forEach(function (q) { if (q.kind === 'plane' && q.poly) planes[q.pid] = q; });
+      Object.keys(planes).forEach(function (k) {
+        var q = planes[k], poly = q.poly.map(function (v) { return M(v[0], v[2]); });
+        hx.beginPath(); poly.forEach(function (v, i) { (i ? hx.lineTo : hx.moveTo).call(hx, v[0], v[1]); });
+        hx.closePath();
+        if (q.orient === 'horizontal') { hx.fillStyle = 'rgba(255,255,255,0.06)'; hx.fill(); }
+        else { hx.strokeStyle = 'rgba(160,190,230,0.85)'; hx.lineWidth = 4; hx.stroke(); }
+      });
+      hx.fillStyle = 'rgba(255,255,255,0.35)';
+      items.forEach(function (q) { if (q.kind === 'path') { var v = M(q.p[0], q.p[2]); hx.fillRect(v[0] - 2, v[1] - 2, 4, 4); } });
+      var byRoom = {};
+      items.forEach(function (q) { if (q.kind === 'corner') (byRoom[q.room] = byRoom[q.room] || []).push(M(q.p[0], q.p[2])); });
+      Object.keys(byRoom).forEach(function (r) {
+        var c = byRoom[r];
+        hx.strokeStyle = +r === room ? '#f2c46b' : '#a9c08a'; hx.lineWidth = 5;
+        hx.beginPath(); c.forEach(function (v, i) { (i ? hx.lineTo : hx.moveTo).call(hx, v[0], v[1]); });
+        if (c.length > 2 && +r !== room) hx.closePath();
+        hx.stroke();
+      });
+      items.forEach(function (q) {
+        if (q.kind !== 'corner' && q.kind !== 'door') return;
+        var v = M(q.p[0], q.p[2]);
+        hx.fillStyle = q.kind === 'door' ? '#6f9cf0' : '#f2c46b';
+        hx.beginPath(); hx.arc(v[0], v[1], 9, 0, 7); hx.fill();
+      });
+      hx.restore();
+      hx.fillStyle = '#fff';   // you, facing up
+      hx.beginPath(); hx.moveTo(cxm, cym - 18); hx.lineTo(cxm - 12, cym + 12); hx.lineTo(cxm + 12, cym + 12); hx.closePath(); hx.fill();
+      hx.fillStyle = '#cfc2a8'; hx.font = '22px system-ui, sans-serif'; hx.fillText('1 m', cxm + s - 18, cym + 30);
+      gl.bindTexture(gl.TEXTURE_2D, htex);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, hc);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    }
+
+    // Where the panel goes this frame: ahead of the head and below it, turning
+    // after the head slowly so a glance to the side does not drag it along.
+    function placeHud(head, dt) {
+      var m = head.transform.matrix, hp = head.transform.position;
+      var yaw = Math.atan2(-m[8], -m[10]);
+      if (hud.yaw === null) hud.yaw = yaw;
+      var d = Math.atan2(Math.sin(yaw - hud.yaw), Math.cos(yaw - hud.yaw));
+      if (Math.abs(d) > 0.35) hud.yaw += d * Math.min(1, dt * 2.5);
+      else hud.yaw += d * Math.min(1, dt * 0.6);
+      var fx = Math.sin(hud.yaw), fz = Math.cos(hud.yaw);
+      var target = [hp.x + fx * AHEAD, hp.y - BELOW, hp.z + fz * AHEAD];
+      if (!hud.pos) hud.pos = target;
+      var k = Math.min(1, dt * 6);
+      hud.pos = hud.pos.map(function (v, i) { return v + (target[i] - v) * k; });
+      var r = [-fz, 0, fx], ct = Math.cos(TILT), st = Math.sin(TILT);
+      var u = [fx * st, ct, fz * st];
+      var c = hud.pos, w = PW / 2, h = PH / 2, q = [];
+      [[-1, 1], [-1, -1], [1, 1], [1, -1]].forEach(function (sgn) {
+        for (var i = 0; i < 3; i++) q.push(c[i] + r[i] * w * sgn[0] + u[i] * h * sgn[1]);
+      });
+      return {quad: q, fx: Math.sin(yaw), fz: Math.cos(yaw)};
+    }
+    function drawHud(quad, view) {
+      gl.useProgram(hprog);
+      gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.bindBuffer(gl.ARRAY_BUFFER, hbuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(quad), gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(hloc.pos); gl.vertexAttribPointer(hloc.pos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, uvbuf);
+      gl.enableVertexAttribArray(hloc.uv); gl.vertexAttribPointer(hloc.uv, 2, gl.FLOAT, false, 0, 0);
+      gl.uniformMatrix4fv(hloc.proj, false, view.projectionMatrix);
+      gl.uniformMatrix4fv(hloc.view, false, view.transform.inverse.matrix);
+      gl.bindTexture(gl.TEXTURE_2D, htex);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.disableVertexAttribArray(hloc.uv);
+      gl.disable(gl.BLEND);
+    }
+
     function tip(src, frame) {   // the front of the controller: what touches the corner
       var pose = frame.getPose(src.targetRaySpace, ref);
       return pose && pose.transform.position;
@@ -206,11 +352,12 @@
       room++;
       if (p) record('room', p);
       say(MSG.room.replace('{r}', room + 1));
+      note(MSG.room.replace('{r}', room + 1));
       buzz(e.inputSource);
     });
     xr.addEventListener('end', function () { flush(); say(MSG.ended.replace('{n}', corners).replace('{r}', room + 1)); drawPreview(); });
 
-    var lastPath = 0, planeSeen = new Map(), planeIds = new Map(), pressed = new Map();
+    var lastPath = 0, lastT = 0, planeSeen = new Map(), planeIds = new Map(), pressed = new Map();
     xr.requestAnimationFrame(function onFrame(t, frame) {
       xr.requestAnimationFrame(onFrame);
       lastFrame = frame;
@@ -231,7 +378,13 @@
       });
       var head = frame.getViewerPose(ref);
       if (!head) return;
-      if (t - lastPath > 500) { lastPath = t; record('path', head.transform.position); }
+      if (t - lastPath > 500) { lastPath = t; record('path', head.transform.position); hudDirty = true; }
+      var dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0; lastT = t;
+      var panel = placeHud(head, dt);
+      if (hud.on && (hudDirty || t - hud.drawn > 250)) {
+        hud.drawn = t; hudDirty = false;
+        paintHud(head.transform.position, panel.fx, panel.fz);
+      }
       var layer = xr.renderState.baseLayer;
       gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
       gl.clearColor(0, 0, 0, mode === 'immersive-ar' ? 0 : 1);
@@ -242,18 +395,20 @@
         if (q.kind === 'corner') corner.push(q.p[0], q.p[1], q.p[2]);
         else if (q.kind === 'door') door.push(q.p[0], q.p[1], q.p[2]);
       });
-      // A/X: a doorway side; B/Y: undo. Everything works from one controller,
-      // so the other hand can hold a phone filming.
+      // A/X: a doorway side; B/Y: undo; stick click: show or hide the panel.
+      // Everything works from one controller, so the other hand can hold a
+      // phone filming.
       frame.session.inputSources.forEach(function (src) {
         var b = src.gamepad && src.gamepad.buttons;
         if (!b) return;
-        var was = pressed.get(src) || [], now = [4, 5].map(function (i) { return !!(b[i] && b[i].pressed); });
+        var was = pressed.get(src) || [], now = [4, 5, 3].map(function (i) { return !!(b[i] && b[i].pressed); });
         pressed.set(src, now);
         if (now[0] && !was[0]) {
           var tp = frame.getPose(src.targetRaySpace, ref);
           if (tp) { record('door', tp.transform.position, {hand: src.handedness}); buzz(src); }
         }
         if (now[1] && !was[1]) { undoLast(); buzz(src); }
+        if (now[2] && !was[2]) { hud.on = !hud.on; hudDirty = true; }
       });
       frame.session.inputSources.forEach(function (src) {
         var p = frame.getPose(src.targetRaySpace, ref);
@@ -267,6 +422,8 @@
         draw(corner, gl.POINTS, [0.78, 0.54, 0.17, 1], 18, view);
         draw(door, gl.POINTS, [0.23, 0.44, 0.84, 1], 18, view);
         draw(rays, gl.LINES, [1, 1, 1, 0.9], 1, view);
+        if (hud.on) drawHud(panel.quad, view);
+        gl.useProgram(prog);
       });
     });
     document.getElementById('undo').disabled = true;
