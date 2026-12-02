@@ -252,12 +252,16 @@ HOMECORE_PUBLIC_URL = os.environ.get(
     'HOMECORE_PUBLIC_URL', 'https://portal.home:8443').rstrip('/')
 
 
-def chat_link(prefill=None, welcome=None, date=None, space=None):
+def chat_link(prefill=None, welcome=None, date=None, space=None, conv=None):
     """URL to the Alfred chat page. `prefill` stages text in the input box;
     `welcome` shows a short bot greeting/context bubble on open, so a
     notification tap lands the user in a chat that already speaks to them;
     `date` opens that day's conversation (chats are per day) instead of today's;
-    `space` opens that profession's page instead of the ordinary chat.
+    `space` opens that profession's page instead of the ordinary chat;
+    `conv` (with `date`) opens that one conversation of the day. A message filed
+    under a conversation of its own -- the nightly review starts a fresh one --
+    is not the conversation the page would open for the day, so a tap without
+    it landed in an empty chat.
 
     `space` matters because a reply filed into a profession's history is not in
     the ordinary chat's — a tap that landed on /chat showed the user nothing at
@@ -277,6 +281,8 @@ def chat_link(prefill=None, welcome=None, date=None, space=None):
         params.append('welcome=' + quote(welcome))
     if date:
         params.append('date=' + quote(str(date)))
+        if conv and re.fullmatch(r'\d{10,16}', str(conv)):
+            params.append('conv=' + str(conv))
     if params:
         url += '?' + '&'.join(params)
     return url
@@ -5914,7 +5920,7 @@ def chat_agent_event():
             # to land where the message was actually filed.
             reminder = body.get('reminder') or {}
             send_ntfy(topic, _strip_ui_blocks(text)[:200], title='Alfred', tags='speech_balloon',
-                      click=chat_link(date=day, space=space),
+                      click=chat_link(date=day, space=space, conv=conv),
                       actions=_reminder_actions(reminder) if reminder.get('job') else None)
         return jsonify(ok=True, pushed=bool(topic))
 
