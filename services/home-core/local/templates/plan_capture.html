@@ -155,7 +155,7 @@
     var mode = (await navigator.xr.isSessionSupported('immersive-ar')) ? 'immersive-ar' : 'immersive-vr';
     var xr;
     try {
-      xr = await navigator.xr.requestSession(mode, {requiredFeatures: ['local-floor']});
+      xr = await navigator.xr.requestSession(mode, {requiredFeatures: ['local-floor'], optionalFeatures: ['plane-detection']});
     } catch (e) { say(MSG.no_xr + ' (' + e.message + ')', true); return; }
     var canvas = document.createElement('canvas');
     var gl = canvas.getContext('webgl', {xrCompatible: true, alpha: true});
@@ -207,10 +207,25 @@
     });
     xr.addEventListener('end', function () { flush(); say(MSG.ended.replace('{n}', corners).replace('{r}', room + 1)); drawPreview(); });
 
-    var lastPath = 0;
+    var lastPath = 0, planeSeen = new Map(), planeIds = new Map();
     xr.requestAnimationFrame(function onFrame(t, frame) {
       xr.requestAnimationFrame(onFrame);
       lastFrame = frame;
+      // The walls the headset's Space Setup knows, each once and again when it changes.
+      if (frame.detectedPlanes) frame.detectedPlanes.forEach(function (pl) {
+        if (planeSeen.get(pl) === pl.lastChangedTime) return;
+        var pose = frame.getPose(pl.planeSpace, ref);
+        if (!pose) return;
+        planeSeen.set(pl, pl.lastChangedTime);
+        var m = pose.transform.matrix, poly = [];
+        pl.polygon.slice(0, 64).forEach(function (q) {
+          poly.push([+(m[0]*q.x + m[4]*q.y + m[8]*q.z + m[12]).toFixed(4),
+                     +(m[1]*q.x + m[5]*q.y + m[9]*q.z + m[13]).toFixed(4),
+                     +(m[2]*q.x + m[6]*q.y + m[10]*q.z + m[14]).toFixed(4)]);
+        });
+        record('plane', pose.transform.position, {poly: poly, orient: pl.orientation || '',
+               label: pl.semanticLabel || '', pid: planeIds.get(pl) || planeIds.set(pl, planeIds.size + 1).get(pl)});
+      });
       var head = frame.getViewerPose(ref);
       if (!head) return;
       if (t - lastPath > 500) { lastPath = t; record('path', head.transform.position); }

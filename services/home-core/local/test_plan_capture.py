@@ -73,6 +73,14 @@ c.post("/chat/plan-capture/points", headers=H, json={"sid": SID, "items": [
 check("a later batch appends", len(open(path).readlines()) == 4)
 check("a capture id that is not one is refused", c.post(
     "/chat/plan-capture/points", headers=H, json={"sid": "../../x", "items": []}).status_code == 400)
+r = c.post("/chat/plan-capture/points", headers=H, json={"sid": SID, "items": [
+    {"kind": "plane", "p": [0, 1, -4], "t": 5, "room": 0, "pid": 1, "orient": "vertical", "label": "wall",
+     "poly": [[0, 0, -4], [3, 0, -4], [3, 2.5, -4], [0, 2.5, -4]]},
+    {"kind": "plane", "p": [0, 0, 0], "poly": [[0, "x", 0]]}]})
+rows = [json.loads(line) for line in open(path)]
+check("a room-setup wall keeps its outline and label", rows[4].get("poly") == [[0.0, 0.0, -4.0], [3.0, 0.0, -4.0],
+      [3.0, 2.5, -4.0], [0.0, 2.5, -4.0]] and rows[4].get("label") == "wall" and rows[4].get("pid") == 1, rows[4])
+check("a broken outline is dropped, the plane kept", "poly" not in rows[5], rows[5])
 check("too many points in one batch are refused", c.post(
     "/chat/plan-capture/points", headers=H,
     json={"sid": SID, "items": [{"kind": "path", "p": [0, 0, 0]}] * 501}).status_code == 400)
