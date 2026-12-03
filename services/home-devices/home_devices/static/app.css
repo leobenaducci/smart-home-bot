@@ -83,9 +83,11 @@ select.merge { font:inherit; font-size:13px; max-width:11em; padding:3px 4px; bo
 #plan-stage.rooms #plan-markers { display:none; }
 g.sketch .room { fill:rgba(47,111,222,.08); stroke:var(--fg); stroke-width:.05; cursor:move; }
 g.sketch .room.sel { fill:rgba(47,111,222,.22); stroke:var(--accent); }
-g.sketch .edge { fill:var(--accent); opacity:.55; }
-g.sketch .edge.left, g.sketch .edge.right { cursor:ew-resize; }
-g.sketch .edge.top, g.sketch .edge.bottom { cursor:ns-resize; }
+g.sketch .edge { stroke:var(--accent); opacity:.45; stroke-linecap:butt; cursor:move; }
+g.sketch .edge.v { cursor:ew-resize; }
+g.sketch .edge.h { cursor:ns-resize; }
+g.sketch .vertex { fill:#fff; stroke:var(--accent); stroke-width:.04; cursor:grab; }
+g.sketch .vertex.on { fill:var(--accent); }
 g.sketch .name { fill:var(--fg); pointer-events:none; user-select:none; }
 g.sketch .ref { fill:#999; opacity:.7; pointer-events:none; }
 g.sketch .ref.at-door { fill:#3b6fd6; }

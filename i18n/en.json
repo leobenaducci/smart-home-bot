@@ -2316,7 +2316,7 @@
   "devices.rooms_undo": "Undo",
   "devices.rooms_cancel": "Cancel",
   "devices.rooms_save": "Save",
-  "devices.rooms_hint": "Tap a room to select it. Drag it to move it, drag an edge to resize it: edges snap to other rooms and to the corners you touched (the dots). Arrow keys nudge 5 cm.",
+  "devices.rooms_hint": "Tap a room to select it and drag it to move it. Drag a wall to push it in or out, or a corner to move it. Double-tap a wall to add a step there, then drag one half to make an L. Delete removes the selected corner, or the room. Everything snaps to other rooms and to the corners you touched (the dots).",
   "devices.rooms_name_prompt": "Room name",
   "devices.rooms_new": "Room",
   "devices.rooms_unsaved": "Leave without saving your changes?",

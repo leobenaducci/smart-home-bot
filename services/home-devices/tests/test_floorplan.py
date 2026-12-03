@@ -286,6 +286,9 @@ def test_a_sketch_is_checked_by_shape():
                 {"rooms": [{"id": "a", "name": "12", "x": 0, "y": 0, "w": 1, "h": 1}]},
                 {"rooms": [{"id": "a", "name": "A", "x": 0, "y": 0, "w": 0, "h": 1}]},
                 {"rooms": [{"id": "a", "name": "A", "x": "0", "y": 0, "w": 1, "h": 1}]},
+                {"rooms": [{"id": "a", "name": "A", "poly": [[0, 0], [1, 0]]}]},
+                {"rooms": [{"id": "a", "name": "A", "poly": [[0, 0], [1, 0], [2, 0]]}]},
+                {"rooms": [{"id": "a", "name": "A", "poly": [[0, 0], [1, "x"], [1, 1]]}]},
                 {"rooms": [{"id": "a", "name": "A", "x": 0, "y": 0, "w": 1, "h": 1},
                            {"id": "a", "name": "B", "x": 2, "y": 0, "w": 1, "h": 1}]},
                 {"rooms": [{"id": "../x", "name": "A", "x": 0, "y": 0, "w": 1, "h": 1}]}):
@@ -297,7 +300,17 @@ def test_the_store_keeps_the_sketch_and_a_drawing_replaces_it(tmp_path):
     store = PlanStore(tmp_path)
     doc = store.save_sketch(SKETCH, "Planta baja")
     assert doc["id"] == "planta-baja" and doc["sketch"]["rooms"][1]["name"] == "Living"
+    assert doc["sketch"]["rooms"][0]["poly"] == [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]]
     again = store.save_sketch({**SKETCH, "rooms": [{**SKETCH["rooms"][0], "name": "Comedor"}]}, plan_id=doc["id"])
     assert again["name"] == "Planta baja" and [r["name"] for r in again["rooms"]] == ["Comedor"]
     drawn = store.save("", dxf(FLAT), "casa.dxf", doc["id"])
     assert "sketch" not in drawn
+
+
+def test_an_l_shaped_room_keeps_its_shape_and_its_name_inside_it():
+    ell = [[0, 0], [6, 0], [6, 2], [2, 2], [2, 6], [0, 6]]     # the centre (3, 3) is outside
+    sk = check_sketch({"rooms": [{"id": "l", "name": "Living", "poly": ell}]})
+    assert sk["rooms"][0]["poly"] == [[float(x), float(y)] for x, y in ell]
+    plan = parse_dxf(sketch_to_dxf(sk))
+    assert [r["name"] for r in plan["rooms"]] == ["Living"]
+    assert room_at(plan, 1, 5) == "Living" and room_at(plan, 5, 1) == "Living" and room_at(plan, 4, 4) is None

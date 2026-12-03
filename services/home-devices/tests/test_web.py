@@ -105,7 +105,7 @@ def test_a_sketched_plan_saved_and_a_room_renamed_with_its_devices(tmp_path):
         # The kitchen renamed and made bigger: the lamp in it follows the name.
         rooms = [{**SKETCH["rooms"][0], "name": "Comedor", "w": 4.5}, SKETCH["rooms"][1]]
         r = await c.put(f"/api/plans/{plan['id']}/sketch", json={**SKETCH, "rooms": rooms}, headers=headers())
-        assert r.status == 200 and (await r.json())["sketch"]["rooms"][0]["w"] == 4.5
+        assert r.status == 200 and (await r.json())["sketch"]["rooms"][0]["poly"][1] == [4.5, 0.0]
         dev = (await (await c.get("/api/devices", headers=headers())).json())["devices"]
         assert [d["room"] for d in dev if d["id"] == "oficina-tomi"] == ["Comedor"]
         bad = await c.put(f"/api/plans/{plan['id']}/sketch", json={"rooms": []}, headers=headers())

@@ -601,14 +601,14 @@ def room_at(plan: dict, x: float, y: float) -> str | None:
 # --- storage -----------------------------------------------------------------
 
 # --- sketches: a plan drawn on the page rather than in a CAD program ---------
-# Rooms as named rectangles and doors as segments, in metres -- what a floor
+# Rooms as named outlines (a rectangle, an L, any polygon) and doors as segments, in metres -- what a floor
 # plan made by walking the house with a headset comes out as, and what the
 # page's room editor changes. A sketch is kept with its plan and turned into
 # a DXF on every save, so everything that reads a plan (the tint, a device
 # taking its room's name, the assistant's room_at) reads a sketched one the
 # same way as a drawn one. `points` are where the walk touched a corner or a
 # door: shown under the editor to snap to, never drawn as walls.
-SKETCH_ROOMS, SKETCH_DOORS, SKETCH_POINTS = 300, 600, 5000
+SKETCH_ROOMS, SKETCH_DOORS, SKETCH_POINTS, SKETCH_CORNERS = 300, 600, 5000, 64
 _SKETCH_ID = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 
 
@@ -625,7 +625,7 @@ def check_sketch(raw) -> dict:
     rooms, seen = [], set()
     for r in raw["rooms"][:SKETCH_ROOMS]:
         if not isinstance(r, dict):
-            raise PlanError("a room is {id, name, x, y, w, h}")
+            raise PlanError("a room is {id, name, poly: [[x, y], ...]}")
         rid = str(r.get("id") or "")
         if not _SKETCH_ID.fullmatch(rid) or rid in seen:
             raise PlanError(f"room id {rid!r} is missing, odd or repeated")
@@ -633,9 +633,22 @@ def check_sketch(raw) -> dict:
         name = " ".join(str(r.get("name") or "").split())[:40]
         if not name or _room_name(name) is None:
             raise PlanError(f"room {rid} needs a name (not just a number)")
-        room = {"id": rid, "name": name, "x": _num(r.get("x"), "x"), "y": _num(r.get("y"), "y"),
-                "w": _num(r.get("w"), "w", 0.1, 200), "h": _num(r.get("h"), "h", 0.1, 200)}
-        rooms.append(room)
+        if "poly" in r:
+            raw_poly = r["poly"]
+            if not isinstance(raw_poly, list) or not 3 <= len(raw_poly) <= SKETCH_CORNERS:
+                raise PlanError(f"room {rid} needs 3 to {SKETCH_CORNERS} corners")
+            poly = []
+            for q in raw_poly:
+                if not (isinstance(q, list) and len(q) == 2):
+                    raise PlanError(f"a corner of room {rid} is not [x, y]")
+                poly.append([_num(q[0], "x"), _num(q[1], "y")])
+        else:   # the first shape: a rectangle, x/y its lower-left corner
+            x, y = _num(r.get("x"), "x"), _num(r.get("y"), "y")
+            w, h = _num(r.get("w"), "w", 0.1, 200), _num(r.get("h"), "h", 0.1, 200)
+            poly = [[x, y], [round(x + w, 3), y], [round(x + w, 3), round(y + h, 3)], [x, round(y + h, 3)]]
+        if _area(poly) < 0.05:
+            raise PlanError(f"room {rid} has no area")
+        rooms.append({"id": rid, "name": name, "poly": poly})
     doors = []
     for d in (raw.get("doors") or [])[:SKETCH_DOORS]:
         if not isinstance(d, dict):
@@ -652,21 +665,54 @@ def check_sketch(raw) -> dict:
             "source": str(raw.get("source") or "")[:120]}
 
 
+def _edge_distance(poly, x, y) -> float:
+    best = math.inf
+    for (ax, ay), (bx, by) in zip(poly, poly[1:] + poly[:1]):
+        dx, dy = bx - ax, by - ay
+        t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / ((dx * dx + dy * dy) or 1)))
+        best = min(best, math.hypot(x - ax - t * dx, y - ay - t * dy))
+    return best
+
+
+def label_point(poly) -> tuple[tuple[float, float], float]:
+    """Where a room's name goes: the point inside it farthest from its walls
+    (an L's centre can be outside the L), and how far that is. A coarse grid,
+    then a finer one around the best cell -- a room has a few corners."""
+    xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    best, best_d = ((x0 + x1) / 2, (y0 + y1) / 2), -1.0
+    step = max(x1 - x0, y1 - y0) / 24 or 0.1
+    for _ in range(2):
+        cx, cy = best
+        span = step * 12
+        n = 24
+        for i in range(n + 1):
+            for j in range(n + 1):
+                x = min(max(cx - span + 2 * span * i / n, x0), x1)
+                y = min(max(cy - span + 2 * span * j / n, y0), y1)
+                if contains(poly, x, y):
+                    d = _edge_distance(poly, x, y)
+                    if d > best_d:
+                        best, best_d = (x, y), d
+        step /= 6
+    return (round(best[0], 3), round(best[1], 3)), max(best_d, 0.0) * 2
+
+
 def sketch_to_dxf(sketch: dict) -> bytes:
     """The sketch as an ASCII DXF: each room a closed outline with its name in
     the middle, each door a line on its own layer, metres."""
     out = ["0", "SECTION", "2", "HEADER", "9", "$ACADVER", "1", "AC1015", "9", "$INSUNITS", "70", "6",
            "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"]
     for r in sketch["rooms"]:
-        x0, y0, x1, y1 = r["x"], r["y"], r["x"] + r["w"], r["y"] + r["h"]
-        out += ["0", "LWPOLYLINE", "8", "WALLS", "90", "4", "70", "1"]
-        for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+        out += ["0", "LWPOLYLINE", "8", "WALLS", "90", str(len(r["poly"])), "70", "1"]
+        for x, y in r["poly"]:
             out += ["10", repr(x), "20", repr(y)]
     for r in sketch["rooms"]:
-        h = round(min(0.3, max(0.12, min(r["w"], r["h"]) / 8)), 3)
-        out += ["0", "TEXT", "8", "ROOMS", "10", repr(r["x"] + r["w"] / 2), "20", repr(r["y"] + r["h"] / 2),
+        (x, y), room_size = label_point(r["poly"])
+        h = round(min(0.3, max(0.12, room_size / 4)), 3)
+        out += ["0", "TEXT", "8", "ROOMS", "10", repr(x), "20", repr(y),
                 "40", repr(h), "1", r["name"].replace("\n", " "), "72", "1", "73", "2",
-                "11", repr(r["x"] + r["w"] / 2), "21", repr(r["y"] + r["h"] / 2)]
+                "11", repr(x), "21", repr(y)]
     for d in sketch["doors"]:
         out += ["0", "LINE", "8", "DOORS", "10", repr(d["x1"]), "20", repr(d["y1"]),
                 "11", repr(d["x2"]), "21", repr(d["y2"])]
