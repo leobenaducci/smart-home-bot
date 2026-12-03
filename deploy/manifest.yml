@@ -2008,6 +2008,8 @@ services:
           # `new` (the default): what a scan finds waits in the page's inbox.
           # `all`: it is usable at once, and the inbox empties on every scan.
           HOME_DEVICES_ACCEPT: "{derived.home_devices_accept}"
+          # The cameras service's list, so each camera can go on the floor plan.
+          HOME_DEVICES_CAMERAS_URL: "http://{dns.cameras}:{services.home-cameras.web_port}"
           HOME_STACK_DEFAULT_LOCALE: "{locale.default}"
           MEMBER_LOCALES: "{derived.member_locales}"
         state:

@@ -26,7 +26,7 @@
     <div class="toolbar">
       <h2 data-i18n="devices.plan_heading">Floor plan</h2>
       <button id="plan-rooms" hidden data-i18n="devices.rooms_edit">Edit rooms</button>
-      <button id="plan-edit" hidden data-i18n="devices.plan_edit">Move devices</button>
+      <button id="plan-edit" hidden data-i18n="devices.plan_edit">Place devices</button>
       <details id="plan-menu" class="menu" hidden>
         <summary aria-label="Plan">⋯</summary>
         <div class="menu-items">
@@ -67,6 +67,15 @@
       <h2 data-i18n="devices.active_heading">In the house</h2>
       <input id="filter" type="search" data-i18n="devices.filter" data-i18n-attr="placeholder" placeholder="Filter">
     </div>
+    <details class="add-device">
+      <summary data-i18n="devices.add_heading">Add a device</summary>
+      <p class="hint" data-i18n="devices.add_hint">Something no scan can find -- a lamp on an ordinary switch, a ceiling light, an appliance. It can go on the plan; nothing can switch it.</p>
+      <form id="add-form">
+        <input id="add-name" required maxlength="80" data-i18n="devices.add_name" data-i18n-attr="placeholder" placeholder="Name">
+        <select id="add-kind"></select>
+        <button class="primary" data-i18n="devices.add_button">Add</button>
+      </form>
+    </details>
     <div id="active-list" class="list"></div>
     <p id="empty" class="hint" hidden data-i18n="devices.empty">No devices yet. They appear here as Home Assistant reports them.</p>
   </section>

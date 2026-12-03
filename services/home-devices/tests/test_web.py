@@ -113,3 +113,32 @@ def test_a_sketched_plan_saved_and_a_room_renamed_with_its_devices(tmp_path):
         assert (await c.put("/api/plans/nope/sketch", json=SKETCH, headers=headers())).status == 404
         assert (await c.post("/api/plans-sketch", json=SKETCH)).status in (401, 403)
     run(tmp_path, scenario)
+
+
+def test_a_device_added_by_hand_is_placed_and_only_it_can_be_removed(tmp_path):
+    async def scenario(c):
+        r = await c.post("/api/devices", json={"name": "Lámpara de pie", "kind": "light"}, headers=headers())
+        assert r.status == 201
+        dev = (await r.json())["device"]
+        assert dev["id"] == "lampara-de-pie" and dev["status"] == "active" and dev["actions"] == []
+        assert (await c.post("/api/devices", json={"name": "", "kind": "light"}, headers=headers())).status == 400
+        assert (await c.post("/api/devices", json={"name": "X", "kind": "toaster"}, headers=headers())).status == 400
+        listed = (await (await c.get("/api/devices", headers=headers())).json())["devices"]
+        assert any(d["id"] == "lampara-de-pie" and d.get("manual") for d in listed)
+        # One a backend found cannot be removed, only ignored.
+        assert (await c.delete("/api/devices/oficina-tomi", headers=headers())).status == 400
+        assert (await c.delete("/api/devices/lampara-de-pie", headers=headers())).status == 200
+        assert (await c.delete("/api/devices/lampara-de-pie", headers=headers())).status == 404
+    reg = run(tmp_path, scenario)
+    assert "oficina-tomi" in reg.devices and "lampara-de-pie" not in reg.devices
+
+
+def test_the_cameras_service_list_becomes_camera_devices(tmp_path):
+    from home_devices.cameras import candidates
+    cands = candidates({"cam1": {"camera_id": "cam1", "name": "Patio"}, "x": {"name": ""}, "bad": "nope"})
+    assert [(c.key, c.name, c.kind, c.backend) for c in cands] == [
+        ("cam:cam1", "Patio", "camera", "cam"), ("cam:x", "x", "camera", "cam")]
+    reg = Registry(tmp_path / "devices.json", accept="all")
+    reg.observe("cam", cands)
+    assert reg.devices["patio"]["kind"] == "camera" and reg.devices["patio"]["status"] == "active"
+    assert Registry(tmp_path / "devices.json").devices["patio"]["routes"][0]["backend"] == "cam"

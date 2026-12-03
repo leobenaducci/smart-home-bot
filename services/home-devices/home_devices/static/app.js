@@ -92,10 +92,40 @@ function row(d) {
     });
     actions.append(sel);
   }
+  if (d.manual) {          // added by hand: there is nothing to ignore, only to remove
+    const b = document.createElement('button');
+    b.textContent = t('devices.remove');
+    b.addEventListener('click', async () => {
+      if (!confirm(t('devices.remove_confirm', { name: d.name }))) return;
+      try { await api(`api/devices/${encodeURIComponent(d.id)}`, { method: 'DELETE' });
+        devices = devices.filter(x => x.id !== d.id); render(); }
+      catch (e) { alert(e.message); }
+    });
+    actions.append(b);
+    return el;
+  }
   if (d.status === 'new') { button('devices.accept', 'active', true); button('devices.ignore', 'ignored'); }
   else if (d.status === 'active') button('devices.ignore', 'ignored');
   else button('devices.restore', 'active');
   return el;
+}
+
+// A thing no backend can see -- a lamp on an ordinary switch, the fridge --
+// added by hand so it can go on the plan and Alfred can say where it is.
+function wireAddDevice() {
+  const kind = document.getElementById('add-kind');
+  ['light', 'plug', 'fan', 'camera', 'media', 'climate', 'cover', 'lock', 'vacuum', 'sensor', 'other']
+    .forEach(k => kind.append(new Option(`${ICONS[k]} ${t('devices.kind_' + k)}`, k)));
+  document.getElementById('add-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const name = document.getElementById('add-name');
+    try {
+      const { device } = await api('api/devices', { method: 'POST',
+        body: JSON.stringify({ name: name.value, kind: kind.value }) });
+      devices.push(device); name.value = '';
+      render();
+    } catch (err) { alert(err.message); }
+  });
 }
 
 async function update(id, changes) {
@@ -141,6 +171,7 @@ async function refresh() {
   pill.classList.toggle('bad', !ok);
   try { csrf = (await (await fetch('_csrf')).json()).csrf || ''; } catch { /* outside the portal */ }
   document.getElementById('filter').addEventListener('input', render);
+  wireAddDevice();
   await refresh();
   await window.planStart().catch(e => console.warn('plans:', e));
   setInterval(() => refresh().catch(() => {}), 10000);

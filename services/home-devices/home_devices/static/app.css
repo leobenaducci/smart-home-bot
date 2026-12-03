@@ -76,6 +76,7 @@ select.merge { font:inherit; font-size:13px; max-width:11em; padding:3px 4px; bo
 
 /* The room editor (rooms.js) */
 .rooms-bar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:6px 0; }
+.rooms-bar[hidden] { display:none; }   /* display:flex above would otherwise beat the attribute */
 .rooms-bar .spacer { flex:1; }
 .rooms-bar .hint { flex-basis:100%; margin:2px 0 0; }
 #plan-stage.rooms { outline:2px dashed var(--accent); outline-offset:-2px; }
@@ -94,3 +95,14 @@ g.sketch .ref.at-door { fill:#3b6fd6; }
 g.sketch .door { stroke:#3b6fd6; stroke-linecap:round; cursor:move; }
 g.sketch .door.sel { stroke:var(--accent); }
 g.sketch .end { fill:var(--accent); cursor:grab; }
+
+/* Tap-to-place (plan.js) and adding a device by hand (app.js) */
+.tray-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:4px 0; }
+.tray-kind { font-size:.85rem; color:var(--muted); min-width:7em; }
+.chip.picked { outline:3px solid var(--accent); }
+.marker.picked { outline:3px solid var(--accent); outline-offset:2px; }
+#plan-stage.picking { cursor:crosshair; }
+.add-device { margin:8px 0 12px; }
+.add-device form { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+.add-device input, .add-device select { padding:6px 10px; border:1px solid var(--line); border-radius:8px;
+  background:var(--card); color:var(--fg); }

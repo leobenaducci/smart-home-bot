@@ -1178,8 +1178,9 @@ IMPACT = {
     # "saved, and the house behaves the old way" failure this table exists for.
     "dns": ["home-core", "local-proxy", "nanobot", "nanobot-house",
             "home-cameras", "home-voice", "mqtt", "nodered", "home-paperless",
-            "alfred-mcp", "home-studio"],
+            "alfred-mcp", "home-studio", "home-devices"],
     # home-studio because it tells the portal (by name) when a job is done.
+    # home-devices because it lists the cameras from `dns.cameras`.
     # alfred-mcp because `members[].programmer` renders that person's
     # bridge, and home-core because it is told which members have one.
     # home-paperless because each member's locale is one of the languages its

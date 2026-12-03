@@ -20,6 +20,8 @@ services:
       HOME_DEVICES_MCP_TOKEN: ${HOME_DEVICES_MCP_TOKEN}
       HOME_DEVICES_WIZ_SUBNETS: ${HOME_DEVICES_WIZ_SUBNETS:-}
       HOME_DEVICES_ACCEPT: ${HOME_DEVICES_ACCEPT:-new}
+      # The cameras service, whose camera list becomes camera devices. Empty: none.
+      HOME_DEVICES_CAMERAS_URL: ${HOME_DEVICES_CAMERAS_URL:-}
       HOME_STACK_DEFAULT_LOCALE: ${HOME_STACK_DEFAULT_LOCALE:-en}
       MEMBER_LOCALES: ${MEMBER_LOCALES:-}
       TZ: ${TZ:-UTC}

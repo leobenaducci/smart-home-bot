@@ -201,6 +201,39 @@ class Registry:
             self.save()
         return created
 
+    # --- devices added by hand ----------------------------------------------
+    # A lamp with an ordinary switch, a ceiling light, the fridge: things in the
+    # house no backend can see. Kept so they can be on the plan and the
+    # assistant can say where they are; they have no routes, so nothing can
+    # switch them, and no scan can mark them missing.
+
+    def add_manual(self, name: str, kind: str, room: str = "", now: float | None = None) -> dict:
+        name = str(name or "").strip()[:80]
+        if not name:
+            raise ValueError("a device needs a name")
+        if kind not in KINDS:
+            raise ValueError(f"kind is one of {', '.join(KINDS)}")
+        now = now or time.time()
+        with self._lock:
+            dev_id = self._new_id(name)
+            self.devices[dev_id] = {
+                "id": dev_id, "status": "active", "name": name, "room": str(room or "").strip()[:80],
+                "kind": kind, "aliases": [], "position": None, "manual": True,
+                "first_seen": now, "last_seen": now, "routes": [], "discovered": {}, "missing": False,
+            }
+            self.save()
+            return self.devices[dev_id]
+
+    def remove_manual(self, dev_id: str) -> None:
+        with self._lock:
+            dev = self.devices.get(dev_id)
+            if dev is None:
+                raise KeyError(dev_id)
+            if not dev.get("manual"):
+                raise ValueError("only a device added by hand can be removed; ignore the others")
+            del self.devices[dev_id]
+            self.save()
+
     # --- the household's edits -------------------------------------------
 
     EDITABLE = {"name", "room", "status", "kind", "aliases", "position"}

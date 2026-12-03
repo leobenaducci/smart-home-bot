@@ -19,6 +19,7 @@ from pathlib import Path
 from aiohttp import web
 
 from . import control
+from .cameras import Cameras
 from .floorplan import PlanError, PlanStore, room_at
 from .ha import HomeAssistant
 from .mcp import McpServer
@@ -225,6 +226,25 @@ class App:
 
     # --- plans ------------------------------------------------------------
 
+    async def add_device(self, request):
+        """A device added by hand: {name, kind, room?}."""
+        try:
+            body = await request.json()
+            dev = self.registry.add_manual(body.get("name"), body.get("kind") or "other", body.get("room") or "")
+        except (ValueError, AttributeError) as exc:
+            return web.json_response({"error": str(exc) or "JSON body expected"}, status=400)
+        log.info("device %s added by hand (%s)", dev["id"], dev["kind"])
+        return web.json_response({"device": self.device_view(dev)}, status=201)
+
+    async def remove_device(self, request):
+        try:
+            self.registry.remove_manual(request.match_info["dev_id"])
+        except KeyError:
+            return web.json_response({"error": "no such device"}, status=404)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"removed": request.match_info["dev_id"]})
+
     async def list_plans(self, request):
         return web.json_response({"plans": self.plans.list()})
 
@@ -308,7 +328,9 @@ class App:
             web.get("/", self.index),
             web.get("/api/config", self.config),
             web.get("/api/devices", self.list_devices),
+            web.post("/api/devices", self.add_device),
             web.patch("/api/devices/{dev_id}", self.update_device),
+            web.delete("/api/devices/{dev_id}", self.remove_device),
             web.post("/api/devices/{dev_id}/action", self.device_action),
             web.post("/api/devices/{dev_id}/merge", self.merge_device),
             web.get("/api/plans", self.list_plans),
@@ -333,6 +355,8 @@ def main():
                        on_scan=lambda cands: _announce(registry.observe("ha", cands)))
     wiz = Wiz(os.environ.get("HOME_DEVICES_WIZ_SUBNETS", ""),
               on_scan=lambda cands: _announce(registry.observe("wiz", cands)))
+    cameras = Cameras(os.environ.get("HOME_DEVICES_CAMERAS_URL", ""),
+                      on_scan=lambda cands: _announce(registry.observe("cam", cands)))
     app = App(registry, ha, os.environ.get("PROXY_SHARED_SECRET", ""),
               os.environ.get("HOME_STACK_DEFAULT_LOCALE", "en"),
               member_locales(os.environ.get("MEMBER_LOCALES", "")),
@@ -341,10 +365,12 @@ def main():
     async def start_backends(_app):
         _app["ha_task"] = asyncio.create_task(ha.run())
         _app["wiz_task"] = asyncio.create_task(wiz.run())
+        _app["cam_task"] = asyncio.create_task(cameras.run())
 
     async def stop_backends(_app):
         _app["ha_task"].cancel()
         _app["wiz_task"].cancel()
+        _app["cam_task"].cancel()
 
     webapp = app.build()
     webapp.on_startup.append(start_backends)

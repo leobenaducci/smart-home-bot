@@ -7,7 +7,7 @@
 // Shares app.js's globals: devices, api, csrf, t, ICONS, render.
 const SVGNS = 'http://www.w3.org/2000/svg';
 const ON_STATES = ['on', 'open', 'playing', 'heat', 'cool', 'auto', 'cleaning'];
-const plan = { list: [], doc: null, id: null, view: null, editing: false, dragging: false };
+const plan = { list: [], doc: null, id: null, view: null, editing: false, dragging: false, picked: null };
 
 function store(key, value) {
   try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); }
@@ -128,7 +128,8 @@ function isOn(d) { return ON_STATES.includes((d.primary_state || {}).state); }
 
 function marker(d) {
   const b = document.createElement('button');
-  b.className = 'marker' + (isOn(d) ? ' on' : '') + (d.missing ? ' missing' : '');
+  b.className = 'marker' + (isOn(d) ? ' on' : '') + (d.missing ? ' missing' : '') +
+    (d.id === plan.picked ? ' picked' : '');
   b.textContent = ICONS[d.kind] || ICONS.other;
   b.title = `${d.name}${d.room ? ' — ' + d.room : ''}`;
   b.dataset.id = d.id;
@@ -150,19 +151,74 @@ function placeMarkers() {
   }));
 }
 
+// The devices not on the plan yet, one row per kind (lights first: there are
+// most of them), in the order a person walking the house would name them.
+const KIND_ORDER = ['light', 'switch', 'plug', 'fan', 'camera', 'media', 'climate', 'cover', 'lock',
+  'vacuum', 'sensor', 'binary_sensor', 'button', 'other'];
+function looseDevices() {
+  const num = s => (/^\d+$/.test(s) ? Number(s) : Infinity);
+  return devices.filter(d => d.status === 'active' && !d.position)
+    .sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) ||
+      num(a.name) - num(b.name) || a.name.localeCompare(b.name));
+}
+
 function fillTray() {
   const tray = document.getElementById('plan-tray');
-  const loose = devices.filter(d => d.status === 'active' && !d.position)
-    .sort((a, b) => (a.room || '~').localeCompare(b.room || '~') || a.name.localeCompare(b.name));
-  document.getElementById('plan-tray-hint').textContent =
-    loose.length ? t('devices.plan_unplaced') : t('devices.plan_all_placed');
-  tray.replaceChildren(...loose.map(d => {
+  const loose = looseDevices();
+  if (plan.picked && !devices.some(d => d.id === plan.picked)) plan.picked = null;
+  const picked = devices.find(d => d.id === plan.picked);
+  document.getElementById('plan-tray-hint').textContent = picked
+    ? t('devices.plan_tap_spot', { name: picked.name })
+    : loose.length ? t('devices.plan_unplaced') : t('devices.plan_all_placed');
+  const rows = [];
+  let kind = null, line = null;
+  for (const d of loose) {
+    if (d.kind !== kind) {
+      kind = d.kind;
+      line = document.createElement('div');
+      line.className = 'tray-row';
+      const label = document.createElement('span');
+      label.className = 'tray-kind';
+      label.textContent = `${ICONS[kind] || ICONS.other} ${t('devices.kind_' + kind)}`;
+      line.append(label);
+      rows.push(line);
+    }
     const chip = document.createElement('button');
-    chip.className = 'chip';
-    chip.textContent = `${ICONS[d.kind] || ICONS.other} ${d.name}`;
+    chip.className = 'chip' + (d.id === plan.picked ? ' picked' : '');
+    chip.textContent = d.name;
     chip.addEventListener('pointerdown', e => startDrag(e, d, null));
-    return chip;
-  }));
+    line.append(chip);
+  }
+  tray.replaceChildren(...rows);
+  document.getElementById('plan-stage').classList.toggle('picking', !!picked);
+}
+
+// Tap-to-place: a device picked (from the tray, or one already on the plan to
+// move it), then a tap on the plan puts it there. A name that is only a
+// number -- what the bulbs are called in Home Assistant -- is asked for then,
+// with the kind and the room it landed in offered; then the next device of
+// the same kind is picked, so a row of lamps is a row of taps.
+function pick(d) {
+  plan.picked = plan.picked === d.id ? null : d.id;
+  fillTray(); placeMarkers();
+}
+
+async function placePicked(clientX, clientY) {
+  const d = devices.find(x => x.id === plan.picked);
+  const p = d && toDrawing(clientX, clientY);
+  if (!p) return;
+  const nextOfKind = looseDevices().filter(x => x.kind === d.kind && x.id !== d.id)[0];
+  try {
+    await update(d.id, { position: { plan: plan.id, ...p } });
+    const placed = devices.find(x => x.id === d.id);
+    if (placed && (!placed.name || /^\d+$/.test(placed.name.trim()))) {
+      const offer = [t('devices.kind1_' + placed.kind), placed.room].filter(Boolean).join(' ');
+      const name = prompt(t('devices.plan_name_device', { name: placed.name }), offer);
+      if (name && name.trim()) await update(d.id, { name: name.trim() });
+    }
+    plan.picked = !d.position && nextOfKind ? nextOfKind.id : null;
+  } catch (err) { alert(err.message); }
+  fillTray(); placeMarkers();
 }
 
 // --- dragging, and tapping ---------------------------------------------------
@@ -191,7 +247,8 @@ function startDrag(e, d, markerEl) {
     window.removeEventListener('pointercancel', up);
     plan.dragging = false;
     if (!ghost) {                       // a tap
-      if (markerEl && !plan.editing) tap(d, markerEl);
+      if (plan.editing) pick(d);       // placing: never switches anything
+      else if (markerEl) tap(d, markerEl);
       return;
     }
     ghost.remove();
@@ -272,6 +329,14 @@ function wirePanZoom() {
   stage.addEventListener('pointerup', end);
   stage.addEventListener('pointercancel', end);
   new ResizeObserver(() => placeMarkers()).observe(stage);
+  // A tap on the plan (not a pan: the finger barely moved) places the picked device.
+  let down = null;
+  stage.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY }; }, true);
+  stage.addEventListener('click', e => {
+    if (!plan.editing || !plan.picked || !down || e.target.closest('.marker, .fit')) return;
+    if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) return;
+    placePicked(e.clientX, e.clientY);
+  });
 }
 
 // --- plans: choosing, adding, replacing --------------------------------------
@@ -351,6 +416,8 @@ function wirePlanButtons() {
   document.getElementById('plan-fit').addEventListener('click', fit);
   document.getElementById('plan-edit').addEventListener('click', () => {
     plan.editing = !plan.editing;
+    if (!plan.editing) plan.picked = null;
+    fillTray(); placeMarkers();
     const b = document.getElementById('plan-edit');
     b.textContent = t(plan.editing ? 'devices.plan_done' : 'devices.plan_edit');
     b.classList.toggle('primary', plan.editing);
