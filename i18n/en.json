@@ -2213,6 +2213,8 @@
   "nav.app_cameras_help": "What the house cameras can see",
   "nav.app_studio": "Studio",
   "nav.app_studio_help": "Video, pictures and songs, made on the house's own card",
+  "nav.app_floor_plan": "Floor plan",
+  "nav.app_floor_plan_help": "Film the house for its floor plan",
   "nav.app_lights": "Lights",
   "nav.app_lights_help": "Every light and wall button in the house",
   "nav.app_home_assistant": "Home Assistant",

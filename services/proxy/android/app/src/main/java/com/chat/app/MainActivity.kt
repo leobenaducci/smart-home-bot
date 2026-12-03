@@ -99,6 +99,21 @@ class MainActivity : FragmentActivity() {
     private var cameraImageUri: Uri? = null
     private var pendingPermissionRequest: PermissionRequest? = null
 
+    /** The OS permissions a page's media request needs: the mic for audio,
+     *  the camera for video. Anything else a page asks for is not granted. */
+    private fun osPermissionsFor(req: PermissionRequest): List<String> = req.resources.mapNotNull {
+        when (it) {
+            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
+            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
+            else -> null
+        }
+    }.distinct()
+
+    /** Only the mic and camera of what a page asked for: nothing else is handed over. */
+    private fun mediaResources(req: PermissionRequest): Array<String> = req.resources.filter {
+        it == PermissionRequest.RESOURCE_AUDIO_CAPTURE || it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+    }.toTypedArray()
+
     // Native audio capture (fallback for WebView getUserMedia, which fails with
     // "Could not start audio source" on some devices even though Chrome works).
     private var recorder: MediaRecorder? = null
@@ -310,9 +325,10 @@ class MainActivity : FragmentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
         pendingPermissionRequest?.let { req ->
-            val ok = grants[Manifest.permission.RECORD_AUDIO] == true
-            runOnUiThread { if (ok) req.grant(req.resources) else req.deny() }
-            if (!ok) toastMicDenied()
+            // Every OS permission the page's request needs, now held.
+            val ok = osPermissionsFor(req).all { hasPermission(it) }
+            runOnUiThread { if (ok) req.grant(mediaResources(req)) else req.deny() }
+            if (!ok && Manifest.permission.RECORD_AUDIO in osPermissionsFor(req)) toastMicDenied()
             pendingPermissionRequest = null
         }
         ensureNtfyServiceState()
@@ -555,18 +571,24 @@ class MainActivity : FragmentActivity() {
                 return true
             }
 
+            // The microphone (voice) and, since the floor-plan walk, the camera:
+            // /chat/plan-capture/camera films the house from inside the app,
+            // which is the only browser on the phone that can sign in (the
+            // public chat name admits enrolled devices only). Only this app's
+            // own pages are granted anything; a page from anywhere else gets a
+            // refusal, as before.
             override fun onPermissionRequest(request: PermissionRequest) {
-                val wantsAudio = request.resources.any {
-                    it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
-                }
                 runOnUiThread {
-                    if (!wantsAudio) { request.deny(); return@runOnUiThread }
-                    if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
-                        request.grant(request.resources)
+                    val ours = request.origin?.host == Uri.parse(BASE_URL).host
+                    val wanted = osPermissionsFor(request)
+                    if (!ours || wanted.isEmpty()) { request.deny(); return@runOnUiThread }
+                    val missing = wanted.filterNot { hasPermission(it) }
+                    if (missing.isEmpty()) {
+                        request.grant(mediaResources(request))
                     } else {
-                        // Ask the OS for mic; the launcher grants the web request on success.
+                        // Ask the OS; the launcher grants the web request on success.
                         pendingPermissionRequest = request
-                        permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                        permissionLauncher.launch(missing.toTypedArray())
                     }
                 }
             }

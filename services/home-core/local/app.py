@@ -4202,6 +4202,12 @@ CHAT_APP_LINKS = [
     # sees it and checks the chat proxy forwards it -- it did not, and the
     # Studio was missing from the app (2026-09-28). Hidden while the studio is
     # off (_chat_external_links).
+    # The phone that films a floor-plan walk. In the app, because the app is
+    # the only browser on the phone that can sign in through the public chat
+    # name (it admits enrolled devices only); /chat/* is what the proxy
+    # forwards, so this works on the wifi and off it.
+    {'name': 'Floor plan', 'url': '/chat/plan-capture/camera', 'icon': '📐',
+     'description': 'Film the house for its floor plan', 'menu': 'casa'},
     {'name': 'Studio', 'url': '/studio', 'icon': '🎬',
      'description': "Video, pictures and songs, made on the house's own card", 'menu': 'casa'},
     # opencode's own interface, on `dns.code`. A link and not a panel, because

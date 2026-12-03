@@ -2215,6 +2215,8 @@
   "nav.app_cameras_help": "Lo que ven las cámaras de la casa",
   "nav.app_studio": "Estudio",
   "nav.app_studio_help": "Videos, imágenes y canciones, hechos en la placa de la casa",
+  "nav.app_floor_plan": "Plano de la casa",
+  "nav.app_floor_plan_help": "Filmá la casa para hacer su plano",
   "nav.app_lights": "Luces",
   "nav.app_lights_help": "Cada luz y cada botón de la casa",
   "nav.app_home_assistant": "Home Assistant",
