@@ -8,6 +8,7 @@
 <script src="static/i18n/i18n.js"></script>
 <script src="static/app.js" defer></script>
 <script src="static/plan.js" defer></script>
+<script src="static/rooms.js" defer></script>
 </head>
 <body>
 <header>
@@ -24,6 +25,7 @@
   <section id="plan-section">
     <div class="toolbar">
       <h2 data-i18n="devices.plan_heading">Floor plan</h2>
+      <button id="plan-rooms" hidden data-i18n="devices.rooms_edit">Edit rooms</button>
       <button id="plan-edit" hidden data-i18n="devices.plan_edit">Move devices</button>
       <details id="plan-menu" class="menu" hidden>
         <summary aria-label="Plan">⋯</summary>
@@ -33,6 +35,18 @@
           <button id="plan-delete" data-i18n="devices.plan_delete">Delete plan</button>
         </div>
       </details>
+    </div>
+    <div id="rooms-bar" class="rooms-bar" hidden>
+      <button id="rooms-add" data-i18n="devices.rooms_add">Add room</button>
+      <button id="rooms-door" data-i18n="devices.rooms_door">Add door</button>
+      <button id="rooms-rename" disabled data-i18n="devices.rooms_rename">Rename</button>
+      <button id="rooms-delete" disabled data-i18n="devices.rooms_delete">Delete</button>
+      <button id="rooms-rotate" data-i18n="devices.rooms_rotate">Turn 90°</button>
+      <button id="rooms-undo" disabled data-i18n="devices.rooms_undo">Undo</button>
+      <span class="spacer"></span>
+      <button id="rooms-cancel" data-i18n="devices.rooms_cancel">Cancel</button>
+      <button id="rooms-save" class="primary" data-i18n="devices.rooms_save">Save</button>
+      <p class="hint" data-i18n="devices.rooms_hint">Tap a room to select it. Drag it to move it, drag an edge to resize it: edges snap to other rooms and to the corners you touched (the dots). Arrow keys nudge 5 cm.</p>
     </div>
     <div class="tabs"><span id="plan-tabs"></span><button id="plan-add" class="tab add" data-i18n="devices.plan_add">Add a plan</button></div>
     <div id="plan-body" hidden>

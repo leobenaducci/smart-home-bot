@@ -60,6 +60,7 @@ function drawDrawing() {
     texts.append(node);
   });
   svg.append(rooms, lines, texts);
+  if (window.roomsRedraw) roomsRedraw();
 }
 
 // The rooms the server found, one faint colour each: the grid painted onto a
@@ -101,6 +102,7 @@ function setView(v) {
   plan.view = v;
   document.getElementById('plan-svg').setAttribute('viewBox', `${v.x} ${v.y} ${v.w} ${v.h}`);
   placeMarkers();
+  if (window.roomsRedraw) roomsRedraw();
 }
 
 // Screen pixels <-> drawing units, through the SVG's own matrix (which
@@ -303,6 +305,7 @@ function drawTabs() {
   }));
   document.getElementById('plan-menu').hidden = !plan.doc;
   document.getElementById('plan-edit').hidden = !plan.doc;
+  if (window.roomsShow) roomsShow();
 }
 
 function pickFile(then) {
@@ -365,5 +368,6 @@ window.planBusy = () => plan.dragging;
 window.planStart = async () => {
   wirePlanButtons();
   wirePanZoom();
+  if (window.roomsStart) roomsStart();
   await loadPlans();
 };

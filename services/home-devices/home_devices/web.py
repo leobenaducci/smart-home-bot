@@ -251,6 +251,36 @@ class App:
         log.info("plan %s %s from %s", doc["id"], "replaced" if plan_id else "added", doc["source"] or "upload")
         return web.json_response(doc, status=200 if plan_id else 201)
 
+    async def save_sketch(self, request):
+        """A plan's rooms as edited on the page (or a new plan from a sketch,
+        when there is no plan id). A room renamed keeps its devices: a device
+        on this plan whose room was the old name takes the new one."""
+        try:
+            body = await request.json()
+        except ValueError:
+            return web.json_response({"error": "JSON body expected"}, status=400)
+        plan_id = request.match_info.get("plan_id")
+        renamed = {}
+        try:
+            if plan_id:
+                old = {r["id"]: r["name"] for r in (self.plans.get(plan_id).get("sketch") or {}).get("rooms", [])}
+                new = {r.get("id"): r.get("name") for r in body.get("rooms", []) if isinstance(r, dict)}
+                renamed = {old[i]: str(n).strip() for i, n in new.items() if i in old and n and str(n).strip() != old[i]}
+            doc = await asyncio.to_thread(self.plans.save_sketch, body, request.query.get("name", ""), plan_id)
+        except KeyError:
+            return web.json_response({"error": "no such plan"}, status=404)
+        except (PlanError, AttributeError) as exc:
+            return web.json_response({"error": str(exc), "code": "plan_unreadable"}, status=400)
+        moved = 0
+        for dev in list(self.registry.devices.values()):
+            pos = dev.get("position") or {}
+            if pos.get("plan") == doc["id"] and dev.get("room") in renamed:
+                self.registry.update(dev["id"], {"room": renamed[dev["room"]]})
+                moved += 1
+        log.info("plan %s sketch saved: %d rooms, %d renamed, %d devices followed",
+                 doc["id"], len(doc["sketch"]["rooms"]), len(renamed), moved)
+        return web.json_response(doc, status=200 if plan_id else 201)
+
     async def rename_plan(self, request):
         try:
             body = await request.json()
@@ -283,6 +313,8 @@ class App:
             web.post("/api/devices/{dev_id}/merge", self.merge_device),
             web.get("/api/plans", self.list_plans),
             web.post("/api/plans", self.upload_plan),
+            web.post("/api/plans-sketch", self.save_sketch),
+            web.put("/api/plans/{plan_id}/sketch", self.save_sketch),
             web.get("/api/plans/{plan_id}", self.get_plan),
             web.put("/api/plans/{plan_id}", self.upload_plan),
             web.patch("/api/plans/{plan_id}", self.rename_plan),

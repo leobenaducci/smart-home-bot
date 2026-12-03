@@ -600,6 +600,80 @@ def room_at(plan: dict, x: float, y: float) -> str | None:
 
 # --- storage -----------------------------------------------------------------
 
+# --- sketches: a plan drawn on the page rather than in a CAD program ---------
+# Rooms as named rectangles and doors as segments, in metres -- what a floor
+# plan made by walking the house with a headset comes out as, and what the
+# page's room editor changes. A sketch is kept with its plan and turned into
+# a DXF on every save, so everything that reads a plan (the tint, a device
+# taking its room's name, the assistant's room_at) reads a sketched one the
+# same way as a drawn one. `points` are where the walk touched a corner or a
+# door: shown under the editor to snap to, never drawn as walls.
+SKETCH_ROOMS, SKETCH_DOORS, SKETCH_POINTS = 300, 600, 5000
+_SKETCH_ID = re.compile(r"[A-Za-z0-9_.-]{1,40}")
+
+
+def _num(v, what, lo=-1e4, hi=1e4) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
+        raise PlanError(f"{what} is not a number in range")
+    return round(float(v), 3)
+
+
+def check_sketch(raw) -> dict:
+    """A sketch from the page, checked by shape and trimmed to what is kept."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("rooms"), list):
+        raise PlanError("a sketch is {rooms: [...], doors: [...]}")
+    rooms, seen = [], set()
+    for r in raw["rooms"][:SKETCH_ROOMS]:
+        if not isinstance(r, dict):
+            raise PlanError("a room is {id, name, x, y, w, h}")
+        rid = str(r.get("id") or "")
+        if not _SKETCH_ID.fullmatch(rid) or rid in seen:
+            raise PlanError(f"room id {rid!r} is missing, odd or repeated")
+        seen.add(rid)
+        name = " ".join(str(r.get("name") or "").split())[:40]
+        if not name or _room_name(name) is None:
+            raise PlanError(f"room {rid} needs a name (not just a number)")
+        room = {"id": rid, "name": name, "x": _num(r.get("x"), "x"), "y": _num(r.get("y"), "y"),
+                "w": _num(r.get("w"), "w", 0.1, 200), "h": _num(r.get("h"), "h", 0.1, 200)}
+        rooms.append(room)
+    doors = []
+    for d in (raw.get("doors") or [])[:SKETCH_DOORS]:
+        if not isinstance(d, dict):
+            raise PlanError("a door is {x1, y1, x2, y2}")
+        doors.append({k: _num(d.get(k), k) for k in ("x1", "y1", "x2", "y2")})
+    points = []
+    for q in (raw.get("points") or [])[:SKETCH_POINTS]:
+        if isinstance(q, list) and len(q) >= 2:
+            points.append([_num(q[0], "point"), _num(q[1], "point"),
+                           "door" if len(q) > 2 and q[2] == "door" else "corner"])
+    if not rooms:
+        raise PlanError("a sketch needs at least one room")
+    return {"units": "m", "rooms": rooms, "doors": doors, "points": points,
+            "source": str(raw.get("source") or "")[:120]}
+
+
+def sketch_to_dxf(sketch: dict) -> bytes:
+    """The sketch as an ASCII DXF: each room a closed outline with its name in
+    the middle, each door a line on its own layer, metres."""
+    out = ["0", "SECTION", "2", "HEADER", "9", "$ACADVER", "1", "AC1015", "9", "$INSUNITS", "70", "6",
+           "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"]
+    for r in sketch["rooms"]:
+        x0, y0, x1, y1 = r["x"], r["y"], r["x"] + r["w"], r["y"] + r["h"]
+        out += ["0", "LWPOLYLINE", "8", "WALLS", "90", "4", "70", "1"]
+        for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+            out += ["10", repr(x), "20", repr(y)]
+    for r in sketch["rooms"]:
+        h = round(min(0.3, max(0.12, min(r["w"], r["h"]) / 8)), 3)
+        out += ["0", "TEXT", "8", "ROOMS", "10", repr(r["x"] + r["w"] / 2), "20", repr(r["y"] + r["h"] / 2),
+                "40", repr(h), "1", r["name"].replace("\n", " "), "72", "1", "73", "2",
+                "11", repr(r["x"] + r["w"] / 2), "21", repr(r["y"] + r["h"] / 2)]
+    for d in sketch["doors"]:
+        out += ["0", "LINE", "8", "DOORS", "10", repr(d["x1"]), "20", repr(d["y1"]),
+                "11", repr(d["x2"]), "21", repr(d["y2"])]
+    out += ["0", "ENDSEC", "0", "EOF"]
+    return "\n".join(out).encode()
+
+
 class PlanStore:
     """One JSON file per plan (a floor), plus the DXF it was read from, so a
     better reader later can re-read every plan without asking anyone to
@@ -656,9 +730,18 @@ class PlanStore:
         except FileNotFoundError:
             raise KeyError(plan_id) from None
 
-    def save(self, name: str, raw: bytes, source: str = "", plan_id: str | None = None) -> dict:
+    def save_sketch(self, sketch, name: str = "", plan_id: str | None = None) -> dict:
+        """A plan from a sketch, or a sketch saved over a plan: the sketch is
+        checked and drawn as a DXF, and that is read like any other drawing."""
+        sketch = check_sketch(sketch)
+        return self.save(name, sketch_to_dxf(sketch), sketch.get("source") or "sketch", plan_id,
+                         extra={"sketch": sketch})
+
+    def save(self, name: str, raw: bytes, source: str = "", plan_id: str | None = None,
+             extra: dict | None = None) -> dict:
         """A new plan, or a new drawing for an existing one (its name and
-        order kept). The DXF is read before anything is written."""
+        order kept). The DXF is read before anything is written. A drawing
+        uploaded over a sketched plan replaces the sketch with it."""
         plan = parse_dxf(raw)
         with self._lock:
             if plan_id:
@@ -672,7 +755,7 @@ class PlanStore:
                     plan_id, n = f"{base}-{n}", n + 1
                 order = len(existing)
             doc = {"id": plan_id, "name": name, "order": order, "source": source[:120],
-                   "updated": time.time(), **plan}
+                   "updated": time.time(), **plan, **(extra or {})}
             self._write(self._path(plan_id, "dxf"), raw)
             self._write(self._path(plan_id), json.dumps(doc, ensure_ascii=False).encode())
             return doc

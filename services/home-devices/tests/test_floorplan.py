@@ -259,3 +259,45 @@ def test_the_store_keeps_name_and_order_across_a_new_drawing(tmp_path):
     assert [p["id"] for p in store.list()] == ["planta-baja"]
     with pytest.raises(KeyError):
         store.get("../etc")
+
+
+# --- sketches: rooms drawn on the page -----------------------------------------
+
+from home_devices.floorplan import check_sketch, sketch_to_dxf  # noqa: E402
+
+SKETCH = {"rooms": [{"id": "a", "name": "Cocina", "x": 0, "y": 0, "w": 4, "h": 3},
+                    {"id": "b", "name": "Living", "x": 4, "y": 0, "w": 6, "h": 3}],
+          "doors": [{"x1": 4, "y1": 1, "x2": 4, "y2": 1.9}],
+          "points": [[0.02, 0.01, "corner"], [4, 1, "door"], [9, 9]]}
+
+
+def test_a_sketch_becomes_rooms_a_device_can_be_in():
+    plan = parse_dxf(sketch_to_dxf(check_sketch(SKETCH)))
+    assert plan["units"] == "m"
+    assert sorted(r["name"] for r in plan["rooms"]) == ["Cocina", "Living"]
+    assert room_at(plan, 2, 1.5) == "Cocina" and room_at(plan, 8, 1.5) == "Living"
+
+
+def test_a_sketch_is_checked_by_shape():
+    ok = check_sketch(SKETCH)
+    assert ok["points"][2] == [9.0, 9.0, "corner"]          # no kind: a corner
+    for bad in ({"rooms": []},
+                {"rooms": [{"id": "a", "name": "", "x": 0, "y": 0, "w": 1, "h": 1}]},
+                {"rooms": [{"id": "a", "name": "12", "x": 0, "y": 0, "w": 1, "h": 1}]},
+                {"rooms": [{"id": "a", "name": "A", "x": 0, "y": 0, "w": 0, "h": 1}]},
+                {"rooms": [{"id": "a", "name": "A", "x": "0", "y": 0, "w": 1, "h": 1}]},
+                {"rooms": [{"id": "a", "name": "A", "x": 0, "y": 0, "w": 1, "h": 1},
+                           {"id": "a", "name": "B", "x": 2, "y": 0, "w": 1, "h": 1}]},
+                {"rooms": [{"id": "../x", "name": "A", "x": 0, "y": 0, "w": 1, "h": 1}]}):
+        with pytest.raises(PlanError):
+            check_sketch(bad)
+
+
+def test_the_store_keeps_the_sketch_and_a_drawing_replaces_it(tmp_path):
+    store = PlanStore(tmp_path)
+    doc = store.save_sketch(SKETCH, "Planta baja")
+    assert doc["id"] == "planta-baja" and doc["sketch"]["rooms"][1]["name"] == "Living"
+    again = store.save_sketch({**SKETCH, "rooms": [{**SKETCH["rooms"][0], "name": "Comedor"}]}, plan_id=doc["id"])
+    assert again["name"] == "Planta baja" and [r["name"] for r in again["rooms"]] == ["Comedor"]
+    drawn = store.save("", dxf(FLAT), "casa.dxf", doc["id"])
+    assert "sketch" not in drawn

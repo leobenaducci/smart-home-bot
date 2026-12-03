@@ -89,3 +89,27 @@ def test_a_plan_upload_a_drop_into_a_room_and_its_removal(tmp_path):
     reg = run(tmp_path, scenario)
     dev = reg.devices["oficina-tomi"]
     assert dev["position"] is None and dev["room"] == "Cocina"
+
+
+def test_a_sketched_plan_saved_and_a_room_renamed_with_its_devices(tmp_path):
+    from test_floorplan import SKETCH
+
+    async def scenario(c):
+        r = await c.post("/api/plans-sketch?name=Casa", json=SKETCH, headers=headers())
+        assert r.status == 201
+        plan = await r.json()
+        assert plan["sketch"]["rooms"][0]["name"] == "Cocina" and len(plan["sketch"]["points"]) == 3
+        r = await c.patch("/api/devices/oficina-tomi", json={"position": {"plan": plan["id"], "x": 1, "y": 1}},
+                          headers=headers())
+        assert (await r.json())["device"]["room"] == "Cocina"
+        # The kitchen renamed and made bigger: the lamp in it follows the name.
+        rooms = [{**SKETCH["rooms"][0], "name": "Comedor", "w": 4.5}, SKETCH["rooms"][1]]
+        r = await c.put(f"/api/plans/{plan['id']}/sketch", json={**SKETCH, "rooms": rooms}, headers=headers())
+        assert r.status == 200 and (await r.json())["sketch"]["rooms"][0]["w"] == 4.5
+        dev = (await (await c.get("/api/devices", headers=headers())).json())["devices"]
+        assert [d["room"] for d in dev if d["id"] == "oficina-tomi"] == ["Comedor"]
+        bad = await c.put(f"/api/plans/{plan['id']}/sketch", json={"rooms": []}, headers=headers())
+        assert bad.status == 400
+        assert (await c.put("/api/plans/nope/sketch", json=SKETCH, headers=headers())).status == 404
+        assert (await c.post("/api/plans-sketch", json=SKETCH)).status in (401, 403)
+    run(tmp_path, scenario)
