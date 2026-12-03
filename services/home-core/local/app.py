@@ -5927,6 +5927,49 @@ def chat_agent_event():
     return jsonify(error='type desconocido'), 400
 
 
+@app.route('/chat/agent-notify', methods=['POST'])
+def chat_agent_notify():
+    """`ntfy-send` from inside an assistant: a push that is also in the chat.
+
+        {"topic": "Alex", "title": "Backups", "message": "..."}
+
+    A scheduled job that alerts with `ntfy-send` ran with no conversation of
+    its own, so its push carried no link and its words were nowhere else: the
+    tap opened today's chat and showed nothing, and "then reply in the chat"
+    had no chat to reply in. Here the message is filed as a conversation of
+    its own in today's chat, titled, and pushed with a link that opens it.
+
+    Proxy-authenticated, like /chat/agent-event, so an instance writes only as
+    its own person -- and only to that person's own topic. Any other topic is
+    refused with `filed: false`, and the script publishes it straight to ntfy
+    as it always did (the house assistant, a message for somebody else).
+    """
+    if not getattr(g, 'is_proxy', False):
+        return jsonify(error='forbidden'), 403
+    username = session['user']
+    body = request.get_json(silent=True) or {}
+    topic = str(body.get('topic') or '').strip()
+    message = _strip_skill_blocks(str(body.get('message') or '').strip())
+    title = str(body.get('title') or '').strip()[:80] or 'Alfred'
+    own = _ntfy_topic(username)
+    if not message:
+        return jsonify(ok=False, filed=False, error='empty'), 400
+    if not own or topic.lower() != own.lower():
+        return jsonify(ok=False, filed=False, error='not this person\'s topic'), 409
+    day = _tasks_today().isoformat()
+    conv = int(time.time() * 1000)
+    text = message if title == 'Alfred' else f'**{title}**\n\n{message}'
+    entry = {'role': 'bot', 'text': text, 'ts': conv, 'conv': conv}
+    if not append_user_history(username, entry, day):
+        return jsonify(ok=True, filed=True, duplicate=True)
+    if _user_watching(username):
+        return jsonify(ok=True, filed=True, pushed=False)
+    pushed = send_ntfy(own, _strip_ui_blocks(message)[:200], title=title, tags='bell',
+                       click=chat_link(date=day, conv=conv))
+    app.logger.info('push: agent-notify for %s (%s) pushed=%s', username, title, pushed)
+    return jsonify(ok=True, filed=True, pushed=bool(pushed), conv=conv, date=day)
+
+
 # --- One profession asking another for something -----------------------------
 # The Teacher needs a plot; the Designer is the one who can draw it. Rather
 # than teach every persona every other persona's craft, a profession writes a

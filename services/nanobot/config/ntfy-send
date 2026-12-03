@@ -25,6 +25,31 @@ OPTIONS="${4:-}"
 NTFY_URL="${NTFY_BASE_URL:-https://ntfy.home}"
 ANSWER_URL="${HOMECORE_URL:-https://chat.home}/chat/ask-answer"
 
+# A plain push from a member's own assistant to that member's own topic goes
+# through HomeCore first (/chat/agent-notify): it is filed in today's chat as a
+# conversation of its own and pushed with a link that opens it. Straight to
+# ntfy, a scheduled job's alert had no link and existed nowhere but the lock
+# screen -- the tap opened today's chat and showed nothing. HomeCore refuses
+# any other topic (the house assistant has no person to file for, and a
+# message for somebody else is not this chat's), and then, or when HomeCore
+# does not answer, the push goes out as it always did.
+if [ -z "$OPTIONS" ] && [ -n "${HOMECORE_URL:-}" ] && [ -n "${HOMECORE_USER_ID:-}" ] \
+   && [ -n "${HOMECORE_PROXY_TOKEN:-}" ]; then
+  FILED=$(TOPIC="$TOPIC" MESSAGE="$MESSAGE" TITLE="$TITLE" python3 -c '
+import json, os
+print(json.dumps({"topic": os.environ["TOPIC"], "title": os.environ["TITLE"],
+                  "message": os.environ["MESSAGE"]}, ensure_ascii=False))
+' | curl -s --max-time 15 \
+      -H "Content-Type: application/json" \
+      -H "X-Proxy-Secret: $HOMECORE_PROXY_TOKEN" \
+      -H "X-Proxy-User: $HOMECORE_USER_ID" \
+      --data-binary @- "${HOMECORE_URL%/}/chat/agent-notify")
+  if echo "$FILED" | grep -q '"filed": *true'; then
+    echo "OK"
+    exit 0
+  fi
+fi
+
 if [ -z "$OPTIONS" ]; then
   RESPONSE=$(curl -s --max-time 10 \
     -u "$NTFY_CREDENTIALS" \
