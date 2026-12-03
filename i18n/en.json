@@ -1020,6 +1020,8 @@
   "plan_capture.face_right": "right",
   "plan_capture.face_down": "down",
   "plan_capture.face_hint": "Stand still and look straight that way as you press Start: the minimap and the plan are drawn turned to match.",
+  "plan_camera.resuming": "The camera was cut off (screen off, or the app left): starting again…",
+  "plan_capture.hud_cam_stopped": "Phone stopped recording",
   "plan_camera.title": "Film the walk",
   "plan_camera.intro": "Open this on the phone that films, in Chrome, and press Start before putting the headset on. The phone records the video and the sound here, and the headset's panel shows what it sees, so you can aim it without looking at it. Keep this page open and the screen on; press Stop at the end.",
   "plan_camera.start": "Start filming",

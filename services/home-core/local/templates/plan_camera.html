@@ -35,14 +35,22 @@
       'start': t('plan_camera.start'), 'stop': t('plan_camera.stop'),
       'recording': t('plan_camera.recording'), 'waiting': t('plan_camera.waiting'),
       'done': t('plan_camera.done'), 'no_camera': t('plan_camera.no_camera'),
-      'offline': t('plan_camera.offline')}|tojson }};
+      'offline': t('plan_camera.offline'), 'resuming': t('plan_camera.resuming')}|tojson }};
   var btn = document.getElementById('go'), view = document.getElementById('view');
   var statusEl = document.getElementById('status');
   function say(html, bad) { statusEl.innerHTML = html; statusEl.className = bad ? 'bad' : ''; }
 
-  var cam = Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(12)),
-      function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+  // A new recording id for every Start, not one per page: the pieces are
+  // numbered from 0 in each recording, and with one id a second Start on the
+  // same page overwrote the first recording's pieces -- its header with them
+  // (2026-12-03, two minutes of a twelve-minute walk).
+  function newId() {
+    return Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(12)),
+        function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+  }
+  var cam = newId();
   var stream = null, rec = null, t0 = 0, seq = 0, pieces = [], sending = false, online = true, lock = null;
+  var wanted = false, resuming = false;   // the person pressed Start and not Stop
   var shot = document.createElement('canvas'), shotting = false, ticker = null;
 
   function post(url, body, type) {
@@ -56,7 +64,7 @@
     if (sending || !pieces.length) return;
     sending = true;
     var p = pieces[0];
-    post('/chat/plan-capture/video?cam=' + cam + '&seq=' + p.seq, p.blob, 'application/octet-stream')
+    post('/chat/plan-capture/video?cam=' + p.cam + '&seq=' + p.seq, p.blob, 'application/octet-stream')
       .then(function (ok) {
         sending = false; online = ok;
         if (ok) { pieces.shift(); pump(); } else setTimeout(pump, 2000);
@@ -86,11 +94,13 @@
   }
 
   async function start() {
+    wanted = true;
+    var id = cam = newId();
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         video: {facingMode: 'environment', width: {ideal: 1920}, height: {ideal: 1080}, frameRate: {ideal: 30}},
         audio: true});
-    } catch (e) { say(MSG.no_camera + ' (' + e.message + ')', true); return; }
+    } catch (e) { wanted = false; say(MSG.no_camera + ' (' + e.message + ')', true); return; }
     view.srcObject = stream; await view.play();
     await keepAwake();
     var types = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'];
@@ -98,17 +108,41 @@
     rec = new MediaRecorder(stream, mime ? {mimeType: mime, videoBitsPerSecond: 6000000} : {});
     seq = 0;
     rec.ondataavailable = function (e) {
-      if (e.data && e.data.size) { pieces.push({seq: seq++, blob: e.data}); pump(); }
+      if (e.data && e.data.size) { pieces.push({cam: id, seq: seq++, blob: e.data}); pump(); }
     };
     t0 = Date.now();
     rec.start(3000);
+    // The camera taken away under us -- the screen went off, the app went to
+    // the background, Android needed it -- ends the track: start again the
+    // moment the page can, as a new recording, rather than film nothing.
+    stream.getVideoTracks()[0].addEventListener('ended', cutOff);
+    rec.addEventListener('error', cutOff);
     var tr = stream.getVideoTracks()[0].getSettings();
-    post('/chat/plan-capture/video?cam=' + cam + '&meta=1',
+    post('/chat/plan-capture/video?cam=' + id + '&meta=1',
          JSON.stringify({t0: t0, mime: rec.mimeType || mime, w: tr.width || 0, h: tr.height || 0}), 'application/json');
     ticker = setInterval(function () { sendShot(); show(); }, 300);
     btn.textContent = MSG.stop; btn.className = 'stop';
   }
+  function release() {   // the camera, the timer and the screen, not the pieces still to send
+    if (rec && rec.state !== 'inactive') rec.stop();   // the last piece arrives with this
+    rec = null;
+    clearInterval(ticker); ticker = null;
+    if (stream) stream.getTracks().forEach(function (tr) { tr.stop(); });
+    stream = null;
+  }
+  function cutOff() {
+    if (!wanted || resuming) return;
+    release();
+    say(MSG.resuming, true);
+    if (document.visibilityState === 'visible') resume();
+  }
+  async function resume() {
+    if (!wanted || rec || resuming) return;
+    resuming = true;
+    try { await start(); } finally { resuming = false; }
+  }
   function stop() {
+    wanted = false;
     if (rec && rec.state !== 'inactive') rec.stop();   // the last piece arrives with this
     rec = null;
     clearInterval(ticker); ticker = null;
@@ -116,13 +150,17 @@
     if (stream) stream.getTracks().forEach(function (tr) { tr.stop(); });
     stream = null;
     if (lock) { lock.release(); lock = null; }
+    if (window.AndroidApp && AndroidApp.keepScreenOn) AndroidApp.keepScreenOn(false);
     btn.textContent = MSG.start; btn.className = '';
     var wait = setInterval(function () {
       if (pieces.length || sending) { say(MSG.waiting.replace('{n}', pieces.length)); return; }
       clearInterval(wait); say(MSG.done);
     }, 500);
   }
+  // The app's WebView has no Wake Lock API, and a screen that times out takes
+  // the camera with it; the app keeps its window on instead when asked.
   async function keepAwake() {
+    if (window.AndroidApp && AndroidApp.keepScreenOn) AndroidApp.keepScreenOn(true);
     try {
       lock = await navigator.wakeLock.request('screen');
       lock.addEventListener('release', function () { lock = null; });
@@ -131,9 +169,9 @@
   btn.addEventListener('click', function () { if (rec) stop(); else start(); });
   // The screen lock released by the system comes back when the page is seen again.
   document.addEventListener('visibilitychange', async function () {
-    if (rec && document.visibilityState === 'visible' && !lock) {
-      await keepAwake();
-    }
+    if (document.visibilityState !== 'visible' || !wanted) return;
+    if (!rec || !stream || stream.getVideoTracks()[0].readyState === 'ended') { release(); resume(); }
+    else if (!lock) await keepAwake();
   });
 })();
 </script>

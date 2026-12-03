@@ -1224,6 +1224,17 @@ class MainActivity : FragmentActivity() {
             getSharedPreferences("alfred", MODE_PRIVATE).edit().putBoolean("beta_channel", on).apply()
         }
 
+        /** Keep the screen on while `on` -- the floor-plan filming page, which
+         *  records from a phone held in a hand nobody is tapping with. The
+         *  WebView has no Screen Wake Lock API, so the screen timed out and
+         *  Android stopped the camera mid-walk (2026-12-03). The flag belongs
+         *  to this window only and goes when the page asks, or the app leaves. */
+        @JavascriptInterface
+        fun keepScreenOn(on: Boolean) = runOnUiThread {
+            if (on) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+
         /** Which speech-to-text path the assist overlay uses:
          *  `auto` (on-device → system recognizer → Whisper), or one forced.
          *  The only practical way to exercise each branch on a real phone — and

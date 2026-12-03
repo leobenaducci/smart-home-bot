@@ -1022,6 +1022,8 @@
   "plan_capture.face_right": "derecha",
   "plan_capture.face_down": "abajo",
   "plan_capture.face_hint": "Quedate quieto mirando derecho hacia ese lado al tocar Empezar: el minimapa y el plano se dibujan girados para coincidir.",
+  "plan_camera.resuming": "Se cortó la cámara (pantalla apagada o saliste de la app): retomando…",
+  "plan_capture.hud_cam_stopped": "El teléfono dejó de grabar",
   "plan_camera.title": "Filmar el recorrido",
   "plan_camera.intro": "Abrí esto en el teléfono que filma, en Chrome, y tocá Empezar antes de ponerte el visor. El teléfono graba el video y el sonido acá, y el panel del visor muestra lo que ve, así podés apuntarlo sin mirarlo. Dejá esta página abierta y la pantalla prendida; tocá Parar al final.",
   "plan_camera.start": "Empezar a filmar",

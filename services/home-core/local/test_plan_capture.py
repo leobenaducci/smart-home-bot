@@ -100,6 +100,14 @@ check("without the CSRF token nothing is stored", c.post(
 print("\nthe filming phone")
 r = c.get("/chat/plan-capture/camera")
 check("its page renders", r.status_code == 200 and "MediaRecorder" in r.get_data(as_text=True), r.status_code)
+_cam_html = r.get_data(as_text=True)
+check("every Start is a new recording, so a restart cannot overwrite the last one's pieces",
+      "var id = cam = newId();" in _cam_html and "cam: id, seq: seq++" in _cam_html
+      and "'&seq=' + p.seq" in _cam_html and "?cam=' + p.cam" in _cam_html)
+check("it keeps the app's screen on while filming, and lets it go at Stop",
+      "AndroidApp.keepScreenOn(true)" in _cam_html and "AndroidApp.keepScreenOn(false)" in _cam_html)
+check("a camera taken away is started again when the page is back",
+      "addEventListener('ended', cutOff)" in _cam_html and "resume();" in _cam_html)
 check("the headset page says where it is", "chat/plan-capture/camera" in c.get("/chat/plan-capture").get_data(as_text=True))
 check("no preview yet: nothing to show", c.get("/chat/plan-capture/frame").status_code == 204)
 JPG = b"\xff\xd8" + b"x" * 100

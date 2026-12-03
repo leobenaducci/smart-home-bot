@@ -97,7 +97,8 @@
       'hud_keys': t('plan_capture.hud_keys'), 'hud_reset': t('plan_capture.hud_reset'),
       'hud_keys_phone': t('plan_capture.hud_keys_phone'), 'hud_aim': t('plan_capture.hud_aim'),
       'hud_looking': t('plan_capture.hud_looking'), 'hud_cam_rec': t('plan_capture.hud_cam_rec'),
-      'hud_cam_idle': t('plan_capture.hud_cam_idle'), 'hud_cam_sending': t('plan_capture.hud_cam_sending')}|tojson }};
+      'hud_cam_idle': t('plan_capture.hud_cam_idle'), 'hud_cam_sending': t('plan_capture.hud_cam_sending'),
+      'hud_cam_stopped': t('plan_capture.hud_cam_stopped')}|tojson }};
   var statusEl = document.getElementById('status');
   function say(text, bad) { statusEl.textContent = text; statusEl.className = bad ? 'bad' : ''; }
 
@@ -310,6 +311,11 @@
       if (phone && !aim && flash.until <= now) {
         hx.fillStyle = '#cfc2a8'; hx.font = '32px system-ui, sans-serif'; hx.fillText(MSG.hud_looking, 30, 240);
       }
+      if (typeof cam !== 'undefined' && cam.alert) {
+        hx.fillStyle = '#c0392b'; hx.fillRect(0, 256, 560, 60);
+        hx.fillStyle = '#fff'; hx.font = '700 38px system-ui, sans-serif';
+        hx.fillText(MSG.hud_cam_stopped, 24, 298);
+      }
       if (flash.until > now) {
         hx.fillStyle = flash.bad ? '#ef8f78' : '#f2c46b'; hx.font = '700 40px system-ui, sans-serif';
         hx.fillText(flash.text, 30, 240);
@@ -401,7 +407,16 @@
 
     /* ---- The filming phone's view (/chat/plan-capture/camera) ---- */
     var CW = 0.30, cc = document.createElement('canvas'); cc.width = 512; cc.height = 512;
-    var ccx = cc.getContext('2d'), ctex = gl.createTexture(), cam = {at: 0, since: 0, dirty: false, live: false};
+    var ccx = cc.getContext('2d'), ctex = gl.createTexture(),
+        cam = {at: 0, since: 0, dirty: false, live: false, seen: false, alert: false};
+    // The phone stopping mid-walk is the one thing the person cannot see for
+    // themselves: say it loudly -- a red line on the panel and a buzz -- once
+    // it has been recording and then is not, or goes quiet.
+    function camAlert(on) {
+      if (on === cam.alert) return;
+      cam.alert = on; hudDirty = true;
+      if (on && lastFrame) lastFrame.session.inputSources.forEach(function (src) { buzz(src); });
+    }
     gl.bindTexture(gl.TEXTURE_2D, ctex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -412,6 +427,7 @@
       fetch('/chat/plan-capture/frame?since=' + cam.since, {cache: 'no-store'}).then(function (r) {
         if (r.status !== 200) {
           if (cam.live && Date.now() - cam.at > 6000) { cam.live = false; }
+          if (cam.seen && Date.now() - cam.at > 6000) camAlert(true);
           return null;
         }
         cam.since = parseFloat(r.headers.get('X-Frame-Time')) || cam.since;
@@ -434,6 +450,7 @@
           } else { ccx.fillStyle = '#ef8f78'; ccx.fillText(MSG.hud_cam_idle, 16, H - 17); }
           if (img.close) img.close();
           cam.at = Date.now(); cam.live = true; cam.dirty = true;
+          if (st.rec) { cam.seen = true; camAlert(false); } else if (cam.seen) camAlert(true);
         });
       }).catch(function () {}).then(function () { camBusy = false; });
     }, 300);
