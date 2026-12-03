@@ -99,11 +99,15 @@ check("filed, not pushed", r.get_json().get("filed") and r.get_json().get("pushe
 watching["on"] = False
 
 print("\nthe script")
-script = open(os.path.join(SRC, "..", "..", "nanobot", "config", "ntfy-send"), encoding="utf-8").read()
-check("ntfy-send asks the portal first, as its own person",
-      "/chat/agent-notify" in script and "X-Proxy-User: $HOMECORE_USER_ID" in script)
-check("and publishes straight to ntfy when the portal does not file it",
-      script.index("/chat/agent-notify") < script.index('"$NTFY_URL/$TOPIC"'))
+SCRIPT = os.path.join(SRC, "..", "..", "nanobot", "config", "ntfy-send")
+if not os.path.isfile(SCRIPT):   # inside the portal's image, which holds only the portal
+    print("  skip  ntfy-send is not beside this checkout")
+else:
+    script = open(SCRIPT, encoding="utf-8").read()
+    check("ntfy-send asks the portal first, as its own person",
+          "/chat/agent-notify" in script and "X-Proxy-User: $HOMECORE_USER_ID" in script)
+    check("and publishes straight to ntfy when the portal does not file it",
+          script.index("/chat/agent-notify") < script.index('"$NTFY_URL/$TOPIC"'))
 
 shutil.rmtree(tmp, ignore_errors=True)
 print()
