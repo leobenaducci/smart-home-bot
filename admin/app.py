@@ -3547,9 +3547,9 @@ def models_page():
                     fb["first"] = request.form.get("code_local_first") == "1"
                     # Strata serves files only (deploy.py opencode_fallback).
                     engine = request.form.get("code_local_engine") or "llamacpp"
-                    if engine == "strata" and not local.endswith(".gguf"):
+                    if engine == "strata" and not local.endswith((".gguf", ".strata")):
                         flash(_t_or("admin.codebench.strata_needs_file",
-                                    "Strata serves a .gguf from the models folder, not an "
+                                    "Strata serves a .gguf or .strata file from the models folder, not an "
                                     "Ollama name: kept on llama.cpp."), "warn")
                         engine = "llamacpp"
                     fb["engine"] = engine if engine in ("llamacpp", "strata") else "llamacpp"
@@ -7670,7 +7670,7 @@ def programmer_hold_set():
 
 # deploy.py's _FALLBACK_MODEL_RE: what programmer-local.sh can serve.
 _PROGRAMMER_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}(:[A-Za-z0-9._-]{1,63})?"
-                                  r"|/var/lib/home-stack/models/[\w./-]{1,300}\.gguf")
+                                  r"|/var/lib/home-stack/models/[\w./-]{1,300}\.(gguf|strata)")
 
 
 @app.post("/models/coding/programmer")

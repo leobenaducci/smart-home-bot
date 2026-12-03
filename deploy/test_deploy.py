@@ -3961,9 +3961,15 @@ _gguf = "/var/lib/home-stack/models/hf/a/b/IQ1_M/m-00001-of-00002.gguf"
 check("  Strata serves a .gguf",
       D.opencode_fallback({"cloud": {"opencode": {"fallback": {
           "model": _gguf, "engine": "strata", "lan": True}}}})["engine"] == "strata")
+check("  and a .strata pack",
+      D.opencode_fallback({"cloud": {"opencode": {"fallback": {
+          "model": "/var/lib/home-stack/models/hf/s/I/SQ-10/I-SQ-10.strata",
+          "engine": "strata"}}}})["engine"] == "strata")
 for _bad_fb, _why in (({"model": "ornith:9b", "engine": "strata"}, "an Ollama name on Strata"),
                       ({"model": "ornith:9b", "engine": "vllm"}, "an engine it has no way to run"),
-                      ({"model": "ornith:9b", "lan": "yes"}, "a `lan` that is not a mode")):
+                      ({"model": "ornith:9b", "lan": "yes"}, "a `lan` that is not a mode"),
+                      ({"model": "/var/lib/home-stack/models/x/I-SQ-10.strata"},
+                       "a .strata pack on llama.cpp, which cannot read it")):
     try:
         D.opencode_fallback({"cloud": {"opencode": {"fallback": _bad_fb}}})
         check(f"  refuses {_why}", False)

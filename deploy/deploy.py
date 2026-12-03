@@ -1325,11 +1325,14 @@ OPENCODE_FALLBACK_BACKEND = 11461
 OPENCODE_FALLBACK_LAN_PORT = 11462
 OPENCODE_FALLBACK_LAN_MODES = ("off", "reserved", "demand")
 # The two engines that can serve it. Strata is a container with its own
-# llama.cpp, for the GGUFs only it runs (Qwen3.8-Flash-Next); pinned, because
-# the tag is what was measured here (5/5 on the coding problems, 2026-11-05;
-# 0.2.13 again 5/5 against 0.2.11 on 2026-11-16, prompt reading level).
+# engines, for the files only it runs: the GGUFs of Qwen3.8-Flash-Next and the
+# `.strata` packs (Inkling 2 Mini). Pinned, because the tag is what was
+# measured here: 5/5 on the coding problems through pi on 2026-12-03, the Coder
+# GGUF in 18 min on 0.2.24 against 35 on 0.2.13, and Inkling 2 Mini SQ-10 in
+# 5 min, the whole model on one 12 GB card.
 OPENCODE_FALLBACK_ENGINES = ("llamacpp", "strata")
-STRATA_IMAGE = "ghcr.io/niko1221/strata:0.2.13-cuda13"
+OPENCODE_STRATA_FILES = (".gguf", ".strata")
+STRATA_IMAGE = "ghcr.io/niko1221/strata:0.2.24-cuda13"
 # The env var opencode reads the local model's key from ({env:...} in its
 # config), so the config itself stays free of credentials.
 OPENCODE_FALLBACK_KEY_ENV = "PROGRAMMER_LOCAL_API_KEY"
@@ -1344,14 +1347,14 @@ OMP_SERVE_PORT_BASE = 4196
 # server serves one model and does not check the name.
 OMP_MODEL_ID = "programmer-local"
 _FALLBACK_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}(:[A-Za-z0-9._-]{1,63})?"
-                                r"|/var/lib/home-stack/models/[\w./-]{1,300}\.gguf")
+                                r"|/var/lib/home-stack/models/[\w./-]{1,300}\.(gguf|strata)")
 
 
 def opencode_fallback(cfg: dict) -> dict:
     """`cloud.opencode.fallback`, checked, or {} when there is none.
 
-    `model` is an Ollama model name (read from Ollama's store) or a .gguf under
-    the models directory -- checked by shape, because it ends up on a command
+    `model` is an Ollama model name (read from Ollama's store) or a .gguf (or,
+    for Strata, a .strata pack) under the models directory -- checked by shape, because it ends up on a command
     line. It must fit the card whole: a model that spills onto the CPU is what
     the household turned down. `gpu` is the card it borrows (the Studio's), and
     `context` the window, one slot.
@@ -1362,7 +1365,7 @@ def opencode_fallback(cfg: dict) -> dict:
         return {}
     if not _FALLBACK_MODEL_RE.fullmatch(model) or ".." in model:
         raise SystemExit(f"cloud.opencode.fallback.model is {model!r}: an Ollama model name "
-                         "or a .gguf under /var/lib/home-stack/models")
+                         "or a .gguf or .strata file under /var/lib/home-stack/models")
     try:
         gpu = int(conf.get("gpu", 1))
         context = int(conf.get("context", 65536))
@@ -1383,11 +1386,14 @@ def opencode_fallback(cfg: dict) -> dict:
     if engine not in OPENCODE_FALLBACK_ENGINES:
         raise SystemExit(f"cloud.opencode.fallback.engine is {engine!r}: "
                          + " or ".join(OPENCODE_FALLBACK_ENGINES))
-    if engine == "strata" and not model.endswith(".gguf"):
+    if model.endswith(".strata") and engine != "strata":
+        raise SystemExit("cloud.opencode.fallback: a .strata file is Strata's; set engine: strata")
+    if engine == "strata" and not model.endswith(OPENCODE_STRATA_FILES):
         # Strata reads files, not Ollama's store: a split model is named by
-        # its first part, and the folder holding it is what it is given.
-        raise SystemExit("cloud.opencode.fallback: Strata serves a .gguf under "
-                         "/var/lib/home-stack/models, not an Ollama name")
+        # its first part, and the folder holding it is what it is given (a
+        # `.strata` pack's tokenizer and config sit beside it).
+        raise SystemExit("cloud.opencode.fallback: Strata serves a .gguf or .strata "
+                         "file under /var/lib/home-stack/models, not an Ollama name")
     harness = str(conf.get("harness") or "opencode").strip()
     if harness not in OPENCODE_FALLBACK_HARNESSES:
         raise SystemExit(f"cloud.opencode.fallback.harness is {harness!r}: "

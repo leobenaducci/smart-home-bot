@@ -220,9 +220,11 @@ sets the same thing.
 
 `cloud.opencode.fallback.engine` is `llamacpp` (the default) or `strata`.
 Strata is a container (`STRATA_IMAGE` in `deploy.py`, pinned) with its own
-llama.cpp, the only engine for Qwen3.8-Flash-Next's files. `model` then names
-the first part of a split `.gguf` under the models directory; the folder
-holding it is mounted read-only and Strata reads the model from the files.
+engines, the only one for Qwen3.8-Flash-Next's GGUFs and for `.strata` packs
+such as Inkling 2 Mini. `model` then names the first part of a split `.gguf`,
+or the `.strata` file, under the models directory; the folder holding it is
+mounted read-only and Strata reads the model from the files (a pack's
+tokenizer and config sit beside it, and Strata recognises the family itself).
 Its engine, settings and speculative-decoding draft layer live in the
 `programmer-local-strata` volume, so the **first start downloads ~5 GB and
 prepares the model once** (several minutes); later starts load in ~80 s. The
@@ -233,6 +235,14 @@ of files) takes 11.3 GB of the card and ~26 GB of RAM at a 32k-128k window, at
 24-32 tokens/s. It passed all five coding problems in pi where the best model that fits
 the card whole passed three -- the only model here allowed to spill onto the
 CPU, because it is the one that earned it.
+
+Inkling 2 Mini SQ-10 (Strata 0.2.24, 10.5 GB, a looped mixture of experts)
+fits the card whole -- 11.3 GB of it and ~10-13 GB of RAM -- and passed the
+same five problems in pi in 5 minutes, against 18 for the Coder on 0.2.24
+(2026-12-03). It writes ~36 tokens/s up to 12k tokens of conversation and 28
+at 30k, then falls off a cliff: ~4 tokens/s at 60k, and the window it was
+started with (64k, 128k or 256k) makes no difference. So a household on it
+sets `omp_compact_at` well below that, 40000 here, and the window to 128k.
 
 ### Reserving the card for coding, and the LAN
 

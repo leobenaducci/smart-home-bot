@@ -2250,7 +2250,7 @@
   "admin.codebench.hold_ready": "Reservada hasta {until}. Cargado y respondiendo.",
   "admin.codebench.hold_loaded_idle": "Sin reservar, pero cargado para un turno del Programador o un cliente de la red local; se descarga tras 15 minutos sin uso.",
   "admin.codebench.hold_unset": "No hay un modelo local para el que reservar la placa.",
-  "admin.codebench.strata_needs_file": "Strata sirve un .gguf de la carpeta de modelos, no un nombre de Ollama: queda en llama.cpp.",
+  "admin.codebench.strata_needs_file": "Strata sirve un archivo .gguf o .strata de la carpeta de modelos, no un nombre de Ollama: queda en llama.cpp.",
   "admin.codebench.pi_heading": "Usarlo desde pi en otra computadora",
   "admin.codebench.pi_show_key": "Mostrar la clave",
   "admin.codebench.pi_step_reserve": "Reservá la placa arriba y esperá a \"Cargado y respondiendo\". La dirección de la red local solo responde mientras la placa está reservada.",

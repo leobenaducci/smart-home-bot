@@ -2248,7 +2248,7 @@
   "admin.codebench.hold_ready": "Reserved until {until}. Loaded and answering.",
   "admin.codebench.hold_loaded_idle": "Not reserved, but loaded for a Programmer turn or a LAN client; it unloads after 15 quiet minutes.",
   "admin.codebench.hold_unset": "There is no local model to reserve the card for.",
-  "admin.codebench.strata_needs_file": "Strata serves a .gguf from the models folder, not an Ollama name: kept on llama.cpp.",
+  "admin.codebench.strata_needs_file": "Strata serves a .gguf or .strata file from the models folder, not an Ollama name: kept on llama.cpp.",
   "admin.codebench.pi_heading": "Use it from pi on another computer",
   "admin.codebench.pi_step_reserve": "Reserve the card above and wait for \"Loaded and answering\". The LAN address only answers while the card is reserved.",
   "admin.codebench.pi_step_demand": "Nothing to reserve: the first request loads the model, which takes about a minute and a half (longer if the Studio is rendering), and fifteen quiet minutes unload it. Reserve the card above only to keep it loaded.",
