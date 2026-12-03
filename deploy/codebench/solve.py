@@ -281,7 +281,44 @@ def attempt(job: dict) -> dict:
             "log_tail": log_tail if not graded["pass"] else ""}
 
 
+ADDR_NO_RANDOMIZE = 0x0040000
+
+
+def stable_layout() -> None:
+    """Run everything below this process without address-space randomisation.
+
+    The C++ problems build with AddressSanitizer, and ASan maps its shadow
+    memory at fixed addresses. On a host whose `vm.mmap_rnd_bits` is 32 (Ubuntu
+    24.04 and later) a randomised mapping sometimes lands on that range and the
+    test binary dies at start with "AddressSanitizer:DEADLYSIGNAL" -- at random,
+    for the model's own `make test` and for the grader's alike. A model then
+    spends its whole budget chasing a crash that is not in its code: the Coder
+    lost cpp-lru that way on 2026-12-03, Haiku its cpp-expr run.
+
+    The personality bit is inherited by every child, so setting it here and
+    re-executing covers opencode, every shell it starts and the grading. Docker's
+    default seccomp profile refuses this value; admin/codebench.py starts the
+    sandbox with seccomp.json, which is that profile plus this one value. Under
+    any other profile the call fails and the run goes on as before."""
+    if os.environ.get("CODEBENCH_STABLE_LAYOUT"):
+        return
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.personality.argtypes, libc.personality.restype = [ctypes.c_ulong], ctypes.c_int
+        current = libc.personality(0xFFFFFFFF)
+        if current == -1 or current & ADDR_NO_RANDOMIZE:
+            return
+        if libc.personality(current | ADDR_NO_RANDOMIZE) == -1:
+            return
+    except (OSError, AttributeError):
+        return
+    os.environ["CODEBENCH_STABLE_LAYOUT"] = "1"
+    os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
 def main() -> int:
+    stable_layout()
     job = json.loads(sys.stdin.read())
     try:
         emit(attempt(job))
