@@ -729,7 +729,12 @@ def llamacpp_args(inst: dict, model_path: str, draft_path: str = "", mmproj_path
             "-fa", "on" if inst["flash_attention"] else "off",
             "-ctk", inst["kv_cache"], "-ctv", inst["kv_cache"], "--jinja"]
     if not inst.get("thinking", True):
-        args += ["--reasoning-budget", "0"]
+        # Both: the budget is what some templates honour (Bonsai); a Gemma 4
+        # template ignores it and only stops filing its reasoning apart, so the
+        # thinking lands in the answer -- enable_thinking is what turns it off
+        # there (Nemotron-3.5-Bolt-E4B, 2026-12-04: 0.28 s and a plain "No",
+        # against 1.2 s spent reasoning first).
+        args += ["--reasoning-budget", "0", "--chat-template-kwargs", '{"enable_thinking":false}']
     if draft_path:
         # The drafter on the same card as the model, all of it: a drafter
         # split onto the CPU costs more than it saves.

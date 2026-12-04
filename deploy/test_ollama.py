@@ -235,7 +235,8 @@ check("  and is named for its engine", "PrismML" in OI.display(_lc["steps"]), OI
 _args = OI.llamacpp_args(_lc["steps"], "/m.gguf")
 check("  a window per slot, as the page means it: -c is the whole cache",
       _args[_args.index("-c") + 1] == str(98304 * 2) and _args[_args.index("-np") + 1] == "2", _args)
-check("  thinking off at the server", "--reasoning-budget" in _args)
+check("  thinking off at the server", "--reasoning-budget" in _args
+      and _args[_args.index("--chat-template-kwargs") + 1] == '{"enable_thinking":false}', _args)
 check("  tool calls need --jinja", "--jinja" in _args)
 _unit = OI.render_llamacpp_unit(_lc["steps"], "/opt/home-stack/llamacpp/prism-x/bin", "/m.gguf", {0: 0})
 check("  pinned to its card like an Ollama server", "DeviceAllow=/dev/nvidia0 rw" in _unit
