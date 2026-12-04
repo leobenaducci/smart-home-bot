@@ -1962,6 +1962,15 @@ services:
             mount: /config
             env: HOMEASSISTANT_CONFIG_DIR
             backup: essential
+            # Four files Home Assistant writes 0600 root and rewrites the same
+            # way on every save, so no copy made as the deploying user can read
+            # them -- and one unreadable file fails the whole run (every
+            # archive and mirror from 2026-09-17 to 2026-12-03). They are in
+            # Home Assistant's own nightly backups (backups/*.tar, readable,
+            # copied with the rest), which is where a restore takes them from.
+            # The names are unique in this tree; the one other `backup` is a
+            # cached icon folder.
+            skip_globs: [auth, http, core.config, backup]
         verify:
           # Something with an answer in it. `/` is a 200 carrying the
           # onboarding shell long before any integration has loaded, which is
