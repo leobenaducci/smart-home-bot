@@ -282,6 +282,38 @@ def test_label_can_ignore_a_device_and_refuses_an_empty_change(tmp_path):
     assert reg.devices["puerta"]["status"] == "ignored"
 
 
+def test_label_brings_an_ignored_device_back(tmp_path):
+    """A camera ignored by mistake: `ignore: false` used to fail as "nothing
+    to change", and ignored devices could not even be found (2026-12-04)."""
+    reg, ha, app = setup(tmp_path)
+
+    async def go():
+        async with TestClient(TestServer(app)) as c:
+            await call(c, "label", {"device": "Puerta", "ignore": True})
+            out, err = await call(c, "label", {"device": "Puerta", "ignore": False})
+            assert not err and out["device"]["status"] == "active", out
+    asyncio.run(go())
+    assert reg.devices["puerta"]["status"] == "active"
+
+
+def test_label_takes_an_id_when_two_devices_share_a_name(tmp_path):
+    """A light and a camera both called "Living": the name alone renamed the
+    wrong one, and the error gave no way to say which (2026-12-04)."""
+    reg, ha, app = setup(tmp_path)
+    reg.update("puerta", {"name": "Oficina Tomi"})
+
+    async def go():
+        async with TestClient(TestServer(app)) as c:
+            out, err = await call(c, "label", {"device": "Oficina Tomi", "room": "Oficina"})
+            assert err and "id puerta" in out["error"], out
+            out, err = await call(c, "label", {"device": "puerta", "name": "Puerta de calle"})
+            assert not err and out["device"]["id"] == "puerta", out
+            out, _ = await call(c, "find", {"query": "Oficina Tomi"})
+            assert all("id" in d for d in out["devices"])
+    asyncio.run(go())
+    assert reg.devices["puerta"]["name"] == "Puerta de calle"
+
+
 def test_each_item_of_do_names_its_fields():
     """A bare object schema reached a provider as "no fields", and the model
     filled the list with {}."""

@@ -243,15 +243,26 @@ def candidates(devices: list[dict], name: str) -> list[dict]:
 def resolve(devices: list[dict], name: str) -> dict:
     """One device for *name* (see `candidates`), or an error listing the
     candidates. Only devices someone accepted. Never a guess between equals."""
+    return resolve_in([d for d in devices if d.get("status") == "active"], name)
+
+
+def resolve_in(pool: list[dict], name: str) -> dict:
+    """`resolve` over a given pool. A device's id is exact and always wins: two
+    devices may share a name (a light and a camera both called "Living",
+    2026-12-04) and the id is the only way to say which one."""
     if not fold(name):
         raise ActionError("name a device")
-    pool = candidates([d for d in devices if d.get("status") == "active"], name)
-    if len(pool) == 1:
-        return pool[0]
-    if not pool:
+    by_id = [d for d in pool if d.get("id") == str(name).strip()]
+    if len(by_id) == 1:
+        return by_id[0]
+    hits = candidates(pool, name)
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
         raise ActionError(f"no device called '{name}'. Call find to see the names.")
-    names = ", ".join(f"{d['name']} ({d['room'] or 'no room'})" for d in pool[:10])
-    raise ActionError(f"'{name}' matches several devices: {names}. Use the exact name.")
+    names = ", ".join(f"{d['name']} ({d.get('kind', '')}, {d['room'] or 'no room'}, id {d['id']})"
+                      for d in hits[:10])
+    raise ActionError(f"'{name}' matches several devices: {names}. Give the id as `device`.")
 
 
 def match_room(devices: list[dict], room: str) -> str:

@@ -114,14 +114,15 @@ TOOLS = [
         "name": "label",
         "description": (
             "Record what the household calls a device: its `name`, its `room`, extra `aliases` "
-            "(added to the ones it has), or `ignore` it so it leaves every list. Only with what a "
+            "(added to the ones it has), or `ignore` it so it leaves every list (`ignore: false` brings an ignored one back). Only with what a "
             "person told you -- never a guess from a backend's label. What is set here wins over "
             "every backend's name and room for good. To tell which lamp is which before asking, "
             "`set` it with action `identify`."),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "device": {"type": "string", "description": "A name from `find`"},
+                "device": {"type": "string", "description": "A name or id from `find` (the id when "
+                           "two devices share a name)"},
                 "name": {"type": "string"},
                 "room": {"type": "string"},
                 "aliases": {"type": "array", "items": {"type": "string"}},
@@ -188,7 +189,7 @@ class McpServer:
 
     @staticmethod
     def _brief(d: dict, places: Places | None = None) -> dict:
-        out = {"name": d["name"], "room": d["room"], "kind": d["kind"]}
+        out = {"id": d["id"], "name": d["name"], "room": d["room"], "kind": d["kind"]}
         if places and places.plans:
             floor = places.floor_of(d)
             if floor:
@@ -247,7 +248,9 @@ class McpServer:
         return why
 
     def label(self, device=None, name=None, room=None, aliases=None, ignore=None) -> dict:
-        view = control.resolve(self._views(), device or "")
+        # Ignored devices too: un-ignoring one has to be able to find it.
+        view = control.resolve_in([d for d in self._views() if d.get("status") in ("active", "ignored")],
+                                  device or "")
         changes: dict = {}
         if name is not None and str(name).strip():
             changes["name"] = str(name).strip()
@@ -256,8 +259,13 @@ class McpServer:
         if aliases:
             have = self.app.registry.devices[view["id"]].get("aliases", [])
             changes["aliases"] = list(dict.fromkeys(have + [str(a).strip() for a in aliases if str(a).strip()]))
-        if ignore:
+        if ignore is True:
             changes["status"] = "ignored"
+        elif ignore is False and view.get("status") == "ignored":
+            # Taking it back (a camera ignored by mistake, 2026-12-04): this
+            # used to fail as "nothing to change", and the model went looking
+            # for another way in through the shell.
+            changes["status"] = "active"
         if not changes:
             raise control.ActionError("nothing to change: give a name, a room, aliases or ignore")
         try:
