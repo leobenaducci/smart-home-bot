@@ -344,6 +344,42 @@ class MainActivity : FragmentActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { granted -> if (granted) syncGeofences() }
 
+    // --- Nearby scan (window.AndroidNearby): which room, and a registered tag ---
+    // Asked the first time the page wants a scan, not at startup: most people
+    // never open the Ubicación section, and a Bluetooth prompt on first launch
+    // would be one more thing to say no to.
+    private var pendingNearby: Pair<Long, String>? = null
+    private val nearbyPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { _ ->
+        pendingNearby?.let { (ms, cb) -> pendingNearby = null; runNearby(ms, cb) }
+    }
+
+    private fun nearbyPerms(): List<String> =
+        if (Build.VERSION.SDK_INT >= 31) listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.ACCESS_FINE_LOCATION)
+        else listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+
+    private fun runNearby(ms: Long, cb: String) {
+        if (!nearbyPerms().all { hasPermission(it) }) {
+            deliverNearby(cb, org.json.JSONObject().put("error", "permission").toString())
+            return
+        }
+        com.chat.app.nearby.NearbyScanner(this).scan(ms.coerceIn(500L, 10_000L)) { json ->
+            deliverNearby(cb, json.toString())
+        }
+    }
+
+    private fun deliverNearby(cb: String, json: String) {
+        // The callback name comes from the page: only a plain identifier is
+        // ever put into the script, and the payload goes in as a JS string.
+        val name = cb.filter { it.isLetterOrDigit() || it == '_' }.take(64)
+        if (name.isEmpty()) return
+        val payload = org.json.JSONObject.quote(json)
+        runOnUiThread {
+            webView.evaluateJavascript("window['$name'] && window['$name']($payload)", null)
+        }
+    }
+
     // --- File chooser result (gallery or camera) ---
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -452,6 +488,12 @@ class MainActivity : FragmentActivity() {
         // an olive status bar looks like a bug in the app. The page hands us the
         // two colours it is actually using.
         webView.addJavascriptInterface(ThemeBridge(), "AndroidTheme")
+
+        // Nearby bridge — a short Bluetooth/Wi-Fi listen for the house's
+        // "which room am I in" and tag registration (devices page, chat).
+        // Safe for the same reason as the others: navigation is locked to our
+        // own domain.
+        webView.addJavascriptInterface(NearbyBridge(), "AndroidNearby")
         // EXPORTED: ACTION_DOWNLOAD_COMPLETE is sent by the system DownloadManager
         // (a different UID), so on Android 13+ a NOT_EXPORTED receiver never fires
         // and the install is never triggered. Safe — it's a protected broadcast
@@ -1052,6 +1094,20 @@ class MainActivity : FragmentActivity() {
     // Location bridge (window.AndroidLocation.getLocation()) — returns the
     // latest fix as JSON {"lat","lon","acc","ts"}, or "" if none/no permission.
     // ---------------------------------------------------------------------
+    inner class NearbyBridge {
+        @JavascriptInterface
+        fun scan(ms: Int, cb: String) {
+            runOnUiThread {
+                if (nearbyPerms().all { hasPermission(it) }) runNearby(ms.toLong(), cb)
+                else { pendingNearby = ms.toLong() to cb; nearbyPermLauncher.launch(nearbyPerms().toTypedArray()) }
+            }
+        }
+
+        /** "ok", or "permission" when a scan would first ask for it. */
+        @JavascriptInterface
+        fun status(): String = if (nearbyPerms().all { hasPermission(it) }) "ok" else "permission"
+    }
+
     inner class LocationBridge {
         @JavascriptInterface
         fun getLocation(): String {

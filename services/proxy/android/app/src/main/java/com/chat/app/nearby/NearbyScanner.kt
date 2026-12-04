@@ -1,0 +1,84 @@
+package com.chat.app.nearby
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * One short listen: the Bluetooth devices and Wi-Fi networks this phone hears,
+ * with their signal strength. The house turns that into "which room" by
+ * comparing it with what was heard in each room before (home-devices'
+ * locate.py), and notices a registered tag (a cat's collar) when it is near.
+ *
+ * Only on request, never in the background, and nothing is connected to:
+ * Bluetooth advertisements are received, Wi-Fi scan results are read.
+ */
+class NearbyScanner(private val ctx: Context) {
+
+    @SuppressLint("MissingPermission")   // the caller holds the permissions (MainActivity.nearbyPerms)
+    fun scan(ms: Long, done: (JSONObject) -> Unit) {
+        val heard = LinkedHashMap<String, JSONObject>()
+        val adapter = ctx.getSystemService(BluetoothManager::class.java)?.adapter
+        val scanner = if (adapter != null && adapter.isEnabled) adapter.bluetoothLeScanner else null
+        val wifi = ctx.applicationContext.getSystemService(WifiManager::class.java)
+        // Android throttles this (four a couple of minutes); the cached results
+        // are read either way and are seconds old at worst.
+        try { @Suppress("DEPRECATION") wifi?.startScan() } catch (_: Exception) {}
+
+        fun add(r: ScanResult) {
+            val addr = r.device?.address ?: return
+            val prev = heard[addr]
+            if (prev != null && prev.optInt("rssi", -999) >= r.rssi) return
+            val o = JSONObject().put("addr", addr).put("rssi", r.rssi)
+            r.scanRecord?.deviceName?.let { if (it.isNotBlank()) o.put("name", it) }
+            ibeacon(r)?.let { o.put("ibeacon", it) }
+            heard[addr] = o
+        }
+
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) = add(result)
+            override fun onBatchScanResults(results: MutableList<ScanResult>) = results.forEach { add(it) }
+        }
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setReportDelay(0)
+            .build()
+        val started = try { scanner?.startScan(null, settings, cb); scanner != null } catch (_: Exception) { false }
+
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (started) try { scanner?.stopScan(cb) } catch (_: Exception) {}
+            val out = JSONObject()
+            out.put("ble", JSONArray(heard.values.toList()))
+            val nets = JSONArray()
+            try {
+                wifi?.scanResults?.forEach { w ->
+                    @Suppress("DEPRECATION")
+                    nets.put(JSONObject().put("bssid", w.BSSID).put("ssid", w.SSID ?: "").put("rssi", w.level))
+                }
+            } catch (_: SecurityException) {}
+            out.put("wifi", nets)
+            out.put("bt", if (scanner == null) "off" else "on")
+            out.put("ms", ms)
+            done(out)
+        }, ms)
+    }
+
+    /** Apple's iBeacon frame in the manufacturer data: 0x02 0x15, UUID, major, minor, power. */
+    private fun ibeacon(r: ScanResult): JSONObject? {
+        val d = r.scanRecord?.getManufacturerSpecificData(0x004C) ?: return null
+        if (d.size < 23 || d[0] != 0x02.toByte() || d[1] != 0x15.toByte()) return null
+        val hex = (2 until 18).joinToString("") { "%02x".format(d[it]) }
+        val uuid = "${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}"
+        val major = ((d[18].toInt() and 0xff) shl 8) or (d[19].toInt() and 0xff)
+        val minor = ((d[20].toInt() and 0xff) shl 8) or (d[21].toInt() and 0xff)
+        return JSONObject().put("uuid", uuid).put("major", major).put("minor", minor)
+    }
+}
