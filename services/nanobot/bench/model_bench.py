@@ -1281,6 +1281,13 @@ async def classify_only(args, cases: dict) -> int:
     if args.model:
         name, provider_name = split_model(args.model)
         d.classifier_model, d.classifier_provider = name, provider_name
+        # A local model scored on another server -- the benchmark instance --
+        # as the agent roles are (build()): never on the family's own Ollama.
+        if args.ollama_url and is_local_ollama(provider_name):
+            prov_cfg = getattr(config.providers, provider_name, None)
+            if prov_cfg is not None:
+                prov_cfg.api_base = args.ollama_url.rstrip("/") + "/v1"
+            _OLLAMA_BASES[provider_name] = args.ollama_url.rstrip("/")
     if V04:
         from nanobot.household.classify import TurnClassifier
         from nanobot.household.routing import _provider_for

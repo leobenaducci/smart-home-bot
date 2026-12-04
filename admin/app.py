@@ -8390,7 +8390,10 @@ def _form_setups(form, cfg: dict) -> tuple[list[dict], list[str]]:
                  "engine": f("engine") or prev.get("engine") or "ollama",
                  "thinking": (f("thinking") or ("on" if prev.get("thinking", True) else "off")) != "off",
                  "gpu": gpu if gpu in ("auto", "cpu") else [int(g) for g in gpu.split(",") if g.isdigit()],
-                 "gpus": prev.get("gpus") or [], "port": prev.get("port") or 0}
+                 "gpus": prev.get("gpus") or [], "port": prev.get("port") or 0,
+                 # The drafter and picture reader have no field on the page yet:
+                 # carried over as the config has them, so a save cannot drop them.
+                 **{k: prev[k] for k in ("draft", "draft_type", "draft_max", "mmproj") if k in prev}}
         try:
             clean = OI.normalize_setup(entry)
         except OI.InstanceError as exc:
@@ -8403,6 +8406,10 @@ def _form_setups(form, cfg: dict) -> tuple[list[dict], list[str]]:
         if clean["engine"] != "ollama":
             kept["engine"] = clean["engine"]
             kept["thinking"] = clean["thinking"]
+            if clean["draft"]:
+                kept.update({k: clean[k] for k in ("draft", "draft_type", "draft_max")})
+            if clean["mmproj"]:
+                kept["mmproj"] = clean["mmproj"]
         out.append(kept)
     return out, errors
 

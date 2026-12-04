@@ -243,6 +243,34 @@ check("  pinned to its card like an Ollama server", "DeviceAllow=/dev/nvidia0 rw
 _cpu_args = OI.llamacpp_args(_lc["moe"], "/m.gguf")
 check("  a CPU setup offloads nothing", _cpu_args[_cpu_args.index("-ngl") + 1] == "0")
 check("  and opens no card", "/dev/nvidia" not in OI.render_llamacpp_unit(_lc["moe"], "/b", "/m.gguf"))
+BOLT = {"cloud": {"ollama": {"instances": LC_SET["cloud"]["ollama"].get("instances", []), "setups": [
+    {"id": "bolt", "model": "/var/lib/home-stack/models/hf/nvidia/B/Bolt-Q4_K_M.gguf", "engine": "llamacpp",
+     "context": 65536, "gpu": 0,
+     "draft": "hf:ggml-org/gemma-4-E4B-it-GGUF/mtp-gemma-4-E4B-it-Q8_0.gguf", "draft_max": 2,
+     "mmproj": "/var/lib/home-stack/models/hf/nvidia/B/Bolt-mmproj-BF16.gguf"}]}},
+    "assistant": {"models": {"notifications": "ollama-bolt:/var/lib/home-stack/models/hf/nvidia/B/Bolt-Q4_K_M.gguf"}}}
+_bolt = {i["id"]: i for i in OI.instances(BOLT)}["bolt"]
+check("  a drafter and a picture reader carry into the server",
+      _bolt["draft"].endswith("mtp-gemma-4-E4B-it-Q8_0.gguf") and _bolt["draft_type"] == "draft-mtp"
+      and _bolt["draft_max"] == 2 and _bolt["mmproj"].endswith("mmproj-BF16.gguf"), _bolt)
+_bargs = OI.llamacpp_args(_bolt, "/m.gguf", "/d.gguf", "/p.gguf")
+check("  and onto its command line, the drafter on the card with it",
+      _bargs[_bargs.index("-md") + 1] == "/d.gguf" and _bargs[_bargs.index("--spec-type") + 1] == "draft-mtp"
+      and _bargs[_bargs.index("--spec-draft-n-max") + 1] == "2" and _bargs[_bargs.index("--spec-draft-ngl") + 1] == "999"
+      and _bargs[_bargs.index("--mmproj") + 1] == "/p.gguf", _bargs)
+check("  without either, the command line is as it was", "-md" not in _args and "--mmproj" not in _args)
+_bunit = OI.render_llamacpp_unit(_bolt, "/b", "/m.gguf", {0: 0}, "/d.gguf", "/p.gguf")
+check("  the unit runs it", "-md /d.gguf" in _bunit and "--mmproj /p.gguf" in _bunit, _bunit)
+def _with(**kw):
+    return {**BOLT, "cloud": {"ollama": {**BOLT["cloud"]["ollama"],
+            "setups": [{**BOLT["cloud"]["ollama"]["setups"][0], **kw}]}}}
+for kw, why in (({"draft": "/etc/passwd"}, "a drafter outside the models folder"),
+                ({"draft": "gemma4:e4b"}, "a drafter named like an Ollama model"),
+                ({"mmproj": "hf:a/b/../c.gguf"}, "a picture reader that climbs out"),
+                ({"draft_type": "draft-magic"}, "a drafting kind llama.cpp has not got"),
+                ({"draft_max": 99}, "guessing further than 16"),
+                ({"engine": "ollama", "model": "gemma4:e4b"}, "a drafter on an Ollama server")):
+    check(f"  refuses {why}", raises(OI.instances, _with(**kw)) != "", kw)
 check("  the signature changes with the engine",
       OI.signature(_lc["steps"]) != OI.signature({**_lc["steps"], "engine": "llamacpp"}))
 for bad in ("/etc/shadow", "/var/lib/home-stack/models/../../../etc/x.gguf", "hf:a/b/../c.txt",
