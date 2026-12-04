@@ -609,6 +609,8 @@ def room_at(plan: dict, x: float, y: float) -> str | None:
 # same way as a drawn one. `points` are where the walk touched a corner or a
 # door: shown under the editor to snap to, never drawn as walls.
 SKETCH_ROOMS, SKETCH_DOORS, SKETCH_POINTS, SKETCH_CORNERS = 300, 600, 5000, 64
+SKETCH_AREAS = 16
+AREA_KINDS = ("street",)   # outside areas: drawn on the page, never a room
 _SKETCH_ID = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 
 
@@ -661,7 +663,22 @@ def check_sketch(raw) -> dict:
                            "door" if len(q) > 2 and q[2] == "door" else "corner"])
     if not rooms:
         raise PlanError("a sketch needs at least one room")
-    return {"units": "m", "rooms": rooms, "doors": doors, "points": points,
+    # Outside areas (the street): drawn on the page and never a room -- not in
+    # the DXF, so nothing is dropped into them, and no phone is placed there.
+    areas = []
+    for a in (raw.get("areas") or [])[:SKETCH_AREAS]:
+        if not isinstance(a, dict) or a.get("kind") not in AREA_KINDS:
+            raise PlanError(f"an area's kind is one of {', '.join(AREA_KINDS)}")
+        pts = a.get("poly")
+        if not isinstance(pts, list) or not 3 <= len(pts) <= 64:
+            raise PlanError("an area is an outline of 3 to 64 corners")
+        poly = [[_num(p[0], "area"), _num(p[1], "area")] for p in pts
+                if isinstance(p, (list, tuple)) and len(p) >= 2]
+        if len(poly) != len(pts) or _area(poly) < 0.05:
+            raise PlanError("an area needs an outline with some area")
+        areas.append({"id": str(a.get("id") or f"area{len(areas) + 1}")[:40], "kind": a["kind"],
+                      "name": str(a.get("name") or "")[:40], "poly": poly})
+    return {"units": "m", "rooms": rooms, "doors": doors, "points": points, "areas": areas,
             "source": str(raw.get("source") or "")[:120]}
 
 

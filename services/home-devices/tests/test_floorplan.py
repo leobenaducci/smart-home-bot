@@ -314,3 +314,18 @@ def test_an_l_shaped_room_keeps_its_shape_and_its_name_inside_it():
     plan = parse_dxf(sketch_to_dxf(sk))
     assert [r["name"] for r in plan["rooms"]] == ["Living"]
     assert room_at(plan, 1, 5) == "Living" and room_at(plan, 5, 1) == "Living" and room_at(plan, 4, 4) is None
+
+
+def test_a_sketch_keeps_its_outside_areas_and_they_are_not_rooms(tmp_path):
+    """The street beside the house: drawn on the page, never a room."""
+    from home_devices.floorplan import PlanStore, check_sketch, PlanError
+    import pytest
+    sk = {"rooms": [{"id": "r1", "name": "Oficina", "poly": [[0, 0], [5, 0], [5, 4], [0, 4]]}], "doors": [],
+          "areas": [{"id": "calle", "kind": "street", "name": "Calle", "poly": [[5, 0], [11, 0], [11, 4], [5, 4]]}]}
+    assert check_sketch(sk)["areas"][0]["name"] == "Calle"
+    store = PlanStore(tmp_path / "plans")
+    plan = store.save_sketch(sk, "Casa")
+    assert [r["name"] for r in store.get(plan["id"])["rooms"]] == ["Oficina"]
+    assert store.get(plan["id"])["sketch"]["areas"][0]["kind"] == "street"
+    with pytest.raises(PlanError):
+        check_sketch({**sk, "areas": [{"kind": "lake", "poly": [[0, 0], [1, 0], [1, 1]]}]})

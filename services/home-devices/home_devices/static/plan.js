@@ -39,6 +39,22 @@ function drawDrawing() {
   svg.replaceChildren();
   const doc = plan.doc;
   if (!doc) return;
+  // Outside areas (the street), under everything: grey, labelled, never a room.
+  const areas = el('g', { class: 'areas' });
+  ((doc.sketch && doc.sketch.areas) || []).forEach(a => {
+    areas.append(el('polygon', { class: 'area ' + a.kind, points: a.poly.map(pt).join(' ') }));
+    if (a.name) {
+      const xs = a.poly.map(p => p[0]), ys = a.poly.map(p => p[1]);
+      const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
+      const cx = Math.min(...xs) + w / 2, cy = Math.min(...ys) + h / 2;
+      const label = el('text', { class: 'area-label', x: cx, y: -cy, 'font-size': Math.max(0.3, Math.min(0.8, Math.min(w, h) / 4)),
+        'text-anchor': 'middle', 'dominant-baseline': 'central' });
+      // A tall, narrow strip reads along its length.
+      if (h > 2 * w) label.setAttribute('transform', `rotate(-90 ${cx} ${-cy})`);
+      label.textContent = a.name;
+      areas.append(label);
+    }
+  });
   const rooms = el('g', { class: 'rooms' });
   const tint = roomTint(doc);
   if (tint) rooms.append(tint);
@@ -59,7 +75,7 @@ function drawDrawing() {
     });
     texts.append(node);
   });
-  svg.append(rooms, lines, texts);
+  svg.append(areas, rooms, lines, texts);
   if (window.roomsRedraw) roomsRedraw();
 }
 
@@ -93,7 +109,11 @@ function roomTint(doc) {
 
 function fit() {
   if (!plan.doc) return;
-  const [x0, y0, x1, y1] = plan.doc.bounds;
+  let [x0, y0, x1, y1] = plan.doc.bounds;
+  // The drawing's bounds leave out the outside areas, which are not in it.
+  ((plan.doc.sketch && plan.doc.sketch.areas) || []).forEach(a => a.poly.forEach(([x, y]) => {
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }));
   const pad = Math.max(x1 - x0, y1 - y0) * 0.04 || 1;
   setView({ x: x0 - pad, y: -y1 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad });
 }

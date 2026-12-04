@@ -127,3 +127,7 @@ g.sketch .end { fill:var(--accent); cursor:grab; }
 .loc-list { display:flex; flex-direction:column; gap:6px; margin:6px 0; }
 .loc-row { display:flex; align-items:center; gap:8px; justify-content:space-between; padding:6px 10px;
   border:1px solid var(--line); border-radius:10px; background:var(--card); }
+
+/* Outside areas on the plan (the street) */
+#plan-svg .area.street { fill:#8a8a8a; fill-opacity:.35; stroke:none; }
+#plan-svg .area-label { fill:var(--muted); font-style:italic; }

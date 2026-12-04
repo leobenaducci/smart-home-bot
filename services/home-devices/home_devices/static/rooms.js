@@ -368,6 +368,7 @@ function rotate() {
     [d.x2, d.y2] = turnPoint(d.x2, d.y2).map(r3);
   });
   rooms.sk.points = (rooms.sk.points || []).map(([x, y, k]) => [...turnPoint(x, y).map(r3), k]);
+  (rooms.sk.areas || []).forEach(a => { a.poly = a.poly.map(p => turnPoint(p[0], p[1]).map(r3)); });
   rooms.turns = (rooms.turns + 1) % 4;
   fitSketch();
 }
