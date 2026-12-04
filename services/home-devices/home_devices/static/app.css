@@ -131,3 +131,6 @@ g.sketch .end { fill:var(--accent); cursor:grab; }
 /* Outside areas on the plan (the street) */
 #plan-svg .area.street { fill:#8a8a8a; fill-opacity:.35; stroke:none; }
 #plan-svg .area-label { fill:var(--muted); font-style:italic; }
+
+/* The plan's turn button, beside Fit */
+#plan-stage .fit.turn { right:auto; left:8px; min-width:40px; }

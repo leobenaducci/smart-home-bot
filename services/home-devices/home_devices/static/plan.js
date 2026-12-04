@@ -75,7 +75,10 @@ function drawDrawing() {
     });
     texts.append(node);
   });
-  svg.append(areas, rooms, lines, texts);
+  const rot = el('g', { id: 'plan-rot' });
+  rot.append(areas, rooms, lines, texts);
+  svg.append(rot);
+  applyRotation();
   if (window.roomsRedraw) roomsRedraw();
 }
 
@@ -114,8 +117,13 @@ function fit() {
   ((plan.doc.sketch && plan.doc.sketch.areas) || []).forEach(a => a.poly.forEach(([x, y]) => {
     x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
   }));
-  const pad = Math.max(x1 - x0, y1 - y0) * 0.04 || 1;
-  setView({ x: x0 - pad, y: -y1 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad });
+  // The corners as the rotated group shows them (SVG space, y down).
+  const r = plan.rot * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
+  const pts = [[x0, -y0], [x1, -y0], [x0, -y1], [x1, -y1]].map(([x, y]) => [x * c - y * s, x * s + y * c]);
+  const vx0 = Math.min(...pts.map(p => p[0])), vx1 = Math.max(...pts.map(p => p[0]));
+  const vy0 = Math.min(...pts.map(p => p[1])), vy1 = Math.max(...pts.map(p => p[1]));
+  const pad = Math.max(vx1 - vx0, vy1 - vy0) * 0.04 || 1;
+  setView({ x: vx0 - pad, y: vy0 - pad, w: vx1 - vx0 + 2 * pad, h: vy1 - vy0 + 2 * pad });
 }
 
 function setView(v) {
@@ -129,17 +137,118 @@ function setView(v) {
 // already accounts for preserveAspectRatio's letterboxing).
 function toScreen(x, y) {
   const svg = document.getElementById('plan-svg');
-  const m = svg.getScreenCTM(), box = document.getElementById('plan-stage').getBoundingClientRect();
+  const m = drawingCTM(), box = document.getElementById('plan-stage').getBoundingClientRect();
   if (!m) return null;
   const p = new DOMPoint(x, -y).matrixTransform(m);
   return { left: p.x - box.left, top: p.y - box.top };
 }
 
+// Through the rotated group, so a marker, a tap and a drop land on the same
+// spot of the house whatever way the plan is turned.
+function drawingCTM() {
+  const g = document.getElementById('plan-rot');
+  return (g || document.getElementById('plan-svg')).getScreenCTM();
+}
+
 function toDrawing(clientX, clientY) {
-  const m = document.getElementById('plan-svg').getScreenCTM();
+  const m = drawingCTM();
   if (!m) return null;
   const p = new DOMPoint(clientX, clientY).matrixTransform(m.inverse());
   return { x: Math.round(p.x * 1000) / 1000, y: Math.round(-p.y * 1000) / 1000 };
+}
+
+// --- turning the plan -------------------------------------------------------------
+// Three ways, chosen with the 🧭 button and kept on this phone:
+//   auto     upright on a wide screen, a quarter turn clockwise on a tall one;
+//   compass  what is in front of you is at the top (the phone's own compass,
+//            calibrated once by pointing it at the street: the plan's right);
+//   fixed    as drawn.
+// Never while rooms are being edited: the editor works on the plan as drawn.
+plan.rot = 0;
+plan.rotMode = localStorage.getItem('plan.rotMode') || 'auto';
+plan.heading = null;                                   // the phone's, degrees from north
+plan.streetHeading = Number(localStorage.getItem('plan.streetHeading'));   // the plan's +x
+if (!Number.isFinite(plan.streetHeading) || localStorage.getItem('plan.streetHeading') === null) plan.streetHeading = null;
+
+function wantedRotation() {
+  if (typeof rooms !== 'undefined' && rooms.on) return 0;
+  if (plan.rotMode === 'fixed') return 0;
+  if (plan.rotMode === 'compass' && plan.heading !== null && plan.streetHeading !== null) {
+    // Facing the street (the plan's +x) puts the street at the top: a quarter
+    // turn anticlockwise. Every other heading turns from there.
+    return ((plan.streetHeading - plan.heading - 90) % 360 + 540) % 360 - 180;
+  }
+  // The phone held upright (the window, not the plan's box: the box measures
+  // nothing while the plan is still loading).
+  return window.innerHeight > window.innerWidth ? 90 : 0;
+}
+
+function applyRotation() {
+  const g = document.getElementById('plan-rot');
+  if (!g) return;
+  plan.rot = wantedRotation();
+  g.setAttribute('transform', `rotate(${plan.rot})`);
+  // Words stay upright: each label turns back by the same angle about itself.
+  g.querySelectorAll('text').forEach(tx => {
+    if (!tx.dataset.base) tx.dataset.base = tx.getAttribute('transform') || ' ';
+    const x = tx.getAttribute('x'), y = tx.getAttribute('y');
+    tx.setAttribute('transform', `${tx.dataset.base.trim()} rotate(${-plan.rot} ${x} ${y})`.trim());
+  });
+}
+
+// A new angle: turn, then frame the house again (a quarter turn changes its shape).
+function rotationChanged(refit) {
+  const before = plan.rot;
+  applyRotation();
+  if (plan.rot !== before) { if (refit) fit(); else placeMarkers(); }
+}
+
+function readHeading(e) {
+  if (typeof e.webkitCompassHeading === 'number') return e.webkitCompassHeading;
+  if (e.absolute && typeof e.alpha === 'number') return (360 - e.alpha) % 360;
+  return null;
+}
+
+let lastTurnAt = 0;
+function onOrientation(e) {
+  const h = readHeading(e);
+  if (h === null) return;
+  plan.heading = h;
+  if (plan.rotMode !== 'compass' || Date.now() - lastTurnAt < 120) return;
+  lastTurnAt = Date.now();
+  const g = document.getElementById('plan-rot');
+  if (g && Math.abs(((wantedRotation() - plan.rot) + 540) % 360 - 180) >= 3) {
+    applyRotation(); placeMarkers();
+  }
+}
+
+function setRotMode(mode) {
+  plan.rotMode = mode;
+  localStorage.setItem('plan.rotMode', mode);
+  const b = document.getElementById('plan-turn');
+  if (b) { b.title = t('devices.plan_turn_' + mode); b.dataset.mode = mode; b.textContent = mode === 'compass' ? '🧭' : mode === 'auto' ? '⤾' : '⬆'; }
+  rotationChanged(true);
+}
+
+function wireRotation() {
+  window.addEventListener('deviceorientationabsolute', onOrientation);
+  window.addEventListener('deviceorientation', e => { if (typeof e.webkitCompassHeading === 'number') onOrientation(e); });
+  window.addEventListener('resize', () => rotationChanged(true));
+  const b = document.getElementById('plan-turn');
+  if (!b) return;
+  b.addEventListener('click', () => {
+    if (plan.rotMode === 'auto') {
+      if (plan.heading === null) { alert(t('devices.plan_turn_no_compass')); setRotMode('fixed'); return; }
+      if (plan.streetHeading === null || confirm(t('devices.plan_turn_recalibrate'))) {
+        if (!confirm(t('devices.plan_turn_calibrate'))) { setRotMode('fixed'); return; }
+        plan.streetHeading = plan.heading;
+        localStorage.setItem('plan.streetHeading', String(Math.round(plan.heading)));
+      }
+      setRotMode('compass');
+    } else if (plan.rotMode === 'compass') setRotMode('fixed');
+    else setRotMode('auto');
+  });
+  setRotMode(plan.rotMode);
 }
 
 // --- device markers ------------------------------------------------------------
@@ -391,9 +500,9 @@ async function tap(d, markerEl) {
 
 function zoom(factor, clientX, clientY) {
   const v = plan.view; if (!v) return;
-  const c = toDrawing(clientX, clientY) || { x: v.x + v.w / 2, y: -(v.y + v.h / 2) };
-  const cy = -c.y;
-  setView({ x: c.x - (c.x - v.x) * factor, y: cy - (cy - v.y) * factor, w: v.w * factor, h: v.h * factor });
+  const m = document.getElementById('plan-svg').getScreenCTM();
+  const c = m ? new DOMPoint(clientX, clientY).matrixTransform(m.inverse()) : { x: v.x + v.w / 2, y: v.y + v.h / 2 };
+  setView({ x: c.x - (c.x - v.x) * factor, y: c.y - (c.y - v.y) * factor, w: v.w * factor, h: v.h * factor });
 }
 
 function wirePanZoom() {
@@ -539,6 +648,7 @@ window.planBusy = () => plan.dragging;
 window.planStart = async () => {
   wirePlanButtons();
   wirePanZoom();
+  wireRotation();
   if (window.roomsStart) roomsStart();
   await loadPlans();
 };
