@@ -4594,6 +4594,59 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     } catch (e) { return null; }
   }
 
+  /* ── Which room (Android app only) ──
+     So "prendé la luz" means the light where you are. The app listens to the
+     Bluetooth/Wi-Fi around it (window.AndroidNearby) and the devices service
+     matches that against the rooms calibrated on its Location section. The
+     listen starts on the first keystroke, so by the time the message is sent
+     the answer is usually there; send waits for it at most a moment. Only when
+     the app already holds the permission -- the chat never asks for it -- and
+     only in the ordinary chat, where devices are talked about. */
+  var here = { at: 0, result: null, pending: null };
+  var HERE_FRESH_MS = 60000;
+  function nearbyReady() {
+    try {
+      return SPACE === '' && !!(window.AndroidNearby && window.AndroidNearby.status &&
+                                window.AndroidNearby.status() === 'ok');
+    } catch (e) { return false; }
+  }
+  function nearbyScanOnce(ms) {
+    return new Promise(function (resolve) {
+      var cb = '__chatNearby' + Date.now();
+      var timer = setTimeout(function () { delete window[cb]; resolve(null); }, ms + 4000);
+      window[cb] = function (raw) {
+        clearTimeout(timer); delete window[cb];
+        try { var r = JSON.parse(raw); resolve(r.error ? null : r); } catch (e) { resolve(null); }
+      };
+      try { window.AndroidNearby.scan(ms, cb); } catch (e) { clearTimeout(timer); resolve(null); }
+    });
+  }
+  function startHere() {
+    if (!nearbyReady() || here.pending || (Date.now() - here.at) < 20000) return;
+    here.pending = nearbyScanOnce(2000).then(function (scan) {
+      if (!scan) return null;
+      return fetch('/home-devices/api/locate', {
+        method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN},
+        body: JSON.stringify({scan: scan}),
+      }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+    }).then(function (r) {
+      here.pending = null;
+      if (r && r.room) { here.result = r; here.at = Date.now(); }
+      return r;
+    });
+  }
+  async function hereToSend() {
+    if (here.pending) {
+      await Promise.race([here.pending, new Promise(function (ok) { setTimeout(ok, 2500); })]);
+    }
+    var r = here.result;
+    if (!r || (Date.now() - here.at) > HERE_FRESH_MS || r.confidence === 'none') return null;
+    var alt = (r.candidates || []).slice(1).filter(function (c) { return c.share >= 0.25; })
+                                     .map(function (c) { return c.room; });
+    return {room: r.room, confidence: r.confidence, alt: alt};
+  }
+  if (inputEl) inputEl.addEventListener('input', startHere);
+
   /* ── Turns the server owns ──
      A turn is no longer this page's to lose. The worker behind /chat/send runs
      it to completion and files the answer whoever is or is not watching (see
@@ -5093,6 +5146,8 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       if (REPLY) payload.reply_to = REPLY;
       var loc = locationToSend();
       if (loc) payload.location = loc;
+      var where = await hereToSend();
+      if (where) payload.here = where;
       connectEvents();  // follow the conversation this turn runs in
       var resp = await fetch('/chat/send', {
         method:'POST', headers:{'Content-Type':'application/json', 'X-CSRF-Token': CSRF_TOKEN},

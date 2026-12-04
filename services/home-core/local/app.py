@@ -6714,8 +6714,37 @@ def _event_context_block(username, content, space=None, now_ms=None):
             '"recordame más tarde" is about that chore.]\n' + '\n'.join(lines))
 
 
+def _valid_here(body):
+    """The room the page worked out from the phone's radio (home-devices'
+    locate), or None. Only its shape is checked: it is the person's own phone
+    saying where it is, so there is nothing to protect against beyond a
+    malformed value reaching Alfred's context."""
+    h = body.get('here')
+    if not isinstance(h, dict):
+        return None
+    room = str(h.get('room') or '').strip()[:80]
+    conf = h.get('confidence') if h.get('confidence') in ('high', 'medium', 'low') else ''
+    if not room or not conf:
+        return None
+    alt = [str(a).strip()[:80] for a in (h.get('alt') or []) if str(a).strip()][:2] \
+        if isinstance(h.get('alt'), list) else []
+    return {'room': room, 'confidence': conf, 'alt': alt}
+
+
+def _here_line(here):
+    """One line for this turn's context: where in the house the person is."""
+    if not here:
+        return ''
+    if here['confidence'] == 'high':
+        return f"[In the house, the person asking is in: {here['room']} (from their phone; sure)]"
+    if here['confidence'] == 'medium' and not here['alt']:
+        return f"[In the house, the person asking is probably in: {here['room']} (from their phone)]"
+    rooms = ' or '.join([here['room']] + here['alt'])
+    return f"[In the house, the person asking might be in: {rooms} (from their phone; not sure)]"
+
+
 def _compose_turn_content(username, content, images, docs, space, seed=None,
-                          project=None, reply_to=None):
+                          project=None, reply_to=None, here=None):
     """What nanobot is actually sent for one turn.
 
     The whole assembly — location, attachments, the space's standing
@@ -6733,7 +6762,7 @@ def _compose_turn_content(username, content, images, docs, space, seed=None,
     would have forgotten it.
     """
     content = _strip_turn_markers(content)
-    loc_line = _location_context_line(username)
+    loc_line = '\n'.join(filter(None, [_location_context_line(username), _here_line(here)]))
     text = f"{_turn_context(loc_line)}\n{content}" if loc_line else content
     # Directly above the question, because that is what it is about. Somebody
     # who swipes a message and writes "and the other one?" has said something
@@ -6849,7 +6878,8 @@ def chat_send():
     project = _valid_project(body, space)
     msg_content = _compose_turn_content(username, content, images, docs, space,
                                         project=project,
-                                        reply_to=_valid_reply(body))
+                                        reply_to=_valid_reply(body),
+                                        here=_valid_here(body))
 
     # The page names the conversation this message belongs to (it persisted the
     # user message with that same start). No `conv` — stale cached page — falls

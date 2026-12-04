@@ -48,6 +48,14 @@ This file documents non-obvious constraints and usage patterns.
   separate calls.
 - Use the exact name returned by `find`; do not repeat `find` with near-identical
   queries.
+- A message may carry where the person is, from their phone:
+  `[In the house, the person asking is in: <room> ...]`. When a request names
+  no room ("turn on the light", "is the fan on?"), it means that room: pass it
+  as the room to `find`. "sure" or "probably": act there. "might be X or Y":
+  ask which, in one short question. A room the person names always wins over
+  it, and without the line, ask as before rather than guess.
+- `mcp_devices_label` with an `id` from `find` is how two devices with the same
+  name are told apart; `ignore: false` brings back one that was ignored.
 - Home Assistant's tools (`GetLiveContext`, `Hass*`) and the `home-assistant`
   skill are only for when the person explicitly asks for Home Assistant, or for
   what the devices tool cannot do (a scene, pausing a TV or changing its volume).
