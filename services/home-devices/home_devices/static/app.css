@@ -134,3 +134,13 @@ g.sketch .end { fill:var(--accent); cursor:grab; }
 
 /* The plan's turn button, beside Fit */
 #plan-stage .fit.turn { right:auto; left:8px; min-width:40px; }
+
+/* You are here: the lit room and its marker */
+#plan-stage .fit.here { right:auto; left:56px; min-width:40px; }
+#plan-svg polygon.here { fill:var(--accent); stroke:var(--accent); stroke-width:2; vector-effect:non-scaling-stroke; }
+#plan-svg polygon.here.high { fill-opacity:.28; }
+#plan-svg polygon.here.medium { fill-opacity:.18; stroke-dasharray:6 4; }
+#plan-svg polygon.here.low { fill-opacity:.08; stroke-dasharray:3 5; }
+.marker.you { background:var(--card); border-color:var(--accent); pointer-events:none; }
+.marker.you .label { display:block; color:var(--accent); font-weight:600; }
+.marker.you.low { opacity:.6; }

@@ -79,6 +79,7 @@ function drawDrawing() {
   rot.append(areas, rooms, lines, texts);
   svg.append(rot);
   applyRotation();
+  drawHere();
   if (window.roomsRedraw) roomsRedraw();
 }
 
@@ -251,6 +252,80 @@ function wireRotation() {
   setRotMode(plan.rotMode);
 }
 
+// --- you are here: the room the phone is in, live (a mini map with the compass) ---
+// Needs the Alfred app (it listens) and rooms calibrated on the Location
+// section. Every few seconds while on and the page is in front: a short
+// listen, the devices service's answer, the room lit and a marker in it.
+// A new room re-centres the view on it; the zoom stays where you left it.
+plan.here = null;            // {room, confidence}
+plan.follow = false;
+const HERE_EVERY_MS = 6000;
+
+function hereRoom() {
+  const rs = (plan.doc && plan.doc.sketch && plan.doc.sketch.rooms) || [];
+  return plan.here ? rs.find(r => r.name === plan.here.room) : null;
+}
+
+function roomMiddle(r) {
+  const xs = r.poly.map(p => p[0]), ys = r.poly.map(p => p[1]);
+  return { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 };
+}
+
+function drawHere() {
+  const g = document.getElementById('plan-rot');
+  if (!g) return;
+  g.querySelector('polygon.here')?.remove();
+  const r = plan.follow && hereRoom();
+  if (!r) return;
+  const poly = el('polygon', { class: 'here ' + plan.here.confidence, points: r.poly.map(pt).join(' ') });
+  const after = g.querySelector('g.areas');
+  g.insertBefore(poly, after ? after.nextSibling : g.firstChild);
+}
+
+function centreOn(x, y) {
+  const v = plan.view; if (!v) return;
+  const rad = plan.rot * Math.PI / 180, c = Math.cos(rad), s = Math.sin(rad);
+  const vx = x * c - (-y) * s, vy = x * s + (-y) * c;      // drawing -> the rotated group's space
+  setView({ ...v, x: vx - v.w / 2, y: vy - v.h / 2 });
+}
+
+async function hereTick() {
+  if (!plan.follow) return;
+  if (!document.hidden && typeof nearbyScan === 'function') {
+    try {
+      const scan = await nearbyScan(2000);
+      const r = await api('api/locate', { method: 'POST', body: JSON.stringify({ scan }) });
+      const before = plan.here && plan.here.room;
+      plan.here = r.room ? { room: r.room, confidence: r.confidence } : null;
+      document.getElementById('plan-here').title = plan.here
+        ? t('devices.here_status', { room: plan.here.room, conf: t('devices.locate_conf_' + plan.here.confidence) })
+        : t('devices.here_unknown');
+      drawHere(); placeMarkers();
+      const room = hereRoom();
+      if (room && plan.here.room !== before) { const m = roomMiddle(room); centreOn(m.x, m.y); }
+    } catch (e) { /* a missed listen: try again next time */ }
+  }
+  if (plan.follow) plan.hereTimer = setTimeout(hereTick, HERE_EVERY_MS);
+}
+
+function setFollow(on) {
+  plan.follow = on;
+  clearTimeout(plan.hereTimer);
+  const b = document.getElementById('plan-here');
+  b.classList.toggle('primary', on);
+  if (!on) { plan.here = null; drawHere(); placeMarkers(); b.title = t('devices.here_off'); return; }
+  b.title = t('devices.here_looking');
+  hereTick();
+}
+
+function wireHere() {
+  const b = document.getElementById('plan-here');
+  if (!b) return;
+  if (!window.AndroidNearby) { b.hidden = true; return; }    // only the app can listen
+  b.title = t('devices.here_off');
+  b.addEventListener('click', () => setFollow(!plan.follow));
+}
+
 // --- device markers ------------------------------------------------------------
 
 function isOn(d) { return ON_STATES.includes((d.primary_state || {}).state); }
@@ -273,11 +348,24 @@ function placeMarkers() {
   const layer = document.getElementById('plan-markers');
   if (!plan.doc) { layer.replaceChildren(); return; }
   const here = devices.filter(d => d.status === 'active' && (d.position || {}).plan === plan.id);
-  layer.replaceChildren(...here.map(d => {
+  const marks = here.map(d => {
     const m = marker(d), s = toScreen(d.position.x, d.position.y);
     if (s) { m.style.left = `${s.left}px`; m.style.top = `${s.top}px`; }
     return m;
-  }));
+  });
+  const room = plan.follow && typeof hereRoom === 'function' && hereRoom();
+  if (room) {
+    const mid = roomMiddle(room), s = toScreen(mid.x, mid.y);
+    const me = document.createElement('div');
+    me.className = 'marker you ' + plan.here.confidence;
+    me.textContent = '📍';
+    const label = document.createElement('span');
+    label.className = 'label'; label.textContent = t('devices.here_you');
+    me.append(label);
+    if (s) { me.style.left = `${s.left}px`; me.style.top = `${s.top}px`; }
+    marks.push(me);
+  }
+  layer.replaceChildren(...marks);
 }
 
 // The devices not on the plan yet, one row per kind (lights first: there are
@@ -649,6 +737,7 @@ window.planStart = async () => {
   wirePlanButtons();
   wirePanZoom();
   wireRotation();
+  wireHere();
   if (window.roomsStart) roomsStart();
   await loadPlans();
 };
