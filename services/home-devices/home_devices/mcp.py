@@ -74,7 +74,7 @@ TOOLS = [
                 "unresolved": {"type": "boolean", "description": "Only devices with no room or no real name"},
                 "kind": {"type": "string", "enum": list(("light", "switch", "plug", "fan", "cover",
                                                          "climate", "lock", "media", "vacuum", "sensor",
-                                                         "binary_sensor", "button", "camera", "other"))},
+                                                         "binary_sensor", "button", "camera", "repeater", "other"))},
             },
             "additionalProperties": False,
         },

@@ -2,7 +2,7 @@
 // Dispositivos / Devices. Relative URLs throughout: the portal carries this
 // page under its own prefix.
 const ICONS = { light:'💡', switch:'🔌', plug:'🔌', fan:'🌀', cover:'🪟', climate:'🌡️', lock:'🔒',
-  media:'📺', vacuum:'🧹', sensor:'📟', binary_sensor:'🚪', button:'🔘', camera:'📷', other:'❔' };
+  media:'📺', vacuum:'🧹', sensor:'📟', binary_sensor:'🚪', button:'🔘', camera:'📷', repeater:'📶', other:'❔' };
 let devices = [], csrf = '';
 const t = (k, p) => window.i18n.t(k, p);
 

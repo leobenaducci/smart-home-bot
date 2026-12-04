@@ -64,7 +64,7 @@ def merged_discovered(dev: dict) -> dict | None:
 # What a device *is*, as the page and the assistant read it. A backend maps its
 # own vocabulary onto these; anything it cannot place is `other`.
 KINDS = ("light", "switch", "plug", "fan", "cover", "climate", "lock", "media",
-         "vacuum", "sensor", "binary_sensor", "button", "camera", "other")
+         "vacuum", "sensor", "binary_sensor", "button", "camera", "repeater", "other")
 
 
 @dataclass

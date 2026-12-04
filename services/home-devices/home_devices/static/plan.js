@@ -154,7 +154,7 @@ function placeMarkers() {
 // The devices not on the plan yet, one row per kind (lights first: there are
 // most of them), in the order a person walking the house would name them.
 const KIND_ORDER = ['light', 'switch', 'plug', 'fan', 'camera', 'media', 'climate', 'cover', 'lock',
-  'vacuum', 'sensor', 'binary_sensor', 'button', 'other'];
+  'vacuum', 'sensor', 'binary_sensor', 'button', 'repeater', 'other'];
 function looseDevices() {
   const num = s => (/^\d+$/.test(s) ? Number(s) : Infinity);
   return devices.filter(d => d.status === 'active' && !d.position)
