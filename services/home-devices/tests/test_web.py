@@ -142,3 +142,26 @@ def test_the_cameras_service_list_becomes_camera_devices(tmp_path):
     reg.observe("cam", cands)
     assert reg.devices["patio"]["kind"] == "camera" and reg.devices["patio"]["status"] == "active"
     assert Registry(tmp_path / "devices.json").devices["patio"]["routes"][0]["backend"] == "cam"
+
+
+def test_live_states_report_what_can_light_up_and_never_switch_anything(tmp_path):
+    """The plan's find-a-light helper: on/off and brightness of active lights,
+    read from what the backends report. Only a GET -- nothing to switch with."""
+    reg = Registry(tmp_path / "devices.json")
+    reg.observe("ha", [Candidate(key="ha:device:a1", backend="ha", name="Oficina Tomi", kind="light"),
+                       Candidate(key="ha:device:b1", backend="ha", name="Puerta", kind="binary_sensor"),
+                       Candidate(key="ha:device:c1", backend="ha", name="Luz Paula", kind="light")])
+    for dev_id in ("oficina-tomi", "puerta"):
+        reg.update(dev_id, {"status": "active"})     # Luz Paula stays new: not listed
+    app = App(reg, None, SECRET, "en", {})
+    states = {"oficina-tomi": {"state": "on", "attributes": {"brightness": 128}},
+              "puerta": {"state": "on", "attributes": {}}}
+    app.device_view = lambda d: {"id": d["id"], "primary_state": states.get(d["id"])}
+
+    async def go():
+        async with TestClient(TestServer(app.build())) as c:
+            assert (await c.get("/api/states")).status == 401
+            body = await (await c.get("/api/states", headers=headers())).json()
+            assert body["states"] == {"oficina-tomi": {"state": "on", "brightness": 128}}
+            assert (await c.post("/api/states", headers=headers())).status == 405
+    asyncio.run(go())

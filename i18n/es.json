@@ -2300,5 +2300,17 @@
   "devices.plan_all_placed": "Todos los dispositivos aceptados están en un plano.",
   "devices.plan_fit": "Ajustar",
   "devices.plan_unreadable": "No se pudo leer el archivo: {reason}",
-  "devices.plan_drag_off": "Arrastra un dispositivo fuera del plano para quitarlo."
+  "devices.plan_drag_off": "Arrastra un dispositivo fuera del plano para quitarlo.",
+  "devices.find": "Encontrar una luz prendiéndola",
+  "devices.find_hint": "Prendé o apagá una luz a mano, con su interruptor o desde su propia app. La que cambió aparece acá y queda elegida: después tocá dónde está en el plano. Esta página no prende ni apaga nada. Las WiZ tardan hasta 5 segundos en aparecer.",
+  "devices.find_stop": "Dejar de buscar",
+  "devices.find_waiting": "Esperando que cambie una luz...",
+  "devices.find_turned_on": "se prendió",
+  "devices.find_turned_off": "se apagó",
+  "devices.find_dimmed": "cambió de intensidad",
+  "devices.find_ago": "hace {n} s",
+  "devices.find_on_plan": "en el plano",
+  "devices.find_not_placed": "todavía no está en el plano",
+  "devices.find_place": "Ubicarla",
+  "devices.find_move": "Moverla"
 }

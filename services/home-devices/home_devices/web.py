@@ -143,6 +143,24 @@ class App:
         devs.sort(key=lambda d: (d["room"].lower() or "~", d["name"].lower()))
         return web.json_response({"devices": devs})
 
+    # What the plan's "find a light" helper watches: on/off and brightness of
+    # everything that can light up, read from what the backends already report
+    # (Home Assistant's events, the WiZ poll). Read-only by design -- a person
+    # switches the light by hand and the page shows which one changed; nothing
+    # here ever switches a light to find it.
+    LIVE_KINDS = ("light", "switch", "plug", "fan")
+
+    async def live_states(self, request):
+        out = {}
+        for d in self.registry.devices.values():
+            if d.get("status") != "active" or d.get("kind") not in self.LIVE_KINDS:
+                continue
+            st = self.device_view(d).get("primary_state")
+            if st and st.get("state") in ("on", "off"):
+                out[d["id"]] = {"state": st["state"],
+                                "brightness": (st.get("attributes") or {}).get("brightness")}
+        return web.json_response({"states": out, "at": time.time()})
+
     async def update_device(self, request):
         try:
             body = await request.json()
@@ -328,6 +346,7 @@ class App:
             web.get("/", self.index),
             web.get("/api/config", self.config),
             web.get("/api/devices", self.list_devices),
+            web.get("/api/states", self.live_states),
             web.post("/api/devices", self.add_device),
             web.patch("/api/devices/{dev_id}", self.update_device),
             web.delete("/api/devices/{dev_id}", self.remove_device),

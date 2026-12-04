@@ -106,3 +106,16 @@ g.sketch .end { fill:var(--accent); cursor:grab; }
 .add-device form { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
 .add-device input, .add-device select { padding:6px 10px; border:1px solid var(--line); border-radius:8px;
   background:var(--card); color:var(--fg); }
+
+/* Finding a light by switching it by hand */
+.ident { margin:4px 0 10px; }
+.ident .hint { margin-top:6px; }
+.ident-list { display:flex; flex-direction:column; gap:6px; margin-top:6px; }
+.ident-hit { display:flex; align-items:center; gap:8px; padding:6px 10px; border:1px solid var(--line);
+  border-radius:10px; background:var(--card); }
+.ident-hit.latest { border-color:var(--accent); }
+.ident-hit .what { flex:1; }
+.ident-hit .when { color:var(--muted); font-size:.85rem; }
+.chip.on { background:#f3c94a33; border-color:#d9ad2b; }
+@keyframes found { 0%, 100% { box-shadow:0 0 0 0 rgba(47,111,222,.0); } 50% { box-shadow:0 0 0 8px rgba(47,111,222,.45); } }
+.marker.found, .chip.found { animation:found 1.2s ease-in-out infinite; }

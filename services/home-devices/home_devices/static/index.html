@@ -56,6 +56,11 @@
         <button id="plan-fit" class="fit" data-i18n="devices.plan_fit">Fit</button>
       </div>
       <div id="plan-tray-wrap" hidden>
+        <div class="ident">
+          <button id="plan-identify" data-i18n="devices.find">Find a light by switching it</button>
+          <p id="plan-ident-hint" class="hint" hidden data-i18n="devices.find_hint">Switch a light on or off by hand -- at its wall switch or in its own app. The one that changed shows up here and is picked: then tap where it is on the plan. Nothing on this page switches anything. WiZ bulbs take up to 5 seconds to show.</p>
+          <div id="plan-ident" class="ident-list"></div>
+        </div>
         <p class="hint"><span id="plan-tray-hint"></span> <span data-i18n="devices.plan_drag_off">Drag a device off the plan to take it off.</span></p>
         <div id="plan-tray"></div>
       </div>

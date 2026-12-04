@@ -129,7 +129,7 @@ function isOn(d) { return ON_STATES.includes((d.primary_state || {}).state); }
 function marker(d) {
   const b = document.createElement('button');
   b.className = 'marker' + (isOn(d) ? ' on' : '') + (d.missing ? ' missing' : '') +
-    (d.id === plan.picked ? ' picked' : '');
+    (d.id === plan.picked ? ' picked' : '') + (d.id === identLatest() ? ' found' : '');
   b.textContent = ICONS[d.kind] || ICONS.other;
   b.title = `${d.name}${d.room ? ' — ' + d.room : ''}`;
   b.dataset.id = d.id;
@@ -184,7 +184,8 @@ function fillTray() {
       rows.push(line);
     }
     const chip = document.createElement('button');
-    chip.className = 'chip' + (d.id === plan.picked ? ' picked' : '');
+    chip.className = 'chip' + (d.id === plan.picked ? ' picked' : '') + (isOn(d) ? ' on' : '') +
+      (d.id === identLatest() ? ' found' : '');
     chip.textContent = d.name;
     chip.addEventListener('pointerdown', e => startDrag(e, d, null));
     line.append(chip);
@@ -219,6 +220,87 @@ async function placePicked(clientX, clientY) {
     plan.picked = !d.position && nextOfKind ? nextOfKind.id : null;
   } catch (err) { alert(err.message); }
   fillTray(); placeMarkers();
+}
+
+// --- finding a light by switching it by hand -------------------------------
+// The person flips a light at its wall switch or in its own app; the page
+// watches what the backends already report and shows which one changed, then
+// picks it so the next tap on the plan places it. Read-only on purpose: this
+// page never switches a light to find it -- no flashing, and never turning on
+// one somebody left off.
+const IDENT_POLL_MS = 1500;
+const ident = { on: false, timer: null, last: null, hits: [] };
+
+function hel(tag, attrs = {}) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) if (v) e.setAttribute(k, v);
+  return e;
+}
+
+function identLatest() { return ident.on && ident.hits.length ? ident.hits[0].id : null; }
+
+async function identPoll() {
+  let now;
+  try { now = (await api('api/states')).states; } catch { return; }
+  let changed = null;
+  if (ident.last) {
+    for (const [id, st] of Object.entries(now)) {
+      const was = ident.last[id];
+      if (!was) continue;
+      const flip = was.state !== st.state;
+      const dim = !flip && st.state === 'on' && was.brightness != null && st.brightness != null &&
+        Math.abs(st.brightness - was.brightness) >= 25;          // about a tenth of the range
+      if (flip || dim) {
+        changed = { id, how: flip ? (st.state === 'on' ? 'turned_on' : 'turned_off') : 'dimmed', at: Date.now() };
+        ident.hits = [changed, ...ident.hits.filter(h => h.id !== id)].slice(0, 4);
+      }
+    }
+  }
+  ident.last = now;
+  if (changed && plan.editing && !plan.dragging) {
+    plan.picked = changed.id;               // the next tap on the plan places it
+    try { devices = (await api('api/devices')).devices; } catch { /* keep the old list */ }
+    if (window.planRender) window.planRender();
+  }
+  drawIdent();
+}
+
+function drawIdent() {
+  const list = document.getElementById('plan-ident');
+  if (!ident.on) { list.replaceChildren(); return; }
+  if (!ident.hits.length) {
+    const w = hel('p', { class: 'hint' }); w.textContent = t('devices.find_waiting');
+    list.replaceChildren(w); return;
+  }
+  list.replaceChildren(...ident.hits.map((h, i) => {
+    const d = devices.find(x => x.id === h.id);
+    if (!d) return hel('span');
+    const row = hel('div', { class: 'ident-hit' + (i === 0 ? ' latest' : '') });
+    const what = hel('span', { class: 'what' });
+    const where = (d.position || {}).plan === plan.id ? t('devices.find_on_plan')
+      : d.room || t('devices.find_not_placed');
+    what.textContent = `${ICONS[d.kind] || ICONS.other} ${d.name} — ${t('devices.find_' + h.how)} · ${where}`;
+    const when = hel('span', { class: 'when' });
+    when.textContent = t('devices.find_ago', { n: Math.max(0, Math.round((Date.now() - h.at) / 1000)) });
+    const go = hel('button', { class: d.id === plan.picked ? 'primary' : '' });
+    go.textContent = t(d.position ? 'devices.find_move' : 'devices.find_place');
+    go.addEventListener('click', () => { plan.picked = d.id; fillTray(); placeMarkers(); drawIdent(); });
+    row.append(what, when, go);
+    return row;
+  }));
+}
+
+function identSet(on) {
+  ident.on = on;
+  clearInterval(ident.timer); ident.timer = null;
+  ident.last = null;
+  if (!on) ident.hits = [];
+  const b = document.getElementById('plan-identify');
+  b.textContent = t(on ? 'devices.find_stop' : 'devices.find');
+  b.classList.toggle('primary', on);
+  document.getElementById('plan-ident-hint').hidden = !on;
+  if (on) { identPoll(); ident.timer = setInterval(identPoll, IDENT_POLL_MS); }
+  drawIdent(); placeMarkers(); fillTray();
 }
 
 // --- dragging, and tapping ---------------------------------------------------
@@ -423,7 +505,9 @@ function wirePlanButtons() {
     b.classList.toggle('primary', plan.editing);
     document.getElementById('plan-tray-wrap').hidden = !plan.editing;
     document.getElementById('plan-stage').classList.toggle('editing', plan.editing);
+    if (!plan.editing && ident.on) identSet(false);
   });
+  document.getElementById('plan-identify').addEventListener('click', () => identSet(!ident.on));
   document.querySelectorAll('#plan-menu button').forEach(b =>
     b.addEventListener('click', () => b.closest('details').removeAttribute('open')));
 }
