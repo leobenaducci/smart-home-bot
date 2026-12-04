@@ -9,6 +9,7 @@
 <script src="static/app.js" defer></script>
 <script src="static/plan.js" defer></script>
 <script src="static/rooms.js" defer></script>
+<script src="static/locate.js" defer></script>
 </head>
 <body>
 <header>
@@ -67,6 +68,25 @@
     </div>
     <p class="hint" data-i18n="devices.plan_hint">Draw the house in any CAD program and save it as DXF.</p>
   </section>
+  <details id="locate-section" class="locate" hidden>
+    <summary><h2 data-i18n="devices.locate_heading">Location</h2></summary>
+    <p class="hint" data-i18n="devices.locate_hint">So that "turn on the light" means the room you are in. Stand somewhere in a room, pick it and tap "I'm here": the phone records what it hears there. Two or three spots per room, then try "Where am I?".</p>
+    <p id="loc-app-only" class="hint" data-i18n="devices.locate_no_app">Open this page in the Alfred app on your phone: the phone is what listens.</p>
+    <div id="loc-controls" hidden>
+      <div class="loc-bar">
+        <select id="loc-room"></select>
+        <button id="loc-here" class="primary" data-i18n="devices.locate_here">I'm here</button>
+        <button id="loc-where" data-i18n="devices.locate_where">Where am I?</button>
+      </div>
+      <p id="loc-status" class="hint" aria-live="polite"></p>
+    </div>
+    <div id="loc-rooms" class="loc-list"></div>
+    <p id="loc-none" class="hint" data-i18n="devices.locate_none">No room is calibrated yet.</p>
+    <h3 data-i18n="devices.locate_tags_heading">Tags</h3>
+    <p class="hint" data-i18n="devices.locate_tags_hint">A Bluetooth tag with a fixed identity (a cat's collar): each time a phone hears it, the house notes the room that phone is in.</p>
+    <div id="loc-tags" class="loc-list"></div>
+    <button id="loc-tag-add" data-i18n="devices.locate_tag_add">Add a tag</button>
+  </details>
   <section>
     <div class="toolbar">
       <h2 data-i18n="devices.active_heading">In the house</h2>

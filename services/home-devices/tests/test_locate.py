@@ -1,0 +1,94 @@
+"""Rooms from what a phone hears, and tags (locate.py)."""
+import asyncio
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from home_devices.locate import Locator, signature
+from home_devices.registry import Candidate, Registry
+from home_devices.web import App
+from test_web import SECRET, headers
+
+TV = "a0:b1:00:00:00:01"      # in the living room
+BULB = "a0:b1:00:00:00:02"    # in the office
+AP = "b0:c1:00:00:00:09"      # the neighbours' Wi-Fi, heard everywhere
+CAT = "b0:c1:00:00:00:77"
+
+
+def scan(tv, bulb, ap=-70, extra=()):
+    ble = [{"addr": TV, "rssi": tv}, {"addr": BULB, "rssi": bulb}] + list(extra)
+    return {"ble": ble, "wifi": [{"bssid": AP, "rssi": ap}]}
+
+
+def test_a_signature_keys_by_address_and_by_ibeacon_identity_and_drops_noise():
+    s = signature({"ble": [{"addr": TV.upper(), "rssi": -60}, {"addr": "x", "rssi": -50},
+                           {"addr": "c0:00:00:00:00:01", "rssi": -60,
+                            "ibeacon": {"uuid": "E2C56DB5-DFFB-48D2-B060-D0F5A71096E0", "major": 1, "minor": 2}},
+                           {"addr": BULB, "rssi": -99}],
+                   "wifi": [{"bssid": AP, "rssi": -70}]})
+    assert s == {f"ble:{TV}": -60.0, "ibeacon:e2c56db5-dffb-48d2-b060-d0f5a71096e0:1:2": -60.0, f"wifi:{AP}": -70.0}
+
+
+def test_calibrated_rooms_are_told_apart_and_a_stray_phone_changes_nothing(tmp_path):
+    loc = Locator(tmp_path / "locate.json")
+    for tv, bulb in ((-45, -85), (-50, -82), (-48, -88)):
+        loc.add_fingerprint("Living", scan(tv, bulb))
+    for tv, bulb in ((-84, -48), (-80, -52), (-86, -45)):
+        loc.add_fingerprint("Oficina", scan(tv, bulb))
+    stray = [{"addr": "d0:00:00:00:00:99", "rssi": -40}]          # somebody's phone walking past
+    here = loc.locate(scan(-47, -86, extra=stray))
+    assert here["room"] == "Living" and here["confidence"] == "high", here
+    assert loc.locate(scan(-82, -50))["room"] == "Oficina"
+    middle = loc.locate(scan(-66, -66))
+    assert middle["confidence"] in ("low", "medium"), middle
+    # survives a restart
+    assert Locator(tmp_path / "locate.json").rooms() == {"Living": 3, "Oficina": 3}
+
+
+def test_nothing_calibrated_says_so_and_a_near_empty_scan_is_refused(tmp_path):
+    loc = Locator(tmp_path / "locate.json")
+    assert loc.locate(scan(-50, -80))["room"] is None
+    try:
+        loc.add_fingerprint("Living", {"ble": [{"addr": TV, "rssi": -50}]})
+        assert False, "one transmitter is not a fingerprint"
+    except ValueError:
+        pass
+
+
+def test_a_tag_is_recorded_with_the_room_the_phone_is_in(tmp_path):
+    loc = Locator(tmp_path / "locate.json")
+    for _ in range(3):
+        loc.add_fingerprint("Living", scan(-45, -85))
+        loc.add_fingerprint("Oficina", scan(-85, -45))
+    tag = loc.add_tag("Michi", f"ble:{CAT}")
+    out = loc.locate(scan(-46, -84, extra=[{"addr": CAT, "rssi": -70}]), by="999000111")
+    assert out["tags"][0]["name"] == "Michi" and out["tags"][0]["room"] == "Living"
+    assert loc.tags()[0]["last"]["room"] == "Living"
+    for bad in ("", "michi", "ble:zz"):
+        try:
+            loc.add_tag("x", bad); assert False, bad
+        except ValueError:
+            pass
+    assert loc.remove_tag(tag["id"]) and loc.tags() == []
+
+
+def test_the_api_learns_rooms_the_plan_knows_and_locates(tmp_path):
+    reg = Registry(tmp_path / "devices.json")
+    reg.observe("ha", [Candidate(key="ha:device:a1", backend="ha", name="Oficina Tomi", kind="light")])
+    reg.update("oficina-tomi", {"status": "active", "room": "Oficina"})
+    app = App(reg, None, SECRET, "es", {})
+
+    async def go():
+        async with TestClient(TestServer(app.build())) as c:
+            assert (await c.get("/api/locate")).status == 401
+            st = await (await c.get("/api/locate", headers=headers())).json()
+            assert "Oficina" in st["rooms"]
+            bad = await c.post("/api/locate/fingerprints", json={"room": "Marte", "scan": scan(-50, -60)}, headers=headers())
+            assert bad.status == 400
+            for _ in range(3):
+                r = await c.post("/api/locate/fingerprints", json={"room": "Oficina", "scan": scan(-85, -45)}, headers=headers())
+                assert r.status == 200
+            got = await (await c.post("/api/locate", json={"scan": scan(-84, -47)}, headers=headers())).json()
+            assert got["room"] == "Oficina", got
+            t = await c.post("/api/locate/tags", json={"name": "Michi", "key": f"ble:{CAT}"}, headers=headers())
+            assert (await t.json())["tag"]["name"] == "Michi"
+    asyncio.run(go())

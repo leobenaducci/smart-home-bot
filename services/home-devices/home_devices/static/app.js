@@ -182,5 +182,6 @@ async function refresh() {
   wireAddDevice();
   await refresh();
   await window.planStart().catch(e => console.warn('plans:', e));
+  if (window.locateStart) await window.locateStart().catch(e => console.warn('locate:', e));
   setInterval(() => refresh().catch(() => {}), 10000);
 })();

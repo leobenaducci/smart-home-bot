@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import logging
 import os
 import time
@@ -19,6 +20,7 @@ from pathlib import Path
 from aiohttp import web
 
 from . import control
+from .locate import Locator
 from .cameras import Cameras
 from .floorplan import PlanError, PlanStore, room_at
 from .ha import HomeAssistant
@@ -54,6 +56,8 @@ class App:
                  wiz: Wiz | None = None, plans: PlanStore | None = None):
         self.registry = registry
         self.plans = plans or PlanStore(registry.path.parent / "plans")
+        # Rooms from what a phone hears, and the household's tags (locate.py).
+        self.locator = Locator(registry.path.parent / "locate.json")
         self.ha = ha
         self.wiz = wiz
         self.secret = secret
@@ -160,6 +164,68 @@ class App:
                 out[d["id"]] = {"state": st["state"],
                                 "brightness": (st.get("attributes") or {}).get("brightness")}
         return web.json_response({"states": out, "at": time.time()})
+
+    # --- where a phone is, and where a tag was last heard (locate.py) --------
+    async def _body(self, request) -> dict:
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            raise web.HTTPBadRequest(text=json.dumps({"error": "JSON object expected"}),
+                                     content_type="application/json")
+        return body
+
+    def _room_names(self) -> list[str]:
+        """The rooms a phone can be placed in: the plans' rooms, then any room a
+        device is in that no plan draws."""
+        names: list[str] = []
+        for p in self.plans.list():
+            for r in p.get("rooms") or []:
+                if r and r not in names:
+                    names.append(r)
+        for d in self.registry.devices.values():
+            if d.get("status") == "active" and d.get("room") and d["room"] not in names:
+                names.append(d["room"])
+        return names
+
+    async def locate_status(self, request):
+        return web.json_response({"rooms": self._room_names(), "calibrated": self.locator.rooms(),
+                                  "tags": self.locator.tags()})
+
+    async def locate(self, request):
+        body = await self._body(request)
+        return web.json_response(self.locator.locate(body.get("scan") or {}, by=request["user"]))
+
+    async def locate_learn(self, request):
+        body = await self._body(request)
+        room = str(body.get("room") or "").strip()
+        if room not in self._room_names():
+            return web.json_response({"error": f"no room called '{room}'"}, status=400)
+        try:
+            out = self.locator.add_fingerprint(room, body.get("scan") or {}, by=request["user"])
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        # What this spot is now taken for, so the page can say whether it agrees.
+        out["now"] = self.locator.locate(body.get("scan") or {}, record=False)
+        return web.json_response(out)
+
+    async def locate_forget(self, request):
+        room = request.query.get("room", "")
+        return web.json_response({"forgotten": self.locator.forget_room(room)})
+
+    async def tag_add(self, request):
+        body = await self._body(request)
+        try:
+            tag = self.locator.add_tag(body.get("name"), body.get("key"), body.get("kind") or "pet")
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"tag": tag})
+
+    async def tag_remove(self, request):
+        if not self.locator.remove_tag(request.match_info["tag_id"]):
+            return web.json_response({"error": "no such tag"}, status=404)
+        return web.json_response({"removed": True})
 
     async def update_device(self, request):
         try:
@@ -347,6 +413,12 @@ class App:
             web.get("/api/config", self.config),
             web.get("/api/devices", self.list_devices),
             web.get("/api/states", self.live_states),
+            web.get("/api/locate", self.locate_status),
+            web.post("/api/locate", self.locate),
+            web.post("/api/locate/fingerprints", self.locate_learn),
+            web.delete("/api/locate/fingerprints", self.locate_forget),
+            web.post("/api/locate/tags", self.tag_add),
+            web.delete("/api/locate/tags/{tag_id}", self.tag_remove),
             web.post("/api/devices", self.add_device),
             web.patch("/api/devices/{dev_id}", self.update_device),
             web.delete("/api/devices/{dev_id}", self.remove_device),
