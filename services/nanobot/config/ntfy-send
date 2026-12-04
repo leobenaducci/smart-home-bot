@@ -52,11 +52,27 @@ print(json.dumps({"topic": os.environ["TOPIC"], "title": os.environ["TITLE"],
   fi
 fi
 
+# What a tap on the notification opens, when HomeCore did not file it (a
+# question with buttons, the house assistant, somebody else's topic): the chat,
+# showing the message as its first bubble (`welcome`, chat_link's own
+# parameter). Without it the app opened today's chat with nothing about the
+# push in it (the house Alfred's devices question, 2026-12-04). The buttons
+# still post their answer to the chat as before; the app keeps only a link's
+# path and query, so the host here does not matter.
+CLICK=$(MESSAGE="$MESSAGE" TITLE="$TITLE" HC="${HOMECORE_URL:-}" python3 -c '
+import os
+from urllib.parse import quote
+hc, title, msg = os.environ["HC"].rstrip("/"), os.environ["TITLE"], os.environ["MESSAGE"]
+text = (msg if title in ("", "Alfred") else f"{title}: {msg}")[:400]
+print(f"{hc}/chat?welcome={quote(text)}" if hc else "")
+' 2>/dev/null)
+
 if [ -z "$OPTIONS" ]; then
   RESPONSE=$(curl -s --max-time 10 \
     -u "$NTFY_CREDENTIALS" \
     -H "Title: $TITLE" \
     -H "Priority: default" \
+    ${CLICK:+-H "Click: $CLICK"} \
     -d "$MESSAGE" \
     "$NTFY_URL/$TOPIC")
 else
@@ -64,7 +80,7 @@ else
   # rather than string-glued JSON — a message containing a quote or a newline
   # would otherwise produce a broken body that ntfy rejects with a 400, and
   # Alfred's messages are free text in Spanish.
-  BODY=$(TOPIC="$TOPIC" MESSAGE="$MESSAGE" TITLE="$TITLE" \
+  BODY=$(TOPIC="$TOPIC" MESSAGE="$MESSAGE" TITLE="$TITLE" CLICK="$CLICK" \
          OPTIONS="$OPTIONS" ANSWER_URL="$ANSWER_URL" python3 -c '
 import json, os
 opts = [o.strip() for o in os.environ["OPTIONS"].split("|") if o.strip()][:3]
@@ -81,6 +97,7 @@ print(json.dumps({
         "body": json.dumps({"answer": o, "question": msg[:300]}),
         "clear": True,
     } for o in opts],
+    **({"click": os.environ["CLICK"]} if os.environ.get("CLICK") else {}),
 }, ensure_ascii=False))
 ')
   if [ -z "$BODY" ]; then

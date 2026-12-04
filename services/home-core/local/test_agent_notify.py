@@ -108,6 +108,8 @@ else:
           "/chat/agent-notify" in script and "X-Proxy-User: $HOMECORE_USER_ID" in script)
     check("and publishes straight to ntfy when the portal does not file it",
           script.index("/chat/agent-notify") < script.index('"$NTFY_URL/$TOPIC"'))
+    check("and what it publishes itself opens the chat showing the message when tapped",
+          '/chat?welcome=' in script and '-H "Click: $CLICK"' in script and '"click": os.environ["CLICK"]' in script)
 
 shutil.rmtree(tmp, ignore_errors=True)
 print()
