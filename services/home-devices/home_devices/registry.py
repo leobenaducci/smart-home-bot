@@ -236,7 +236,7 @@ class Registry:
 
     # --- the household's edits -------------------------------------------
 
-    EDITABLE = {"name", "room", "status", "kind", "aliases", "position"}
+    EDITABLE = {"name", "room", "status", "kind", "aliases", "position", "icon"}
 
     def update(self, dev_id: str, changes: dict) -> dict:
         with self._lock:
@@ -250,6 +250,13 @@ class Registry:
                 raise ValueError(f"status is one of {', '.join(STATUSES)}")
             if "kind" in changes and changes["kind"] not in KINDS:
                 raise ValueError(f"kind is one of {', '.join(KINDS)}")
+            if "icon" in changes:
+                # One emoji of the household's choosing over the kind's (a washing
+                # machine is a door sensor to Home Assistant); empty goes back to it.
+                icon = str(changes["icon"] or "").strip()
+                if len(icon) > 8 or any(c.isascii() and not c.isspace() for c in icon):
+                    raise ValueError("icon is one emoji")
+                changes["icon"] = icon
             for key in ("name", "room"):
                 if key in changes:
                     changes[key] = str(changes[key] or "").strip()[:80]

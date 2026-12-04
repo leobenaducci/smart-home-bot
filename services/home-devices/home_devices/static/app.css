@@ -119,3 +119,4 @@ g.sketch .end { fill:var(--accent); cursor:grab; }
 .chip.on { background:#f3c94a33; border-color:#d9ad2b; }
 @keyframes found { 0%, 100% { box-shadow:0 0 0 0 rgba(47,111,222,.0); } 50% { box-shadow:0 0 0 8px rgba(47,111,222,.45); } }
 .marker.found, .chip.found { animation:found 1.2s ease-in-out infinite; }
+.row .icon { cursor:pointer; }

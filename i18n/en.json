@@ -2301,6 +2301,8 @@
   "devices.plan_fit": "Fit",
   "devices.plan_unreadable": "That file could not be read: {reason}",
   "devices.plan_drag_off": "Drag a device off the plan to take it off.",
+  "devices.icon_change": "Change the icon",
+  "devices.icon_prompt": "An emoji for this device (empty: the usual one for its kind)",
   "devices.find": "Find a light by switching it",
   "devices.find_hint": "Switch a light on or off by hand -- at its wall switch or in its own app. The one that changed shows up here and is picked: then tap where it is on the plan. Nothing on this page switches anything. WiZ bulbs take up to 5 seconds to show.",
   "devices.find_stop": "Stop finding",

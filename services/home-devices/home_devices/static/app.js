@@ -5,6 +5,7 @@ const ICONS = { light:'💡', switch:'🔌', plug:'🔌', fan:'🌀', cover:'�
   media:'📺', vacuum:'🧹', sensor:'📟', binary_sensor:'🚪', button:'🔘', camera:'📷', repeater:'📶', other:'❔' };
 let devices = [], csrf = '';
 const t = (k, p) => window.i18n.t(k, p);
+const iconOf = d => d.icon || ICONS[d.kind] || ICONS.other;
 
 async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json' };
@@ -25,7 +26,14 @@ function stateText(d) {
 function row(d) {
   const el = document.getElementById('row').content.firstElementChild.cloneNode(true);
   el.classList.toggle('missing', !!d.missing);
-  el.querySelector('.icon').textContent = ICONS[d.kind] || ICONS.other;
+  const icon = el.querySelector('.icon');
+  icon.textContent = iconOf(d);
+  icon.title = t('devices.icon_change');
+  icon.addEventListener('click', async () => {
+    const v = prompt(t('devices.icon_prompt'), d.icon || '');
+    if (v === null) return;
+    try { await update(d.id, { icon: v.trim() }); } catch (e) { alert(e.message); }
+  });
   const name = el.querySelector('.name'), room = el.querySelector('.room');
   name.value = d.name; room.value = d.room;
   room.placeholder = t('devices.room');

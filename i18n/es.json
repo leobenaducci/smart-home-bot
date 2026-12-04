@@ -2303,6 +2303,8 @@
   "devices.plan_fit": "Ajustar",
   "devices.plan_unreadable": "No se pudo leer el archivo: {reason}",
   "devices.plan_drag_off": "Arrastra un dispositivo fuera del plano para quitarlo.",
+  "devices.icon_change": "Cambiar el ícono",
+  "devices.icon_prompt": "Un emoji para este dispositivo (vacío: el de su tipo)",
   "devices.find": "Encontrar una luz prendiéndola",
   "devices.find_hint": "Prendé o apagá una luz a mano, con su interruptor o desde su propia app. La que cambió aparece acá y queda elegida: después tocá dónde está en el plano. Esta página no prende ni apaga nada. Las WiZ tardan hasta 5 segundos en aparecer.",
   "devices.find_stop": "Dejar de buscar",

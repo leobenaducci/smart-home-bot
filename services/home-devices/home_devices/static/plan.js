@@ -130,7 +130,7 @@ function marker(d) {
   const b = document.createElement('button');
   b.className = 'marker' + (isOn(d) ? ' on' : '') + (d.missing ? ' missing' : '') +
     (d.id === plan.picked ? ' picked' : '') + (d.id === identLatest() ? ' found' : '');
-  b.textContent = ICONS[d.kind] || ICONS.other;
+  b.textContent = iconOf(d);
   b.title = `${d.name}${d.room ? ' — ' + d.room : ''}`;
   b.dataset.id = d.id;
   const label = document.createElement('span');
@@ -279,7 +279,7 @@ function drawIdent() {
     const what = hel('span', { class: 'what' });
     const where = (d.position || {}).plan === plan.id ? t('devices.find_on_plan')
       : d.room || t('devices.find_not_placed');
-    what.textContent = `${ICONS[d.kind] || ICONS.other} ${d.name} — ${t('devices.find_' + h.how)} · ${where}`;
+    what.textContent = `${iconOf(d)} ${d.name} — ${t('devices.find_' + h.how)} · ${where}`;
     const when = hel('span', { class: 'when' });
     when.textContent = t('devices.find_ago', { n: Math.max(0, Math.round((Date.now() - h.at) / 1000)) });
     const go = hel('button', { class: d.id === plan.picked ? 'primary' : '' });
@@ -317,7 +317,7 @@ function startDrag(e, d, markerEl) {
       plan.dragging = true;
       ghost = document.createElement('div');
       ghost.className = 'marker ghost';
-      ghost.textContent = ICONS[d.kind] || ICONS.other;
+      ghost.textContent = iconOf(d);
       document.body.append(ghost);
       if (markerEl) markerEl.style.visibility = 'hidden';
     }
