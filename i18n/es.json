@@ -2370,5 +2370,6 @@
   "devices.locate_room_walks": "{room}: recorridos {walks}, escuchas {n}",
   "devices.locate_room_right": "lo reconoce el {pct}% de las veces",
   "devices.locate_needs_walk": "falta un recorrido más para evaluarlo",
-  "devices.locate_confused": "lo confunde con {other}"
+  "devices.locate_confused": "lo confunde con {other}",
+  "devices.locate_gps": "GPS ±{m} m"
 }

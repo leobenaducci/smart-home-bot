@@ -2368,5 +2368,6 @@
   "devices.locate_room_walks": "{room}: walks {walks}, listens {n}",
   "devices.locate_room_right": "recognised {pct}% of the time",
   "devices.locate_needs_walk": "one more walk to grade it",
-  "devices.locate_confused": "mixed up with {other}"
+  "devices.locate_confused": "mixed up with {other}",
+  "devices.locate_gps": "GPS ±{m} m"
 }

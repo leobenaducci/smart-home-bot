@@ -12,6 +12,9 @@ import android.os.Looper
 import android.os.SystemClock
 import android.location.Location
 import com.google.android.gms.location.CurrentLocationRequest
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
@@ -29,6 +32,51 @@ import org.json.JSONObject
  */
 class NearbyScanner(private val ctx: Context) {
 
+    /**
+     * GPS kept running between listens. A walk around a room is a listen every
+     * few seconds; asking for a fix per listen started the receiver cold each
+     * time, and a cold start under open sky takes ten to thirty seconds, so
+     * most of a walk carried a fuzzy fix or none. One continuous session, fed
+     * by every listen and stopped 20 s after the last, gives each a fresh fix.
+     */
+    companion object {
+        private const val WARM_FOR_MS = 20_000L
+        @Volatile private var latest: Location? = null
+        private var session: LocationCallback? = null
+        private var appCtx: Context? = null
+        private val main = Handler(Looper.getMainLooper())
+        private val stopper = Runnable {
+            val c = session
+            val a = appCtx
+            if (c != null && a != null) {
+                try { LocationServices.getFusedLocationProviderClient(a).removeLocationUpdates(c) } catch (_: Exception) {}
+            }
+            session = null
+        }
+
+        @SuppressLint("MissingPermission")
+        fun keepWarm(ctx: Context) {
+            main.removeCallbacks(stopper)
+            if (session == null) {
+                val a = ctx.applicationContext
+                val cb = object : LocationCallback() {
+                    override fun onLocationResult(r: LocationResult) { r.lastLocation?.let { latest = it } }
+                }
+                try {
+                    LocationServices.getFusedLocationProviderClient(a).requestLocationUpdates(
+                        LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1_000L).build(),
+                        cb, Looper.getMainLooper())
+                    session = cb
+                    appCtx = a
+                } catch (_: Exception) {}
+            }
+            main.postDelayed(stopper, WARM_FOR_MS)
+        }
+
+        fun freshest(vararg fixes: Location?): Location? =
+            fixes.filterNotNull().maxByOrNull { it.elapsedRealtimeNanos }
+    }
+
     @SuppressLint("MissingPermission")   // the caller holds the permissions (MainActivity.nearbyPerms)
     fun scan(ms: Long, done: (JSONObject) -> Unit) {
         val heard = LinkedHashMap<String, JSONObject>()
@@ -37,6 +85,7 @@ class NearbyScanner(private val ctx: Context) {
         // which is itself a hint of being indoors. Asked once per listen, never
         // in the background; whatever has arrived when the listen ends is sent.
         var fix: Location? = null
+        keepWarm(ctx)
         val cancel = CancellationTokenSource()
         try {
             val fused = LocationServices.getFusedLocationProviderClient(ctx)
@@ -94,7 +143,7 @@ class NearbyScanner(private val ctx: Context) {
             } catch (_: SecurityException) {}
             out.put("wifi", nets)
             cancel.cancel()
-            fix?.let { l ->
+            freshest(fix, latest)?.let { l ->
                 val ageMs = (SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000
                 out.put("gps", JSONObject().put("lat", l.latitude).put("lon", l.longitude)
                     .put("acc", l.accuracy.toDouble()).put("age_ms", ageMs))

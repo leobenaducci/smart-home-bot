@@ -117,11 +117,14 @@ async function learnHere() {
   const stop = document.getElementById('loc-stop');
   loc.stop = false;
   bar.value = 0; bar.max = WALK_SAMPLES; bar.hidden = false; stop.hidden = false;
-  let saved = 0, failed = 0, last = null;
+  let saved = 0, failed = 0, last = null, gpsNote = '';
   try {
     for (let i = 0; i < WALK_SAMPLES && !loc.stop; i++) {
-      say(t('devices.locate_walking', { room, i: i + 1, n: WALK_SAMPLES }));
+      say(t('devices.locate_walking', { room, i: i + 1, n: WALK_SAMPLES }) + gpsNote);
       const scan = await nearbyScan(3000);
+      // How sharp the location fix is right now: metres under open sky, tens
+      // of metres under a roof. Shown so an outdoor room visibly gets one.
+      gpsNote = scan.gps && scan.gps.acc ? ' · ' + t('devices.locate_gps', { m: Math.round(scan.gps.acc) }) : '';
       if (scan.bt === 'off') { say(t('devices.locate_bt_off')); return; }
       try {
         last = await api('api/locate/fingerprints', { method: 'POST', body: JSON.stringify({ room, scan, walk }) });
