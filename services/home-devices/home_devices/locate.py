@@ -103,6 +103,12 @@ def distance(a: dict[str, float], b: dict[str, float], known: set[str]) -> float
     know at all. A key no fingerprint has ever heard (a passing phone, a
     rotating address) says nothing about the room and is left out."""
     keys = (set(a) | set(b)) & known
+    # A side that heard no Wi-Fi at all (a stale scan dropped, Wi-Fi off) or no
+    # Bluetooth (Bluetooth off) says nothing about that radio: compared on what
+    # both sides listened with, not penalised for every network the other heard.
+    for radio in ("wifi:", "ble:"):
+        if not any(k.startswith(radio) for k in a) or not any(k.startswith(radio) for k in b):
+            keys = {k for k in keys if not k.startswith(radio)}
     if not keys:
         return math.inf
     return math.sqrt(sum((a.get(k, MISSING) - b.get(k, MISSING)) ** 2 for k in keys) / len(keys))

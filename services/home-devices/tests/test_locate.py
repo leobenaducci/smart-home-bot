@@ -104,3 +104,10 @@ def test_wifi_results_older_than_the_listen_are_somewhere_else():
     assert f"wifi:{AP}" in s and "wifi:b0:c1:00:00:00:0a" not in s
     # an older app that does not say is taken as it is
     assert "wifi:b0:c1:00:00:00:0a" in signature({"wifi": [{"bssid": "b0:c1:00:00:00:0a", "rssi": -60}]})
+
+
+def test_a_listen_without_wifi_is_compared_on_bluetooth_alone():
+    from home_devices.locate import distance
+    room = {f"ble:{TV}": -50.0, f"wifi:{AP}": -60.0}
+    no_wifi = {f"ble:{TV}": -50.0}
+    assert distance(no_wifi, room, set(room)) == 0.0
