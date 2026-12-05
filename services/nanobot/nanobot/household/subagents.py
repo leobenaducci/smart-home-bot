@@ -57,8 +57,34 @@ def _norm(task: str) -> str:
     return " ".join((task or "").lower().split())[:500]
 
 
-def subagent_runtime(parent: Any, *, complex: bool = False, config: Any = None) -> Any:  # noqa: A002
-    """The runtime a household sub-agent runs on, or *parent* when none is set."""
+def _rescue(cfg: Any) -> tuple[str | None, str | None]:
+    """The model (and provider) that takes over work a cheaper one failed at.
+
+    The powerful sub-agent tier when one is set; otherwise the powerful
+    role's model. The deployer retired the powerful sub-agent (complex
+    background tasks stay on the sub-agent model), and with it this went too:
+    a sub-agent that failed had nothing to move to, and a chat turn the cheap
+    model could not finish was handed to a sub-agent on a model no stronger
+    than the one that had just failed (2026-12-05: "descomprime los archivos",
+    two failures and a "Falló", never once on the powerful model).
+    """
+    d = cfg.agents.defaults
+    if d.subagent_model_powerful:
+        return d.subagent_model_powerful, d.subagent_provider_powerful
+    return d.model_powerful, d.provider_powerful
+
+
+def _rescue_model(config: Any = None) -> str | None:
+    cfg = config or RUNTIME.config
+    return _rescue(cfg)[0] if cfg is not None else None
+
+
+def subagent_runtime(parent: Any, *, complex: bool = False, rescue: bool = False,  # noqa: A002
+                     config: Any = None) -> Any:
+    """The runtime a household sub-agent runs on, or *parent* when none is set.
+
+    *rescue*: the task is one a cheaper model already failed at -- run it on
+    the model that takes over (``_rescue``)."""
     from nanobot.household.routing import _provider_for
     from nanobot.utils.llm_runtime import LLMRuntime
 
@@ -66,9 +92,12 @@ def subagent_runtime(parent: Any, *, complex: bool = False, config: Any = None) 
     if cfg is None or parent is None:
         return parent
     d = cfg.agents.defaults
-    model = (d.subagent_model_powerful if complex else None) or d.subagent_model
-    provider_name = (d.subagent_provider_powerful if complex and d.subagent_model_powerful
-                     else d.subagent_provider)
+    if rescue and _rescue(cfg)[0]:
+        model, provider_name = _rescue(cfg)
+    else:
+        model = (d.subagent_model_powerful if complex else None) or d.subagent_model
+        provider_name = (d.subagent_provider_powerful if complex and d.subagent_model_powerful
+                         else d.subagent_provider)
     if not model:
         return parent
     try:
@@ -171,7 +200,7 @@ def should_escalate(stop_reason: str | None, model: str | None, config: Any = No
     if cfg is None or not stop_reason:
         return False
     r = cfg.agents.defaults.routing
-    strong = _powerful_model(cfg)
+    strong = _rescue(cfg)[0]
     return (r.mode == "active" and r.max_escalations_per_turn > 0 and bool(strong)
             and model != strong and stop_reason in set(r.escalate_on))
 
@@ -229,7 +258,7 @@ def iteration_budget(model: str | None, config: Any = None) -> int | None:
     if cfg is None:
         return None
     r = cfg.agents.defaults.routing
-    strong = _powerful_model(cfg)
+    strong = _powerful_model(cfg) or _rescue(cfg)[0]
     return r.complex_iterations if strong and model == strong else r.everyday_iterations
 
 
@@ -249,7 +278,8 @@ class HouseholdSubagentManager(SubagentManager):
         return None
 
     async def spawn(self, task: str, *args: Any, runtime: Any = None, media: list[str] | None = None,
-                    complex: bool = False, harness: bool = True, **kwargs: Any) -> str:  # noqa: A002
+                    complex: bool = False, harness: bool = True, rescue: bool = False,  # noqa: A002
+                    **kwargs: Any) -> str:
         session_key = kwargs.get("session_key") if "session_key" in kwargs else (args[3] if len(args) > 3 else None)
         if (dup := self._running_duplicate(task, session_key)) is not None:
             from nanobot.household.delegate import ack
@@ -265,9 +295,9 @@ class HouseholdSubagentManager(SubagentManager):
         if media:
             task = (task + "\n\nThe person attached " + ("this file" if len(media) == 1 else "these files")
                     + " (read as needed):\n" + "\n".join(f"- {path}" for path in media))
-        if not complex:
+        if not complex and not rescue:
             complex = await classify_complex(self.household_loop, task)  # noqa: A001
-        runtime = subagent_runtime(runtime, complex=complex)
+        runtime = subagent_runtime(runtime, complex=complex, rescue=rescue)
         token = _HARNESS_OK.set(harness and not third_party and not media)
         try:
             return await super().spawn(task, *args, runtime=runtime, **kwargs)
@@ -399,7 +429,7 @@ class HouseholdSubagentManager(SubagentManager):
 
         task_panel.post(record.origin.get("chat_id"), "start", record.status.task_id,
                         record.status.label, powerful=getattr(record.runtime, "model", None)
-                        == _powerful_model())
+                        in {_powerful_model(), _rescue_model()} - {None})
         if _HARNESS_OK.get() and record.announce:
             endpoint = harness_endpoint(record.runtime)
             if endpoint is not None:
@@ -414,7 +444,7 @@ class HouseholdSubagentManager(SubagentManager):
         model = getattr(record.runtime, "model", None)
         if not should_escalate(outcome.stop_reason, model):
             return outcome
-        strong = subagent_runtime(record.runtime, complex=True)
+        strong = subagent_runtime(record.runtime, rescue=True)
         if strong is None or strong.model == model:
             return outcome
         from nanobot.household.classify import continuation_messages

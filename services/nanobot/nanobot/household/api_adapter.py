@@ -64,6 +64,7 @@ class _Subagents:
         session_key: str | None = None,
         media: list[str] | None = None,
         harness: bool = True,
+        rescue: bool = False,
         **_ignored: Any,
     ) -> str:
         text = f"{context}\n\n---\n\n{task}" if context else task
@@ -73,7 +74,7 @@ class _Subagents:
             self._loop.provider, self._loop.model,
             context_window_tokens=self._loop.context_window_tokens,
         )
-        kwargs = ({"media": media, "complex": complex, "harness": harness}
+        kwargs = ({"media": media, "complex": complex, "harness": harness, "rescue": rescue}
                   if _household_manager(self._loop) else {})
         return await self._loop.subagents.spawn(
             text,

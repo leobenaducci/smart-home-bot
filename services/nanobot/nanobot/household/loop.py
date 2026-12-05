@@ -411,7 +411,8 @@ class HouseholdAgentLoop(AgentLoop):
 
         ``dead_end`` (A4d): a cheap attempt that ended on ``escalateOn`` in a
         conversation where a later answer is an answer goes to a sub-agent
-        with what it already did, rather than to the powerful model. The
+        with what it already did, running on the powerful model (the person
+        is not kept waiting for it, and the cheap one has just failed). The
         session keeps the request and the acknowledgement, not the stuck
         trail, and the attempt is billed before the trail is dropped.
         """
@@ -430,6 +431,10 @@ class HouseholdAgentLoop(AgentLoop):
             delegate.task_text(ctx.msg.content), context="\n\n".join(p for p in parts if p),
             origin_channel=ctx.msg.channel, origin_chat_id=ctx.msg.chat_id,
             session_key=ctx.session_key, harness=kind != "continue",
+            # A dead end is the cheap model failing at this very task: the
+            # sub-agent starts on the model that takes over, not another
+            # cheap one.
+            rescue=kind == "dead_end",
         )
         if kind == "continue":
             await household_plan.say(plan, "handoff")
