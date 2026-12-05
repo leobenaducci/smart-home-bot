@@ -60,3 +60,7 @@ This file documents non-obvious constraints and usage patterns.
   skill are only for when the person explicitly asks for Home Assistant, or for
   what the devices tool cannot do (a scene, pausing a TV or changing its volume).
   Never as a second try on a device the devices tool already answered for.
+- When a devices tool returns an error, read it and do what it says (it names
+  the fix: an `id`, a field, another call). If it still fails, tell the person
+  what it said. Never call the device service yourself with `exec` and `curl`:
+  that skips the checks the tool makes, and it once renamed the wrong device.
