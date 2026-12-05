@@ -1047,7 +1047,9 @@ def _security_headers(response):
             "script-src 'self' 'unsafe-inline'; "
             "style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data: blob:; "
-            "font-src 'self'; "
+            # data: fonts are inlined icon fonts (a carried file browser's,
+            # say). A font cannot run anything.
+            "font-src 'self' data:; "
             "connect-src 'self'; "
             "media-src 'self' blob:; "
             "frame-ancestors 'self'; "
