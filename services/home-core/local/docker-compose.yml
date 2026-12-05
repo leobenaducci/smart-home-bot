@@ -95,6 +95,13 @@ services:
       - NANOBOT_API_SECRET_USER_3=${NANOBOT_API_SECRET_USER_3:-}
       - NANOBOT_API_SECRET_USER_4=${NANOBOT_API_SECRET_USER_4:-}
       - NANOBOT_API_SECRET_USER_5=${NANOBOT_API_SECRET_USER_5:-}
+      # Each member's own account on the file share (admin page, their
+      # profile). The user is their folder there; empty is "not set".
+      - SHARE_SMB_PASSWORD_USER_1=${SHARE_SMB_PASSWORD_USER_1:-}
+      - SHARE_SMB_PASSWORD_USER_2=${SHARE_SMB_PASSWORD_USER_2:-}
+      - SHARE_SMB_PASSWORD_USER_3=${SHARE_SMB_PASSWORD_USER_3:-}
+      - SHARE_SMB_PASSWORD_USER_4=${SHARE_SMB_PASSWORD_USER_4:-}
+      - SHARE_SMB_PASSWORD_USER_5=${SHARE_SMB_PASSWORD_USER_5:-}
       - NTFY_TOKEN=${NTFY_TOKEN:-}
       # The voice gateway on compute, for the TTS bench in the chat's debug
       # menu — hearing Alfred's replies in the browser is the only way to
