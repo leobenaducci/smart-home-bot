@@ -812,7 +812,7 @@ raises("two plugins cannot contribute the same MCP server name",
 # the floor reads as a name collision, the remote entry is dropped, and the
 # frozen floor becomes the only copy -- with a green deploy and no error.
 print("\nthe plugin floor marker means the same thing on both sides")
-_marker_src = (HERE.parent / "services" / "nanobot" / "nanobot" / "agent"
+_marker_src = (HERE.parent / "services" / "nanobot" / "nanobot" / "household"
                / "remote_skills.py").read_text(encoding="utf-8")
 check("nanobot names a marker",
       '_PLUGIN_FLOOR_MARKER = "' in _marker_src, "constant not found")
