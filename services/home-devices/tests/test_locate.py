@@ -92,3 +92,15 @@ def test_the_api_learns_rooms_the_plan_knows_and_locates(tmp_path):
             t = await c.post("/api/locate/tags", json={"name": "Michi", "key": f"ble:{CAT}"}, headers=headers())
             assert (await t.json())["tag"]["name"] == "Michi"
     asyncio.run(go())
+
+
+def test_wifi_results_older_than_the_listen_are_somewhere_else():
+    # Android's throttled scan returns the previous room's results; the app
+    # says how old each one is.
+    scan = {"ms": 3500, "ble": [{"addr": TV, "rssi": -60}],
+            "wifi": [{"bssid": AP, "rssi": -70, "age_ms": 1200},
+                     {"bssid": "b0:c1:00:00:00:0a", "rssi": -60, "age_ms": 31000}]}
+    s = signature(scan)
+    assert f"wifi:{AP}" in s and "wifi:b0:c1:00:00:00:0a" not in s
+    # an older app that does not say is taken as it is
+    assert "wifi:b0:c1:00:00:00:0a" in signature({"wifi": [{"bssid": "b0:c1:00:00:00:0a", "rssi": -60}]})

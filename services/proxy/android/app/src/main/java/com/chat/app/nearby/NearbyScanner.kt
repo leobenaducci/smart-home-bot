@@ -9,6 +9,7 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -29,8 +30,9 @@ class NearbyScanner(private val ctx: Context) {
         val adapter = ctx.getSystemService(BluetoothManager::class.java)?.adapter
         val scanner = if (adapter != null && adapter.isEnabled) adapter.bluetoothLeScanner else null
         val wifi = ctx.applicationContext.getSystemService(WifiManager::class.java)
-        // Android throttles this (four a couple of minutes); the cached results
-        // are read either way and are seconds old at worst.
+        // Android throttles this (about four in two minutes) and otherwise
+        // hands back the last results, which can be from the previous room.
+        // Each result goes out with its age, and the house drops the stale ones.
         try { @Suppress("DEPRECATION") wifi?.startScan() } catch (_: Exception) {}
 
         fun add(r: ScanResult) {
@@ -61,7 +63,10 @@ class NearbyScanner(private val ctx: Context) {
             try {
                 wifi?.scanResults?.forEach { w ->
                     @Suppress("DEPRECATION")
-                    nets.put(JSONObject().put("bssid", w.BSSID).put("ssid", w.SSID ?: "").put("rssi", w.level))
+                    // ScanResult.timestamp is microseconds since boot.
+                    val ageMs = SystemClock.elapsedRealtime() - w.timestamp / 1000
+                    nets.put(JSONObject().put("bssid", w.BSSID).put("ssid", w.SSID ?: "").put("rssi", w.level)
+                        .put("age_ms", ageMs))
                 }
             } catch (_: SecurityException) {}
             out.put("wifi", nets)

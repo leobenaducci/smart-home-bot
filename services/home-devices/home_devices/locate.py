@@ -76,9 +76,25 @@ def signature(scan: dict) -> dict[str, float]:
         if not key and _mac(b.get("addr")):
             key = f"ble:{_mac(b.get('addr'))}"
         put(key, b.get("rssi"))
+    # Android lets an app scan Wi-Fi about four times in two minutes and
+    # otherwise hands back the last results, from wherever the phone was then:
+    # a room learned half a minute after the last one was recorded with the
+    # last one's Wi-Fi. The app says how old each result is (`age_ms`); one
+    # older than this listen is somewhere else's and is left out. A scan from
+    # an app that does not say is taken as it is.
+    try:
+        fresh_ms = float((scan or {}).get("ms") or 4000) + 2000
+    except (TypeError, ValueError):
+        fresh_ms = 6000.0
     for w in (scan or {}).get("wifi") or []:
-        if isinstance(w, dict) and _mac(w.get("bssid")):
-            put(f"wifi:{_mac(w.get('bssid'))}", w.get("rssi"))
+        if not isinstance(w, dict) or not _mac(w.get("bssid")):
+            continue
+        try:
+            if w.get("age_ms") is not None and float(w["age_ms"]) > fresh_ms:
+                continue
+        except (TypeError, ValueError):
+            continue
+        put(f"wifi:{_mac(w.get('bssid'))}", w.get("rssi"))
     return sig
 
 
