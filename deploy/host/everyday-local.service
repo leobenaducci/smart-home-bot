@@ -1,0 +1,19 @@
+# Everyday Alfred's local model on the Studio's card, whenever nobody else
+# wants the card (everyday-local.py). The assistants check it before each turn
+# and use their cloud model while it is down, so stopping or failing here
+# costs the household nothing but the cloud bill.
+[Unit]
+Description=Everyday Alfred's local model, on the Studio's card while it is free
+After=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/home-stack/everyday-local.env
+ExecStart=/usr/bin/python3 %h/.config/home-stack/everyday-local.py run
+Restart=on-failure
+RestartSec=30
+# The loop stops the container on its way out.
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target

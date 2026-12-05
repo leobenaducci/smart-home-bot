@@ -55,14 +55,39 @@ def _has_image(media: list[str] | None) -> bool:
     return any(str(m).lower().endswith(_IMAGE_SUFFIXES) for m in media or [])
 
 
+async def _local_first(loop: Any, route: TurnClass, runtime: Any, cfg: Any,
+                       session_key: str | None, *, planner: bool = False) -> tuple[TurnClass, Any]:
+    """An everyday (or planner) turn goes to the local model while it is up
+    (routing.py, "Local first"); the route says so, and which model it is."""
+    from nanobot.household.routing import local_first_runtime
+
+    role = "planner" if planner else "everyday"
+    try:
+        local = await local_first_runtime(loop, role, session_key=session_key, config=cfg)
+    except Exception:  # never let the probe take the turn down
+        logger.exception("local-first check failed; the turn stays on its cloud model")
+        local = None
+    if local is None:
+        if runtime is not None:
+            route.arm = runtime.model
+        return route, runtime
+    route.local = True
+    route.arm = local.model
+    return route, local
+
+
 async def route_turn(loop: Any, *, text: str, media: list[str] | None, chat_id: str,
                      session_metadata: dict[str, Any], history: list[dict[str, Any]],
-                     config: Any = None) -> tuple[TurnClass, Any]:
+                     config: Any = None, session_key: str | None = None) -> tuple[TurnClass, Any]:
     """(decision, runtime or None for the loop's default)."""
-    from nanobot.household.routing import resolve_runtime
+    import functools
+
+    from nanobot.household import routing
     from nanobot.utils.homeweb_chat_id import is_space_session
 
     cfg = config or RUNTIME.config
+    # Every role this decides knows its conversation, for `modelRotation`.
+    resolve_runtime = functools.partial(routing.resolve_runtime, session_key=session_key)
     d = cfg.agents.defaults
     if _has_image(media) and d.vision_model:
         return TurnClass("forced", "vision", "image", "forced"), resolve_runtime(loop, vision=True, config=cfg)
@@ -71,7 +96,8 @@ async def route_turn(loop: Any, *, text: str, media: list[str] | None, chat_id: 
     mode = d.routing.mode
     classifier = _classifier(loop, cfg) if mode != "off" else None
     if classifier is None:
-        return TurnClass("action", "everyday", "", "off"), resolve_runtime(loop, config=cfg)
+        return await _local_first(loop, TurnClass("action", "everyday", "", "off"),
+                                  resolve_runtime(loop, config=cfg), cfg, session_key)
     if mode == "active":
         left = int(session_metadata.get(STICKY_KEY) or 0)
         if left > 0:
@@ -83,13 +109,15 @@ async def route_turn(loop: Any, *, text: str, media: list[str] | None, chat_id: 
         attachments=len(media or []),
     )
     if mode != "active":
-        return (TurnClass(route.label, "everyday", route.reason, f"shadow:{route.source}", route.ms),
-                resolve_runtime(loop, config=cfg))
+        return await _local_first(
+            loop, TurnClass(route.label, "everyday", route.reason, f"shadow:{route.source}", route.ms),
+            resolve_runtime(loop, config=cfg), cfg, session_key)
     if route.tier == "powerful":
         return route, resolve_runtime(loop, powerful=True, config=cfg)
     if route.label == "long" and d.plan_model:
-        return route, resolve_runtime(loop, plan=True, config=cfg)
-    return route, resolve_runtime(loop, config=cfg)
+        return await _local_first(loop, route, resolve_runtime(loop, plan=True, config=cfg), cfg,
+                                  session_key, planner=True)
+    return await _local_first(loop, route, resolve_runtime(loop, config=cfg), cfg, session_key)
 
 
 def dead_end(route: TurnClass | None, stop_reason: str, config: Any = None) -> bool:

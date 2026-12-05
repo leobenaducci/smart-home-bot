@@ -159,6 +159,7 @@ class HouseholdAgentLoop(AgentLoop):
                     chat_id=ctx.msg.chat_id,
                     session_metadata=session.metadata,
                     history=list(session.messages[-6:]),
+                    session_key=ctx.session_key,
                 )
             except Exception:
                 logger.exception("routing failed; the turn runs on the default model")

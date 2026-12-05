@@ -139,7 +139,7 @@ def report_usage(session_key: str | None, model: str | None,
         # `action` is the classifier being wrong, and that is measurable only
         # if the label travels with the bill.
         payload["route"] = {k: route[k] for k in (
-            "tier", "label", "source", "classifier_ms", "escalated", "escalated_from",
+            "tier", "label", "source", "classifier_ms", "escalated", "escalated_from", "arm",
         ) if k in route}
     try:
         task = asyncio.create_task(_post(payload))

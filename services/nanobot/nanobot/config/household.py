@@ -83,6 +83,27 @@ class ProfilingConfig(Base):
     enabled: bool = True
 
 
+class LocalFirstConfig(Base):
+    """``localFirst``: a model on the household's own card that answers a role's
+    turns while it is up (household/routing.py, "Local first")."""
+
+    provider: str = ""
+    model: str = ""
+    roles: list[str] = Field(default_factory=lambda: ["everyday", "planner"])
+    probe_timeout_s: float = Field(default=0.5, gt=0, le=5)
+    up_ttl_s: float = Field(default=10.0, ge=0)
+    down_ttl_s: float = Field(default=10.0, ge=0)
+    reasoning_effort: str | None = "none"
+    context_window_tokens: int | None = None
+
+
+class RotationArm(Base):
+    """One model a role rotates through (``modelRotation``)."""
+
+    model: str
+    provider: str | None = None
+
+
 class HouseholdAgentFields(Base):
     """Fields mixed into ``AgentDefaults``. See ``AgentDefaults`` for the MRO."""
 
@@ -112,6 +133,8 @@ class HouseholdAgentFields(Base):
     plan_step_model: str | None = None
     plan_step_provider: str | None = None
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
+    local_first: LocalFirstConfig | None = None
+    model_rotation: dict[str, list[RotationArm]] = Field(default_factory=dict)
     # Kept verbatim as well as mapped onto fallback_models: the household's
     # outage fallback is per role (each role falls back on its own provider),
     # which upstream's single fallback chain cannot say.
@@ -145,8 +168,10 @@ def map_model_fallback(data: dict[str, Any]) -> dict[str, Any]:
 __all__ = [
     "HarnessConfig",
     "HouseholdAgentFields",
+    "LocalFirstConfig",
     "N8nConfig",
     "ProfilingConfig",
+    "RotationArm",
     "RoutingConfig",
     "map_model_fallback",
 ]

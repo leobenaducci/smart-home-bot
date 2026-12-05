@@ -136,7 +136,8 @@ class LoopAdapter:
         # the loop, which classifies it like a chat turn and applies the
         # default effort itself (turn_router); presetting it here whenever
         # `reasoningEffortDefault` is set skipped routing for every API turn.
-        runtime = (resolve_runtime(self._loop, powerful=powerful, profile=profile)
+        runtime = (resolve_runtime(self._loop, powerful=powerful, profile=profile,
+                                   session_key=kwargs.get("session_key"))
                    if powerful or profile else None)
         model = runtime.model if runtime is not None else getattr(self._loop, "model", None)
         extra: dict[str, Any] = {}

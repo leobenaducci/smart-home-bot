@@ -1414,6 +1414,129 @@ def opencode_fallback(cfg: dict) -> dict:
             "backend": OPENCODE_FALLBACK_BACKEND, "lan_port": OPENCODE_FALLBACK_LAN_PORT}
 
 
+# Everyday Alfred's local model (`cloud.everyday_local`): a Strata pack on the
+# Studio's card while nobody else wants the card, and the assistants' cloud
+# model whenever it is down (deploy/host/everyday-local.py, nanobot's
+# `localFirst`). Its own image pin, apart from STRATA_IMAGE: the Programmer's
+# Coder was measured on that one, and Qwen4 on this one (0.2.28, 2026-12-05).
+EVERYDAY_LOCAL_IMAGE = "ghcr.io/niko1221/strata:0.2.28-cuda13"
+EVERYDAY_LOCAL_CONTAINER = "everyday-local"
+EVERYDAY_LOCAL_PORT = 8080
+EVERYDAY_LOCAL_PROVIDER = "everyday_local"
+EVERYDAY_LOCAL_ROLES = ("everyday", "planner")
+# Files a .strata pack reads beside it, mounted when present: the PLE table
+# (Q8 first, as measured) and the tokenizer folder.
+EVERYDAY_LOCAL_EXTRA_FILES = ("Qwen4-35B-A3B-PLE-Q8_0.gguf", "tokenizer")
+
+
+def everyday_local(cfg: dict) -> dict:
+    """`cloud.everyday_local`, checked, or {} when there is none.
+
+    `model` is a .strata pack under the models directory (checked by shape: it
+    ends up on a command line), `build` the size Strata names it by
+    (Compact), `served` the id the server answers to and the assistants ask
+    for, `gpu` the card it borrows (the Studio's), `context` the window per
+    slot and `parallel` the slots, `roles` the ones that go local first."""
+    conf = (cfg.get("cloud") or {}).get("everyday_local") or {}
+    model = str(conf.get("model") or "").strip()
+    if not model:
+        return {}
+    if (not re.fullmatch(r"/var/lib/home-stack/models/[\w./-]{1,300}\.strata", model)
+            or ".." in model):
+        raise SystemExit(f"cloud.everyday_local.model is {model!r}: a .strata pack under "
+                         "/var/lib/home-stack/models")
+    try:
+        gpu = int(conf.get("gpu", 1))
+        context = int(conf.get("context", 32768))
+        parallel = int(conf.get("parallel", 2))
+    except (TypeError, ValueError):
+        raise SystemExit("cloud.everyday_local.gpu, .context and .parallel are numbers")
+    if not 0 <= gpu <= 15 or not 4096 <= context <= 262144 or not 1 <= parallel <= 8:
+        raise SystemExit("cloud.everyday_local: gpu 0-15, context 4096-262144, parallel 1-8")
+    roles = conf.get("roles", list(EVERYDAY_LOCAL_ROLES))
+    if not isinstance(roles, list) or not roles or any(r not in EVERYDAY_LOCAL_ROLES for r in roles):
+        raise SystemExit("cloud.everyday_local.roles is a list of " + ", ".join(EVERYDAY_LOCAL_ROLES))
+    build = str(conf.get("build") or "").strip()
+    served = str(conf.get("served") or "").strip()
+    for key, value in (("build", build), ("served", served)):
+        if value and not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", value):
+            raise SystemExit(f"cloud.everyday_local.{key} is {value!r}")
+    if not served:
+        raise SystemExit("cloud.everyday_local.served: the model id the server answers to "
+                         "(its /v1/models), e.g. qwen4-35b-a3b-compact")
+    return {"model": model, "build": build, "served": served, "gpu": gpu, "context": context,
+            "parallel": parallel, "roles": roles, "family": str(conf.get("family") or "").strip()}
+
+
+def derive_everyday_local_key(shared_secret: str) -> str:
+    """What the local model asks of the assistants. Derived like the
+    Programmer's, so a rotated PROXY_SHARED_SECRET rotates it; Strata does not
+    serve beyond its own loopback without one."""
+    return hashlib.sha256(f"{shared_secret}:everyday-local".encode()).hexdigest()
+
+
+def write_everyday_local(target, cfg: dict, cfgroot: str, secrets: dict, out) -> None:
+    """The host side of `cloud.everyday_local`: its settings, the script and
+    the unit, running exactly when the setting is there. Unset, the unit is
+    stopped and disabled -- which stops the container and gives the card back."""
+    user_units = f"{cfgroot}/systemd/user"
+    conf = everyday_local(cfg)
+    shared = (secrets.get("PROXY_SHARED_SECRET") or "").strip()
+    studio = studio_url(cfg)
+    if not conf or not shared or not studio:
+        if conf:
+            out.warn("cloud.everyday_local is set but "
+                     + ("PROXY_SHARED_SECRET is not" if not shared else "there is no Studio to lend the card")
+                     + "; everyday Alfred stays on its cloud model")
+        target.run("systemctl --user disable --now everyday-local.service >/dev/null 2>&1; true", check=False)
+        return
+    networks = ["nanobot-net"]
+    if "nanobot-house" in ((cfg.get("services") or {})):
+        networks.append("nanobot-house-house_default")
+    env_text = "\n".join([
+        "# Written by ./home-stack deploy from cloud.everyday_local.",
+        f"MODEL={conf['model']}",
+        f"BUILD={conf['build']}",
+        f"FAMILY={conf['family']}",
+        f"GPU={conf['gpu']}",
+        f"CONTEXT={conf['context']}",
+        f"PARALLEL={conf['parallel']}",
+        "KV=int8",
+        f"IMAGE={EVERYDAY_LOCAL_IMAGE}",
+        f"CONTAINER={EVERYDAY_LOCAL_CONTAINER}",
+        f"NETWORKS={' '.join(networks)}",
+        f"EXTRA_FILES={':'.join(EVERYDAY_LOCAL_EXTRA_FILES)}",
+        f"API_KEY={derive_everyday_local_key(shared)}",
+        f"STUDIO_URL={studio}",
+        f"STUDIO_SECRET={derive_studio_secret(shared)}",
+        f"STATE_FILE={cfgroot}/home-stack/everyday-local.state.json",
+    ]) + "\n"
+    target.run(f"mkdir -p {shlex.quote(user_units)} {shlex.quote(cfgroot)}/home-stack")
+    dest_env = f"{cfgroot}/home-stack/everyday-local.env"
+    dest_py = f"{cfgroot}/home-stack/everyday-local.py"
+    before = "".join(getattr(target.run(f"cat {shlex.quote(f)} 2>/dev/null", check=False, capture=True),
+                             "stdout", "") or "" for f in (dest_env, dest_py))
+    tmp = Path(tempfile.mkstemp(suffix=".env")[1])
+    tmp.write_text(env_text, encoding="utf-8")
+    try:
+        target.push_file(tmp, dest_env)
+        target.run(f"chmod 600 {shlex.quote(dest_env)}")
+    finally:
+        tmp.unlink(missing_ok=True)
+    target.push_file(ROOT / "deploy/host/everyday-local.py", dest_py)
+    target.push_file(ROOT / "deploy/host/everyday-local.service", f"{user_units}/everyday-local.service")
+    after = env_text + (ROOT / "deploy/host/everyday-local.py").read_text(encoding="utf-8")
+    target.run("systemctl --user daemon-reload", check=False)
+    verb = "restart" if before != after else "start"
+    r = target.run(f"systemctl --user enable everyday-local.service >/dev/null 2>&1; "
+                   f"systemctl --user {verb} everyday-local.service", check=False)
+    if getattr(r, "returncode", 1) == 0:
+        out.ok(f"everyday Alfred runs {Path(conf['model']).name} on card {conf['gpu']} while the "
+               f"card is free ({conf['context']} x {conf['parallel']}), its cloud model otherwise")
+    else:
+        out.warn("everyday-local.service did not start; everyday Alfred stays on its cloud model")
+
+
 def derive_programmer_local_key(shared_secret: str) -> str:
     """The key the Programmer's local model asks of every caller: opencode on
     this machine, and a coding client of the household's own on the LAN, which
@@ -2200,6 +2323,11 @@ def derive(cfg: dict, secrets: dict) -> dict:
         # unset ${VAR}, so a switched-off provider gets a placeholder that
         # cannot authenticate rather than nothing.
         "openai_compatible_api_key": compat_key or "disabled",
+        # Never empty either: the assistants' config names the provider only
+        # when it is set, but compose exports the variable to every one.
+        "everyday_local_api_key": (derive_everyday_local_key(secrets["PROXY_SHARED_SECRET"].strip())
+                                   if everyday_local(cfg) and (secrets.get("PROXY_SHARED_SECRET") or "").strip()
+                                   else "disabled"),
         # The second ollama, for everything that looks at an image: the
         # assistant's vision role, the camera clip reviewer and Paperless's
         # built-in AI. It exists because OLLAMA_NUM_PARALLEL and
@@ -5150,6 +5278,35 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
                  f"which is neither `powerful` nor a profession this "
                  f"assistant declares -- the setting will not reach a turn.")
 
+    # Everyday Alfred's local model (cloud.everyday_local): the provider that
+    # reaches it on the assistants' network, and `localFirst`, which sends an
+    # everyday or planner turn there while it answers and to the cloud model
+    # while it does not (it is stopped whenever somebody else wants the card).
+    # Unset, both are taken out, so the file cannot keep pointing at a server
+    # nothing runs any more.
+    local = everyday_local(cfg)
+    if local:
+        doc.setdefault("providers", {})[EVERYDAY_LOCAL_PROVIDER] = {
+            "apiKey": "${EVERYDAY_LOCAL_API_KEY}",
+            "apiBase": f"http://{EVERYDAY_LOCAL_CONTAINER}:{EVERYDAY_LOCAL_PORT}/v1"}
+        defaults["localFirst"] = {"provider": EVERYDAY_LOCAL_PROVIDER, "model": local["served"],
+                                  "roles": local["roles"], "contextWindowTokens": local["context"]}
+    else:
+        (doc.get("providers") or {}).pop(EVERYDAY_LOCAL_PROVIDER, None)
+        defaults.pop("localFirst", None)
+
+    # A month of two models side by side (`assistant.rotation`): each
+    # conversation gets one arm, every turn of it the same one, and the usage
+    # report says which. `assistant.models` keeps naming the role's single
+    # model -- the one a turn with no conversation gets -- so nothing else
+    # that reads it has to learn about lists.
+    rotation = rotation_arms(cfg, profiles)
+    if rotation:
+        defaults["modelRotation"] = {role: [{"model": n, "provider": p} for n, p in arms]
+                                     for role, arms in rotation.items()}
+    else:
+        defaults.pop("modelRotation", None)
+
     # The fallback check above, for every other role. A role on a provider this
     # file does not declare is written in and fails on every turn: on
     # 2026-09-26 `everyday` moved to NanoGPT and the room assistant, whose
@@ -5164,6 +5321,9 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
              and (key in ("provider", "providerPowerful") or key.endswith("Provider"))}
     named.update({f"providerProfiles.{k}": v for k, v in (defaults.get("providerProfiles") or {}).items()
                   if isinstance(v, str) and v})
+    named.update({f"modelRotation.{role}[{i}]": arm["provider"]
+                  for role, arms in (defaults.get("modelRotation") or {}).items()
+                  for i, arm in enumerate(arms)})
     # Only a file that lists its providers can be held to them; every shipped
     # config does, and a fragment without the section is not a config to judge.
     missing = sorted({(v, k) for k, v in named.items() if v not in declared and v != "auto"}
@@ -5178,6 +5338,35 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
             f"{', '.join(sorted(declared)) or 'nothing'}.")
 
     return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+
+
+ROTATION_ROLES = ("everyday", "planner")
+# The professions home-core has personas for (home-core/local/personas/).
+KNOWN_PROFESSIONS = ("programmer", "teacher", "designer", "doctor", "legal")
+
+
+def rotation_arms(cfg: dict, professions=()) -> dict[str, list[tuple[str, str]]]:
+    """`assistant.rotation`, checked: {role: [(model, provider), ...]}, two or
+    more different arms per role. A role is `everyday`, `planner` or one of
+    this assistant's professions (`designer`...); anything else would be
+    written in and read by nothing."""
+    raw = (cfg.get("assistant") or {}).get("rotation") or {}
+    if not isinstance(raw, dict):
+        raise SystemExit("assistant.rotation is a map of role -> list of models")
+    out = {}
+    for role, models in raw.items():
+        if role not in ROTATION_ROLES and role not in professions:
+            if role not in KNOWN_PROFESSIONS:
+                raise SystemExit(f"assistant.rotation.{role}: not a role that can rotate "
+                                 f"(everyday, planner or a profession)")
+            continue    # an assistant without that profession (the room one): not its setting
+        if not isinstance(models, list):
+            raise SystemExit(f"assistant.rotation.{role}: a list of two or more models")
+        arms = [split_model(str(m)) for m in models if str(m or "").strip()]
+        if len(arms) < 2 or len(set(arms)) != len(arms):
+            raise SystemExit(f"assistant.rotation.{role}: two or more different models")
+        out[role] = arms
+    return out
 
 
 def apply_service_wiring(config_json: str, wiring: dict, cfg: dict) -> str:
@@ -7309,6 +7498,10 @@ def deploy_service(name: str, spec: dict, cfg: dict, secrets: dict,
                 tmp.unlink(missing_ok=True)
             out.ok(f"{len(json.loads(rendered)['people'])} member(s) written to "
                    f"the family directory")
+
+        if unit.get("everyday_local"):
+            write_everyday_local(target, cfg, target.run(
+                'echo "${XDG_CONFIG_HOME:-$HOME/.config}"', capture=True).stdout.strip(), secrets, out)
 
         # `opencode_servers()` is the same question HomeCore is answered with,
         # so the two cannot disagree: empty here is exactly when OPENCODE_SERVERS

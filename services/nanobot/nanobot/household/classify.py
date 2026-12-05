@@ -122,6 +122,10 @@ class TurnClass:
     source: str = "default"
     ms: float = 0.0
     escalated_from: str | None = None
+    # Which model the turn started on when routing chose one (a rotation arm
+    # or the local model), and whether it is the household's own (localFirst).
+    arm: str = ""
+    local: bool = False
 
     def as_record(self) -> dict[str, Any]:
         """The shape the usage report carries; small on purpose."""

@@ -143,6 +143,7 @@ def member_env(cfg: dict, mid: str, index: int) -> list[str]:
         # be an empty string rather than absent.
         "OLLAMA_VISION_URL=${OLLAMA_VISION_URL:-}",
         "OPENAI_COMPATIBLE_API_KEY=${OPENAI_COMPATIBLE_API_KEY:-disabled}",
+        "EVERYDAY_LOCAL_API_KEY=${EVERYDAY_LOCAL_API_KEY:-disabled}",
         "OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}",
         "NANOGPT_API_KEY=${NANOGPT_API_KEY:-}",
         "OPENAI_API_KEY=${OPENAI_API_KEY:-}",

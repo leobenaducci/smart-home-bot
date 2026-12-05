@@ -610,6 +610,9 @@ services:
         # (hobbies, birthdate, relationships). Seeds that member's assistant
         # once, on first boot.
         member_profiles: "{paths.config}/nanobot/user-profiles"
+        # Everyday Alfred's local model on the Studio's card (cloud.everyday_local):
+        # its settings, script and user unit on the host, off when unset.
+        everyday_local: true
         # Which model answers as which persona, from `assistant.models`. The
         # site config is where that is chosen; this is what makes it true.
         model_config: config/config.json
@@ -767,6 +770,8 @@ services:
           # ${...} across the whole file and refuses to start on an unset one.
           OPENAI_COMPATIBLE_URL: "{derived.openai_compatible_url}"
           OPENAI_COMPATIBLE_API_KEY: "{derived.openai_compatible_api_key}"
+          # Everyday Alfred's local model (cloud.everyday_local), the key it asks for.
+          EVERYDAY_LOCAL_API_KEY: "{derived.everyday_local_api_key}"
           # A serving engine on the household's own hardware, pointed at rather
           # than deployed -- the same relationship the stack has with Ollama.
           # Its own slot, so `openai-compatible:` stays free for whatever else
@@ -1057,6 +1062,8 @@ services:
           # ${...} across the whole file and refuses to start on an unset one.
           OPENAI_COMPATIBLE_URL: "{derived.openai_compatible_url}"
           OPENAI_COMPATIBLE_API_KEY: "{derived.openai_compatible_api_key}"
+          # Everyday Alfred's local model (cloud.everyday_local), the key it asks for.
+          EVERYDAY_LOCAL_API_KEY: "{derived.everyday_local_api_key}"
           # A serving engine on the household's own hardware, pointed at rather
           # than deployed -- the same relationship the stack has with Ollama.
           # Its own slot, so `openai-compatible:` stays free for whatever else
