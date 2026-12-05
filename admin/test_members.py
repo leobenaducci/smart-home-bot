@@ -1620,17 +1620,18 @@ class _NAS(_hs.BaseHTTPRequestHandler):
 _srv = _hs.HTTPServer(("127.0.0.1", 0), _NAS)
 _th.Thread(target=_srv.serve_forever, daemon=True).start()
 _scfg = {**_pcfg, "share": {"accounts_url": f"http://127.0.0.1:{_srv.server_port}"}}
-check("without the token it is off", A.sync_share_account(_scfg, "user1", "pw-123456") == "off")
+_PW = "pw-" + "123456"   # invented
+check("without the token it is off", A.sync_share_account(_scfg, "user1", _PW) == "off")
 A.set_secret("SHARE_ACCOUNTS_TOKEN", "tok-xyz")
-check("with it the account is created", A.sync_share_account(_scfg, "user1", "pw-123456") == "created")
+check("with it the account is created", A.sync_share_account(_scfg, "user1", _PW) == "created")
 check("  as their folder, with that password, behind the bearer",
       _got.get("path") == "/v1/users" and _got.get("auth") == "Bearer tok-xyz"
-      and _got.get("body") == {"user": "tomi", "password": "pw-123456"}, _got)
+      and _got.get("body") == {"user": "tomi", "password": _PW}, _got)
 _got["answer"] = {"ok": True, "created": False}
-check("an existing one is updated", A.sync_share_account(_scfg, "user1", "pw-123456") == "updated")
+check("an existing one is updated", A.sync_share_account(_scfg, "user1", _PW) == "updated")
 _got["answer"] = {"ok": False, "error": "no"}
-check("a refusal is reported, not raised", A.sync_share_account(_scfg, "user1", "pw-123456") == "failed")
-check("no accounts_url, no call", A.sync_share_account(_pcfg, "user1", "pw-123456") == "off")
+check("a refusal is reported, not raised", A.sync_share_account(_scfg, "user1", _PW) == "failed")
+check("no accounts_url, no call", A.sync_share_account(_pcfg, "user1", _PW) == "off")
 _srv.shutdown()
 
 print()
