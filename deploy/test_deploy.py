@@ -2234,6 +2234,10 @@ check("the share-admin flag follows `members[].admin`",
 check("the share folder is what the portal serves them under",
       _e1["FILE_SHARE_FOLDER"] == D.share_folder(_CMCFG["members"][0]) == "ana",
       _e1["FILE_SHARE_FOLDER"])
+check("every member is told the household's folders, so a path naming one is not filed inside their own",
+      _e1.get("FILE_SHARE_FOLDERS") == D.member_share_folders(_CMCFG) and
+      "ana" in _e1.get("FILE_SHARE_FOLDERS", "") and _e3.get("FILE_SHARE_FOLDERS") == _e1.get("FILE_SHARE_FOLDERS"),
+      _e1.get("FILE_SHARE_FOLDERS"))
 check("  and is never the id, which is a directory nobody has",
       _e1["FILE_SHARE_FOLDER"] != "user1", _e1["FILE_SHARE_FOLDER"])
 check("whatsapp follows `members[].whatsapp`, per person",

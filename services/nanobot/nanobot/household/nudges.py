@@ -200,6 +200,44 @@ def _mentioned(word: str, folded_conversation: str) -> bool:
     return len(word) >= 6 and word[:-2] in folded_conversation
 
 
+# A `message` call that only tells the person how it is going: text, to the
+# chat the turn is in, nothing attached. Two or three of those keep somebody
+# company through a long turn; on 2026-12-05 the Designer, unable to make an
+# upload come out right, sent twenty ("Listo.", "Ya.", "Un momento.", then "."
+# seven times) before the repetition guard ended the turn -- every one a push
+# to the person's phone, and none of them doing anything. Past the limit a
+# note is refused, not delivered, and the refusal says what to do instead.
+MAX_PROGRESS_NOTES = 3
+# Refused notes after the limit before the turn is ended as stuck.
+PROGRESS_NOTES_BEFORE_STUCK = MAX_PROGRESS_NOTES + 3
+
+
+def is_progress_note(tool_name: str, arguments: dict[str, Any]) -> bool:
+    """A `message` with only text for the current chat: no file, no buttons,
+    no other channel or chat (those reach somebody else, and are the work)."""
+    if tool_name != "message":
+        return False
+    args = arguments or {}
+    return not any(args.get(k) for k in ("media", "buttons", "channel", "chat_id"))
+
+
+def progress_note_error(tool_name: str, arguments: dict[str, Any], counts: dict[str, int]) -> str | None:
+    """Count this turn's progress notes; refuse the ones past the limit."""
+    if not is_progress_note(tool_name, arguments):
+        return None
+    counts["notes"] = counts.get("notes", 0) + 1
+    if counts["notes"] <= MAX_PROGRESS_NOTES:
+        return None
+    logger.warning("Refused progress note {} of the turn: {!r}", counts["notes"],
+                   str((arguments or {}).get("content") or "")[:80])
+    return (
+        f"Error: not sent. You have already sent {MAX_PROGRESS_NOTES} progress messages "
+        "in this turn and every one reached the person's phone. Send no more of them: "
+        "make the call that does the next step, or end the turn with your final answer "
+        "-- and if something is not working, say what in that answer."
+    )
+
+
 def unrequested_list_item_error(
     tool_name: str,
     arguments: dict[str, Any],

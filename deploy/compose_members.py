@@ -206,6 +206,11 @@ def member_env(cfg: dict, mid: str, index: int) -> list[str]:
         # their files under and what the share has years of files in. The five
         # hand-written blocks all said `userN`, which is a directory nobody has.
         f"FILE_SHARE_FOLDER={D.share_folder(m)}",
+        # Everybody's folder, as the portal names them (`user1:ana,user2:bo`).
+        # The skill tells a share-relative path (`ana/alfred/x.zip`) from one
+        # inside the person's own folder (`alfred/x.zip`) by its first part;
+        # without the real names it filed the first kind at `ana/ana/...`.
+        f"FILE_SHARE_FOLDERS={D.member_share_folders(cfg)}",
     ]
     # Sees everybody's folders on the share. From `members[].admin`, the one
     # place the household says who is a parent -- it was written into two of
