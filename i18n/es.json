@@ -2361,5 +2361,8 @@
   "devices.find_on_plan": "en el plano",
   "devices.find_not_placed": "todavía no está en el plano",
   "devices.find_place": "Ubicarla",
-  "devices.find_move": "Moverla"
+  "devices.find_move": "Moverla",
+  "admin.members.share_account_created": "Se creó su cuenta en el NAS ({user}) con la misma contraseña.",
+  "admin.members.share_account_updated": "Su cuenta en el NAS ({user}) ya tiene la misma contraseña.",
+  "admin.members.share_account_failed": "El acceso se guardó, pero el NAS no tomó la contraseña de {user}. Guardala de nuevo cuando responda."
 }

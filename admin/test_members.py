@@ -1596,6 +1596,43 @@ check("  the container is asked for that account",
       "username='tomi'" in _script and "username='user1'" not in _script, _script)
 check("  and its token comes back", _tok == "a" * 40, (_tok, _err))
 
+print("\na password saved here goes to the file server's account of the same name")
+import http.server as _hs  # noqa: E402
+import threading as _th  # noqa: E402
+_got = {}
+
+
+class _NAS(_hs.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        _got.update(path=self.path, auth=self.headers.get("Authorization"),
+                    body=json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        out = json.dumps(_got.get("answer", {"ok": True, "created": True})).encode()
+        self.send_response(200 if _got.get("answer", {}).get("ok", True) else 500)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+_srv = _hs.HTTPServer(("127.0.0.1", 0), _NAS)
+_th.Thread(target=_srv.serve_forever, daemon=True).start()
+_scfg = {**_pcfg, "share": {"accounts_url": f"http://127.0.0.1:{_srv.server_port}"}}
+check("without the token it is off", A.sync_share_account(_scfg, "user1", "pw-123456") == "off")
+A.set_secret("SHARE_ACCOUNTS_TOKEN", "tok-xyz")
+check("with it the account is created", A.sync_share_account(_scfg, "user1", "pw-123456") == "created")
+check("  as their folder, with that password, behind the bearer",
+      _got.get("path") == "/v1/users" and _got.get("auth") == "Bearer tok-xyz"
+      and _got.get("body") == {"user": "tomi", "password": "pw-123456"}, _got)
+_got["answer"] = {"ok": True, "created": False}
+check("an existing one is updated", A.sync_share_account(_scfg, "user1", "pw-123456") == "updated")
+_got["answer"] = {"ok": False, "error": "no"}
+check("a refusal is reported, not raised", A.sync_share_account(_scfg, "user1", "pw-123456") == "failed")
+check("no accounts_url, no call", A.sync_share_account(_pcfg, "user1", "pw-123456") == "off")
+_srv.shutdown()
+
 print()
 if failures:
     print(f"{len(failures)} FAILED: " + ", ".join(failures))

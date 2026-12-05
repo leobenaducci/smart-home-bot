@@ -1311,6 +1311,8 @@ SECRET_IMPACT = {
     # Read by ./home-stack backup on the host, not by any container.
     # Listed so the secrets page shows it and can generate it.
     "BACKUP_ENCRYPTION_KEY": [],
+    # Read by this page when a member's password is saved (share.accounts_url).
+    "SHARE_ACCOUNTS_TOKEN": [],
 }
 
 # Per-member keys carry a suffix, so they match by prefix.
@@ -2214,6 +2216,47 @@ def finance_token(member_id: str) -> tuple[str | None, str]:
         # `a:b` with login `c` and `a` with login `b:c` derive the same token.
         return None, "bad-secret"
     return hashlib.sha256(f"{secret}:{login}".encode()).hexdigest(), ""
+
+
+def share_account_name(cfg: dict, member_id: str) -> str:
+    """This person's own account on the file server: their folder there."""
+    member = next((m for m in cfg.get("members") or []
+                   if str(m.get("id")) == str(member_id)), None) or {"id": member_id}
+    D = _deployer()
+    return D.share_folder(member) if D is not None else ""
+
+
+def sync_share_account(cfg: dict, member_id: str, password: str) -> str:
+    """Give the person's file-server account the password just set here.
+
+    `share.accounts_url` is a small service on the file server that creates
+    the account if it is missing and sets its password (POST /v1/users, with
+    SHARE_ACCOUNTS_TOKEN as the bearer). Called only at the moment a password
+    is saved, because that is the only time this page holds it: the store
+    keeps a bcrypt hash, which cannot be turned back into one.
+
+    Returns "off" (not set up), "created", "updated", or "failed".
+    """
+    url = str((cfg.get("share") or {}).get("accounts_url") or "").strip().rstrip("/")
+    token = get_secret("SHARE_ACCOUNTS_TOKEN")
+    user = share_account_name(cfg, member_id)
+    if not url or not token or not user or not password:
+        return "off"
+    import urllib.request
+    req = urllib.request.Request(
+        url + "/v1/users", method="POST",
+        data=json.dumps({"user": user, "password": password}).encode(),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            body = json.loads(resp.read() or b"{}")
+    except Exception as exc:  # noqa: BLE001 -- reported, never raised: the login itself was saved
+        # The reason, never the request: it carries the password.
+        app.logger.warning("file-server account for %s not set: %s", member_id, type(exc).__name__)
+        return "failed"
+    if not body.get("ok"):
+        return "failed"
+    return "created" if body.get("created") else "updated"
 
 
 def paperless_username(cfg: dict, member_id: str) -> str:
@@ -5928,14 +5971,24 @@ def member_profile(member_id):
             # from rather than on a list the person has to find themselves in.
 
         elif action == "portal_login":
+            password = request.form.get("password", "") or None
             ok, why = set_portal_login(
                 cfg, member_id,
                 request.form.get("login", ""),
-                request.form.get("password", "") or None)
+                password)
             flash(translator(f"admin.members.login_{why}",
                              locale=current_locale(cfg),
                              n=MIN_PORTAL_PASSWORD),
                   "ok" if ok else "error")
+            # The same password on their file-server account, when the house
+            # has one that takes it (share.accounts_url).
+            if ok and password:
+                synced = sync_share_account(cfg, member_id, password)
+                if synced != "off":
+                    flash(translator(f"admin.members.share_account_{synced}",
+                                     locale=current_locale(cfg),
+                                     user=share_account_name(cfg, member_id)),
+                          "error" if synced == "failed" else "ok")
             return redirect(url_for("member_profile", member_id=member_id))
 
         elif action == "finance_token":
@@ -6176,6 +6229,7 @@ def secrets_page():
             "PROXY_SESSION_SIGNING_KEY", "BACKUP_ENCRYPTION_KEY",
         ],
         "optional": [
+            "SHARE_ACCOUNTS_TOKEN",
             "HOMEASSISTANT_TOKEN", "NTFY_CREDENTIALS", "ACME_DNS_API_TOKEN",
             "TAVILY_API_KEY", "BRAVE_API_KEY",
             "KAGI_API_KEY", "JINA_API_KEY", "NANOBOT_N8N_API_KEY",

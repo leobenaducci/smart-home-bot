@@ -167,6 +167,11 @@ locale:
 # Blank means the storage role, which is what a single-PC install means anyway.
 share:
   host: ""
+  # Optional: a service on the file server that keeps each member's own
+  # account there (named like their folder) on the password set for them on
+  # the admin page -- POST /v1/users {user, password}, with
+  # SHARE_ACCOUNTS_TOKEN as the bearer. Blank: members' passwords stay here.
+  accounts_url: ""
 
 hosts:
   # One machine by default. Every role points at this box, the deployer notices

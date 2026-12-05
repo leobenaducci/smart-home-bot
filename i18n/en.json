@@ -2359,5 +2359,8 @@
   "devices.find_on_plan": "on the plan",
   "devices.find_not_placed": "not on the plan yet",
   "devices.find_place": "Place it",
-  "devices.find_move": "Move it"
+  "devices.find_move": "Move it",
+  "admin.members.share_account_created": "Their account on the file server ({user}) was created with the same password.",
+  "admin.members.share_account_updated": "Their account on the file server ({user}) now has the same password.",
+  "admin.members.share_account_failed": "The login was saved, but the file server did not take the password for {user}. Save it again once it answers."
 }
