@@ -83,6 +83,11 @@ class TurnPlan:
     # the planner stays the everyday model; the steps can run on another.
     executor: Callable[[int], Awaitable[dict]] | None = None
     results: dict[int, str] = field(default_factory=dict)
+    # What an earlier version of the plan found, labelled with that version's
+    # step text. Setting the plan again replaces the steps, and results kept
+    # under the old numbers then named steps that were no longer there:
+    # "Step 2 (...)" on a one-step plan was an IndexError (2026-12-04).
+    earlier: list[tuple[str, str]] = field(default_factory=list)
     by: dict[int, str] = field(default_factory=dict)
     tools: dict[int, list[str]] = field(default_factory=dict)
     running: int | None = None
@@ -121,6 +126,14 @@ class TurnPlan:
                 "tools": {str(i): t for i, t in self.tools.items()},
                 "elapsed_s": int(time.monotonic() - self.started),
                 "handoff": self.handoff}
+
+    def found(self, skip: int | None = None, limit: int = 3000) -> list[str]:
+        """Everything the steps found so far, earlier versions of the plan
+        first, each labelled with the step text it answered."""
+        out = [f"Before the plan changed, a step ({s}) found:\n{t[:limit]}" for s, t in self.earlier]
+        out += [f"Step {i} ({self.steps[i - 1]}) found:\n{self.results[i][:limit]}"
+                for i in sorted(self.results) if i != skip and 1 <= i <= len(self.steps)]
+        return out
 
     def summary(self) -> str:
         lines = []
@@ -216,7 +229,11 @@ class PlanTool(Tool):
             if not clean:
                 return "Give the steps: a list of 1 to 10 short strings."
             granted_before = len(plan.steps)
+            plan.earlier = (plan.earlier + [(plan.steps[i - 1], plan.results[i])
+                                            for i in sorted(plan.results)
+                                            if 1 <= i <= len(plan.steps)])[-MAX_STEPS:]
             plan.steps, plan.done, plan.refused = clean, {}, {}
+            plan.results, plan.by, plan.tools = {}, {}, {}
             plan.acts = {int(a) for a in (acts or [])
                          if isinstance(a, int) and 1 <= a <= len(clean)}
             self._grant(plan, plan.per_step * max(0, len(clean) - granted_before))

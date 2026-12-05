@@ -421,8 +421,7 @@ class HouseholdAgentLoop(AgentLoop):
         parts = [delegate.conversation_context(ctx.session) if ctx.session else None]
         if plan.steps:
             parts.append(f"The plan so far (✓ done, · still to do):\n{plan.summary()}")
-            parts.append("\n\n".join(f"Step {i} ({plan.steps[i - 1]}) found:\n{plan.results[i][:800]}"
-                                      for i in sorted(plan.results)))
+            parts.append("\n\n".join(plan.found(limit=800)))
         if plan.interrupted:
             parts.append(f"Step {plan.interrupted} was stopped part-way: check what it already "
                          f"changed before doing it again.")
