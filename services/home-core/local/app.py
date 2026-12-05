@@ -759,6 +759,12 @@ _PROXIED_MOUNTS = ('/camaras/',)
 _CSRF_FORM_MAX_BYTES = 64 * 1024
 
 
+def _writable_mount_prefixes():
+    """`/<mount>/` for every plugin mount that takes writes. PLUGIN_MOUNTS is
+    read near the end of this module, after the routes that call this."""
+    return tuple(m['path'] + '/' for m in globals().get('PLUGIN_MOUNTS') or () if m['writes'])
+
+
 def _csrf_ok():
     if request.method not in ('POST', 'PUT', 'DELETE', 'PATCH'):
         return True
@@ -790,8 +796,12 @@ def _csrf_ok():
     # session cookie (SESSION_COOKIE_SAMESITE='Lax'), so it dies before this is
     # consulted; and a browser old enough to omit the header falls through to
     # the token exactly as before.
+    #
+    # A writable plugin mount is the same case and gets the same scope: its
+    # pages are often somebody else's application (a file browser, say) that
+    # posts its own login and uploads and has never heard of this token.
     if (request.headers.get('Sec-Fetch-Site') == 'same-origin'
-            and request.path.startswith(_PROXIED_MOUNTS)):
+            and request.path.startswith(_PROXIED_MOUNTS + _writable_mount_prefixes())):
         return True
     expected = session.get('csrf_token')
     provided = request.headers.get('X-CSRF-Token')
@@ -4521,6 +4531,10 @@ def chat_persona():
 # POST/PUT/DELETE, and those go straight through here to plain-http LAN boxes.
 # No proxied app reads it — it means nothing on the far side — so forwarding it
 # only spreads the other half of this app's session credential around the house.
+# This app's sign-in, the proxy's and a trusted device's: never sent to a far
+# side, whatever a mount asks for (deploy.py MOUNT_COOKIES_NEVER).
+_NEVER_CARRIED_COOKIES = {'session', 'hc_session', 'device_token'}
+
 _PROXY_SKIP_HEADERS = {'connection', 'keep-alive', 'proxy-authenticate',
                        'proxy-authorization', 'te', 'trailers', 'host',
                        'transfer-encoding', 'upgrade', 'content-length',
@@ -5338,13 +5352,16 @@ def _relay_and_release(resp):
         resp.close()
 
 
-def _house_proxy(upstream_base, prefix, path, max_bytes=None):
+def _house_proxy(upstream_base, prefix, path, max_bytes=None, cookies=()):
     """Forward to another house server as the logged-in member.
 
     Same trusted-proxy pair finance gets, plus X-Forwarded-Prefix: unlike the
     finance dashboard, these apps write their own absolute paths, and they can
     only keep them inside this mount if they are told what the mount is.
     `max_bytes`: a cap of the caller's own (a plugin mount's `max_upload_mb`).
+    `cookies`: the names of the far side's own cookies to carry (a plugin
+    mount's `cookies:`); every other cookie stays here, this app's session
+    above all.
     """
     cap = max_bytes or HOUSE_PROXY_MAX_BYTES
     # Before a byte is read where the size is declared, and by reading no more
@@ -5362,6 +5379,10 @@ def _house_proxy(upstream_base, prefix, path, max_bytes=None):
     headers['X-Proxy-User'] = user
     headers['X-Proxy-Secret'] = _proxy_user_token(user)
     headers['X-Forwarded-Prefix'] = prefix
+    carried = '; '.join(f'{n}={request.cookies[n]}' for n in cookies
+                        if n in request.cookies and n not in _NEVER_CARRIED_COOKIES)
+    if carried:
+        headers['Cookie'] = carried
     try:
         # (connect, read). The read timeout has to be generous and *per read*
         # rather than total: a camera's MJPEG feed is one response that never
@@ -26749,7 +26770,9 @@ def _read_plugin_mounts():
                     'house_only': m.get('house_only') is not False,
                     'writes': m.get('writes') is not False,
                     'max_bytes': m['max_bytes'] if isinstance(m.get('max_bytes'), int) else None,
-                    'wasm': m.get('wasm') is True})
+                    'wasm': m.get('wasm') is True,
+                    'cookies': [c for c in m.get('cookies') or []
+                                if isinstance(c, str) and c not in _NEVER_CARRIED_COOKIES]})
     return out
 
 
@@ -26762,7 +26785,7 @@ def _carry_mount(m):
     def forward(sub=''):
         if m['house_only'] and not _at_home():
             return jsonify(error='Available only at home or over the VPN.'), 404
-        return _house_proxy(m['upstream'], path, sub, max_bytes=m['max_bytes'])
+        return _house_proxy(m['upstream'], path, sub, max_bytes=m['max_bytes'], cookies=m['cookies'])
 
     def token():
         resp = jsonify(csrf=_ensure_csrf_token())

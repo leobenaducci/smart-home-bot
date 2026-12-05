@@ -2360,7 +2360,7 @@ def derive(cfg: dict, secrets: dict) -> dict:
         # answer for the proxies, which only route the prefix and gate it.
         "plugin_mounts": json.dumps(mounts, separators=(",", ":")),
         "plugin_mounts_public": json.dumps(
-            [{k: m[k] for k in ("path", "house_only", "writes")} for m in mounts],
+            [{k: m[k] for k in ("path", "house_only", "writes", "cookies")} for m in mounts],
             separators=(",", ":")),
         # Whatever GPU exporter the household already runs, or empty. See the
         # note in the example config for why this stack does not ship one.
@@ -6193,6 +6193,14 @@ PROXY_PREFIX_ROUTES = frozenset("""
 MOUNT_MAX_UPLOAD_MB = 2048
 
 
+# A mount may name cookies its pages set for themselves and its server reads
+# (a file browser's own login, say): only those are forwarded, only on that
+# mount's paths. Both proxies otherwise drop every cookie, and these are never
+# forwarded whatever a plugin asks: the proxy's and the portal's sign-ins.
+MOUNT_COOKIE_RE = re.compile(r"[A-Za-z0-9_-]{1,32}\Z")
+MOUNT_COOKIES_NEVER = {"hc_session", "session", "device_token"}
+
+
 def _check_mounts(doc: dict, spec_file: Path) -> None:
     """A plugin's `mounts:`, refused rather than half-read when malformed."""
     mounts = doc.get("mounts")
@@ -6223,6 +6231,15 @@ def _check_mounts(doc: dict, spec_file: Path) -> None:
         mb = m.get("max_upload_mb")
         if mb is not None and not (isinstance(mb, int) and 1 <= mb <= MOUNT_MAX_UPLOAD_MB):
             raise DeployError(f"{spec_file}: mount {path}: `max_upload_mb` is a whole number, 1-{MOUNT_MAX_UPLOAD_MB}")
+        cookies = m.get("cookies")
+        if cookies is not None:
+            if not isinstance(cookies, list) or not all(
+                    isinstance(c, str) and MOUNT_COOKIE_RE.fullmatch(c) for c in cookies):
+                raise DeployError(f"{spec_file}: mount {path}: `cookies` is a list of cookie names")
+            own = sorted(set(cookies) & MOUNT_COOKIES_NEVER)
+            if own:
+                raise DeployError(f"{spec_file}: mount {path}: {', '.join(own)} is the stack's own "
+                                  f"sign-in cookie and is never forwarded")
 
 
 # An MCP server's name is the key nanobot files it under and the middle of every
@@ -6318,7 +6335,8 @@ def plugin_mounts(cfg: dict, plugins: list | None = None) -> list[dict]:
                         "house_only": m.get("house_only", True) is not False,
                         "writes": m.get("writes", True) is not False,
                         "max_bytes": mb * 1024 * 1024 if mb else None,
-                        "wasm": bool(m.get("wasm"))})
+                        "wasm": bool(m.get("wasm")),
+                        "cookies": list(m.get("cookies") or [])})
     seen: dict[str, int] = {}
     for m in out:
         seen[m["path"]] = seen.get(m["path"], 0) + 1

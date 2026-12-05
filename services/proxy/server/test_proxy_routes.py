@@ -30,7 +30,7 @@ os.environ.setdefault("HOMECORE_LOCAL_URL", "http://127.0.0.1:9")
 # never where the plugin answers. Invented names.
 os.environ["PLUGIN_MOUNTS"] = (
     '[{"path":"/garden","house_only":true,"writes":false},'
-    '{"path":"/recipes","house_only":false,"writes":true},{"path":"../x"}]')
+    '{"path":"/recipes","house_only":false,"writes":true,"cookies":["auth","hc_session"]},{"path":"../x"}]')
 
 import main  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
@@ -103,6 +103,31 @@ try:
 finally:
     main.HOUSE_ONLY_APPS = _saved_apps
     main.HOME_NETWORKS = _saved_nets
+
+print("\na mount's own cookies travel with it, and only those")
+import httpx  # noqa: E402
+_sent = {}
+
+
+async def _fake_send(req, stream=False):
+    _sent["cookie"] = req.headers.get("cookie")
+    return httpx.Response(200, stream=httpx.ByteStream(b"ok"), request=req)
+
+_saved_send, _saved_user = main._client.send, main._current_user
+main._client.send, main._current_user = _fake_send, (lambda request: "999000111")
+try:
+    client.cookies.set("auth", "far-side-token")
+    client.cookies.set("hc_session", "proxy-signin")
+    client.cookies.set("other", "x")
+    r = client.get("/recipes/api/raw/a.txt")
+    check("the cookie the mount names reaches the portal",
+          r.status_code == 200 and _sent.get("cookie") == "auth=far-side-token", (r.status_code, _sent))
+    _sent.clear()
+    r = client.get("/chat/x")
+    check("  and on no other path", not _sent.get("cookie"), _sent)
+finally:
+    main._client.send, main._current_user = _saved_send, _saved_user
+    client.cookies.clear()
 
 print("\nand the copy at home serves them normally")
 main.IS_LAN_COPY = True

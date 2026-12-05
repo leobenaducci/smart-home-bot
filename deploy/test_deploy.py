@@ -473,7 +473,7 @@ check("the portal: path, gates and the address it forwards to",
       _portal and _portal[0]["path"] == "/garden" and _portal[0]["upstream"].endswith(":21999")
       and _portal[0]["writes"] is False and _portal[0]["house_only"] is True, _portal)
 check("the proxies: the path and its gates, and nothing about where it answers",
-      _proxies == [{"path": "/garden", "house_only": True, "writes": False}], _proxies)
+      _proxies == [{"path": "/garden", "house_only": True, "writes": False, "cookies": []}], _proxies)
 check("no plugin, no mounts -- an empty list, never an unset variable",
       json.loads(D.derive(copy.deepcopy(CFG), {})["derived"]["plugin_mounts"]) == []
       or CFG.get("plugins"), "")

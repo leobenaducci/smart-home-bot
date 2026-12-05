@@ -672,6 +672,7 @@ mounts:
     writes: false
     wasm: true
     max_upload_mb: 64
+    cookies: [auth]
 """
 write_plugin("garden", MOUNTED)
 _mcfg = cfg_with("garden", hosts={"hub": {"address": "127.0.0.1"}},
@@ -679,7 +680,8 @@ _mcfg = cfg_with("garden", hosts={"hub": {"address": "127.0.0.1"}},
 _mounts = D.plugin_mounts(_mcfg)
 check("a switched-on plugin's mount is carried, at its service's address",
       _mounts == [{"path": "/garden", "upstream": "http://127.0.0.1:21999", "house_only": True,
-                   "writes": False, "max_bytes": 64 * 1024 * 1024, "wasm": True}], _mounts)
+                   "writes": False, "max_bytes": 64 * 1024 * 1024, "wasm": True,
+                   "cookies": ["auth"]}], _mounts)
 check("  house only unless the plugin says otherwise", _mounts and _mounts[0]["house_only"] is True)
 _off = cfg_with("garden", hosts={"hub": {"address": "127.0.0.1"}},
                 services={"garden": {"enabled": False, "port": 21999}})
@@ -696,7 +698,11 @@ for name, body, why, expect in (
         ("bad-flag", MOUNTED.replace("wasm: true", "wasm: yes please").replace("name: garden", "name: flag"),
          "a flag is true or false", "true or false"),
         ("bad-size", MOUNTED.replace("max_upload_mb: 64", "max_upload_mb: 0").replace("name: garden", "name: size"),
-         "an upload cap is a sane whole number", "max_upload_mb")):
+         "an upload cap is a sane whole number", "max_upload_mb"),
+        ("bad-cookie", MOUNTED.replace("cookies: [auth]", "cookies: [\"a=b\"]").replace("name: garden", "name: cook"),
+         "a cookie is a name", "list of cookie names"),
+        ("own-cookie", MOUNTED.replace("cookies: [auth]", "cookies: [auth, hc_session]").replace("name: garden", "name: steal"),
+         "the stack's own sign-in is never forwarded", "never forwarded")):
     write_plugin(name, body)
     raises(f"  {why}", lambda n=name: D.load_plugins(cfg_with(n)), expect)
 write_plugin("garden-two", MOUNTED.replace("name: garden", "name: garden2").replace("  garden:\n", "  garden2:\n"))
