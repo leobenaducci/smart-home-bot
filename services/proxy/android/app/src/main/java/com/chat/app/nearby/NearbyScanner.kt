@@ -10,6 +10,11 @@ import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.location.Location
+import com.google.android.gms.location.CurrentLocationRequest
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -27,6 +32,24 @@ class NearbyScanner(private val ctx: Context) {
     @SuppressLint("MissingPermission")   // the caller holds the permissions (MainActivity.nearbyPerms)
     fun scan(ms: Long, done: (JSONObject) -> Unit) {
         val heard = LinkedHashMap<String, JSONObject>()
+        // A location fix alongside: outside, GPS tells the patio from the
+        // street; inside it is tens of metres off, and its accuracy says so --
+        // which is itself a hint of being indoors. Asked once per listen, never
+        // in the background; whatever has arrived when the listen ends is sent.
+        var fix: Location? = null
+        val cancel = CancellationTokenSource()
+        try {
+            val fused = LocationServices.getFusedLocationProviderClient(ctx)
+            fused.lastLocation.addOnSuccessListener { l -> if (l != null && fix == null) fix = l }
+            fused.getCurrentLocation(
+                CurrentLocationRequest.Builder()
+                    .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+                    .setMaxUpdateAgeMillis(5_000)
+                    .setDurationMillis(ms + 1_000)
+                    .build(),
+                cancel.token,
+            ).addOnSuccessListener { l -> if (l != null) fix = l }
+        } catch (_: Exception) {}
         val adapter = ctx.getSystemService(BluetoothManager::class.java)?.adapter
         val scanner = if (adapter != null && adapter.isEnabled) adapter.bluetoothLeScanner else null
         val wifi = ctx.applicationContext.getSystemService(WifiManager::class.java)
@@ -70,6 +93,12 @@ class NearbyScanner(private val ctx: Context) {
                 }
             } catch (_: SecurityException) {}
             out.put("wifi", nets)
+            cancel.cancel()
+            fix?.let { l ->
+                val ageMs = (SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000
+                out.put("gps", JSONObject().put("lat", l.latitude).put("lon", l.longitude)
+                    .put("acc", l.accuracy.toDouble()).put("age_ms", ageMs))
+            }
             out.put("bt", if (scanner == null) "off" else "on")
             out.put("ms", ms)
             done(out)

@@ -98,6 +98,36 @@ def signature(scan: dict) -> dict[str, float]:
     return sig
 
 
+GPS_MAX_AGE_MS = 15_000    # an older fix is from wherever the phone was before
+GPS_SHARP_M = 12.0         # a fix this good almost only happens under open sky
+GPS_USABLE_M = 25.0        # worse than this, the position itself says nothing
+GPS_MIN_SPREAD_M = 3.0
+
+
+def gps_of(scan: dict) -> list | None:
+    """The scan's location fix as [lat, lon, accuracy m], or None when it has
+    none, it is stale, or it is not a fix at all."""
+    g = (scan or {}).get("gps")
+    if not isinstance(g, dict):
+        return None
+    try:
+        lat, lon, acc = float(g["lat"]), float(g["lon"]), float(g["acc"])
+        if g.get("age_ms") is not None and float(g["age_ms"]) > GPS_MAX_AGE_MS:
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180 and 0 < acc < 10_000):
+        return None
+    return [lat, lon, acc]
+
+
+def _metres(a: list, b: list) -> float:
+    """Distance between two fixes; flat-earth is exact enough across a house."""
+    dy = (a[0] - b[0]) * 111_320.0
+    dx = (a[1] - b[1]) * 111_320.0 * math.cos(math.radians((a[0] + b[0]) / 2))
+    return math.hypot(dx, dy)
+
+
 def distance(a: dict[str, float], b: dict[str, float], known: set[str]) -> float:
     """RMS difference over the transmitters either side heard that the fingerprints
     know at all. A key no fingerprint has ever heard (a passing phone, a
@@ -164,8 +194,10 @@ def build_table(fps: list[dict]) -> dict:
     useful = {k for k, n in keys_seen.items() if n >= 2}
     rooms: dict[str, dict] = {}
     for f in fps:
-        r = rooms.setdefault(f["room"], {"n": 0, "radio_n": {}, "vals": {}})
+        r = rooms.setdefault(f["room"], {"n": 0, "radio_n": {}, "vals": {}, "fixes": []})
         r["n"] += 1
+        if f.get("gps"):
+            r["fixes"].append(f["gps"])
         for radio in _radios(f["sig"]):
             r["radio_n"][radio] = r["radio_n"].get(radio, 0) + 1
         for k, v in f["sig"].items():
@@ -179,6 +211,20 @@ def build_table(fps: list[dict]) -> dict:
             stats[k] = (len(vals), mu, math.sqrt(var + TABLE_MIN_SPREAD ** 2))
         r["stats"] = stats
         del r["vals"]
+        # Where the room is, from its good fixes, and how often a fix there is
+        # sharp -- which is mostly whether it is under open sky.
+        fixes = r.pop("fixes")
+        good = [g for g in fixes if g[2] <= GPS_USABLE_M]
+        r["gps_n"] = len(fixes)
+        r["gps_sharp"] = sum(1 for g in fixes if g[2] <= GPS_SHARP_M)
+        if good:
+            w = [1.0 / (g[2] ** 2) for g in good]
+            centre = [sum(g[0] * x for g, x in zip(good, w)) / sum(w),
+                      sum(g[1] * x for g, x in zip(good, w)) / sum(w)]
+            spread = math.sqrt(sum(_metres(g, centre) ** 2 for g in good) / len(good))
+            r["gps_centre"], r["gps_spread"] = centre, max(spread, GPS_MIN_SPREAD_M)
+        else:
+            r["gps_centre"], r["gps_spread"] = None, None
     return {"useful": useful, "rooms": rooms}
 
 
@@ -186,7 +232,11 @@ def _logpdf(x: float, mu: float, sd: float) -> float:
     return -0.5 * ((x - mu) / sd) ** 2 - math.log(sd * math.sqrt(2 * math.pi))
 
 
-def table_rank(sig: dict, table: dict) -> tuple[list[tuple[str, float]], str]:
+GPS_WEIGHT_SKY = 2          # the fix-quality term counts as this many transmitters
+GPS_WEIGHT_POSITION = 3     # and the position, when both sides have a usable one
+
+
+def table_rank(sig: dict, table: dict, gps: list | None = None) -> tuple[list[tuple[str, float]], str]:
     """Each room's table scores the scan: (rooms with their share, confidence)."""
     used = _radios(sig)
     scores: dict[str, float] = {}
@@ -205,6 +255,17 @@ def table_rank(sig: dict, table: dict) -> tuple[list[tuple[str, float]], str]:
                 ll = math.log(1.0 - p) if p < 1 else math.log(0.5 / (n_radio + 1.0))
             total += ll
             n_keys += 1
+        if gps and r.get("gps_n"):
+            # Sharp or not: under open sky or under a roof.
+            p = (r["gps_sharp"] + 0.5) / (r["gps_n"] + 1.0)
+            total += GPS_WEIGHT_SKY * math.log(p if gps[2] <= GPS_SHARP_M else 1.0 - p)
+            n_keys += GPS_WEIGHT_SKY
+            # Where: the room's spread and the fix's own error together.
+            if gps[2] <= GPS_USABLE_M and r.get("gps_centre"):
+                sd = math.sqrt(r["gps_spread"] ** 2 + gps[2] ** 2)
+                d = _metres(gps, r["gps_centre"])
+                total += GPS_WEIGHT_POSITION * max(TABLE_WORST, -0.5 * (d / sd) ** 2)
+                n_keys += GPS_WEIGHT_POSITION
         if n_keys:
             scores[room] = total / n_keys      # per transmitter, so rooms compare fairly
     if not scores:
@@ -248,11 +309,14 @@ class Locator:
         if not room:
             raise ValueError("name the room")
         sig = signature(scan)
-        if len(sig) < 2:
+        gps = gps_of(scan)
+        if len(sig) < 2 and not (gps and gps[2] <= GPS_USABLE_M):
             raise ValueError("the phone heard almost nothing here; try again, or with Bluetooth on")
         with self._lock:
             fps = self.doc["fingerprints"]
             fp = {"room": room, "sig": sig, "at": time.time(), "by": by}
+            if gps:
+                fp["gps"] = [round(gps[0], 7), round(gps[1], 7), round(gps[2], 1)]
             walk = re.sub(r"[^A-Za-z0-9_-]", "", str(walk or ""))[:40]
             if walk:
                 fp["walk"] = walk     # one walk around the room; evaluated together
@@ -281,9 +345,9 @@ class Locator:
         sig = signature(scan)
         fps = self.doc["fingerprints"]
         out: dict = {"room": None, "confidence": "none", "candidates": [], "heard": len(sig), "tags": []}
-        if fps and sig:
+        if fps and (sig or gps_of(scan)):
             method = self.quality()["method"]
-            ranked, conf = (table_rank(sig, build_table(fps)) if method == "table"
+            ranked, conf = (table_rank(sig, build_table(fps), gps_of(scan)) if method == "table"
                             else knn_rank(sig, fps))
             if ranked:
                 out.update(room=ranked[0][0], confidence=conf, method=method,
@@ -342,7 +406,7 @@ class Locator:
                 tested += 1
                 per_room[room]["tested"] += 1
                 for method, ranked in (("knn", knn_rank(f["sig"], rest)[0]),
-                                       ("table", table_rank(f["sig"], table)[0])):
+                                       ("table", table_rank(f["sig"], table, f.get("gps"))[0])):
                     guess = ranked[0][0] if ranked else None
                     if guess == room:
                         right[method] += 1

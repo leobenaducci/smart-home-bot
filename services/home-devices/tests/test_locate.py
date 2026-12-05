@@ -171,3 +171,54 @@ def test_the_quality_is_recomputed_only_when_the_fingerprints_change(tmp_path):
     assert loc.quality() is first
     loc.add_fingerprint("Oficina", walk("Oficina", 1)[0], walk="Oficina-9")
     assert loc.quality() is not first
+
+
+def test_a_stale_or_broken_fix_is_no_fix():
+    from home_devices.locate import gps_of
+    assert gps_of({"gps": {"lat": -33.4, "lon": -70.6, "acc": 6.0, "age_ms": 900}}) == [-33.4, -70.6, 6.0]
+    assert gps_of({"gps": {"lat": -33.4, "lon": -70.6, "acc": 6.0, "age_ms": 60_000}}) is None
+    assert gps_of({"gps": {"lat": "x", "lon": -70.6, "acc": 6.0}}) is None
+    assert gps_of({}) is None
+
+
+def _yard(seed=3):
+    """A patio and the living room beside it: nearly the same Bluetooth, but
+    the patio has open sky. Invented coordinates."""
+    import random
+    rnd = random.Random(seed)
+    tx = [f"a0:b1:00:00:02:0{i}" for i in range(4)]
+    level = {"Patio": [-62, -70, -75, -80], "Living": [-60, -68, -77, -82]}
+    where = {"Patio": (-33.40000, -70.60000), "Living": (-33.40008, -70.60002)}
+
+    def walk(room, n=10, gps=True):
+        out = []
+        for _ in range(n):
+            scan = {"ble": [{"addr": a, "rssi": round(v + rnd.gauss(0, 6))} for a, v in zip(tx, level[room])]}
+            if gps:
+                lat, lon = where[room]
+                acc = rnd.uniform(4, 9) if room == "Patio" else rnd.uniform(18, 45)
+                err = (acc if room == "Patio" else 6) / 111_320.0
+                scan["gps"] = {"lat": lat + rnd.gauss(0, err), "lon": lon + rnd.gauss(0, err),
+                               "acc": acc, "age_ms": 500}
+            out.append(scan)
+        return out
+    return walk
+
+
+def test_open_sky_tells_the_patio_from_the_room_beside_it(tmp_path):
+    def accuracy(gps):
+        walk = _yard()
+        loc = Locator(tmp_path / f"l{gps}.json")
+        for room in ("Patio", "Living"):
+            for w in range(3):
+                for scan in walk(room, gps=gps):
+                    loc.add_fingerprint(room, scan, walk=f"{room}-{w}")
+        return loc.quality()["accuracy"]["table"]
+    without, with_gps = accuracy(False), accuracy(True)
+    assert with_gps >= 0.9 and with_gps > without
+
+
+def test_a_patio_listen_with_little_bluetooth_still_counts_when_the_fix_is_good(tmp_path):
+    loc = Locator(tmp_path / "locate.json")
+    loc.add_fingerprint("Patio", {"ble": [], "gps": {"lat": -33.4, "lon": -70.6, "acc": 5.0, "age_ms": 100}})
+    assert loc.rooms() == {"Patio": 1}
