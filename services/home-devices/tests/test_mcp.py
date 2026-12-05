@@ -143,6 +143,34 @@ def test_set_does_several_things_in_one_call(tmp_path):
     assert ha.calls == [("light", "turn_on", "light.oficina_tomi", {})]
 
 
+def test_a_device_that_does_not_answer_fails_only_its_own_item(tmp_path):
+    """2026-12-04: one WiZ bulb off the network raised ConnectionError out of
+    the `do` loop and none of the 28 identifies ran; past 20 the rest were
+    dropped without a word."""
+    reg, ha, app = setup(tmp_path)
+    reg.update("luz-paula", {"status": "active"})
+    real = ha.call_service
+
+    async def flaky(domain, service, entity_id, data):
+        if entity_id == "light.luz_paula":
+            raise ConnectionError("device at 192.0.2.7 did not answer")
+        await real(domain, service, entity_id, data)
+    ha.call_service = flaky
+
+    async def go():
+        async with TestClient(TestServer(app)) as c:
+            out, err = await call(c, "set", {"do": [{"device": "Luz Paula", "action": "on"},
+                                                    {"device": "Oficina Tomi", "action": "on"}]})
+            assert not err
+            assert "did not answer" in out["done"][0]["error"]
+            assert out["done"][1]["state"] == "on"
+            many = [{"device": "Oficina Tomi", "action": "on"}] * 22
+            out, err = await call(c, "set", {"do": many})
+            assert not err and len(out["done"]) == 20 and len(out["not_done"]) == 2
+            assert "another call" in out["note"]
+    asyncio.run(go())
+
+
 def test_find_and_set_take_a_room_as_people_say_it(tmp_path):
     async def scenario(c):
         out, _ = await call(c, "find", {"room": "Office"})

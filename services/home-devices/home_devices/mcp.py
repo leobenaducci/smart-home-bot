@@ -135,6 +135,9 @@ TOOLS = [
 ]
 
 
+MAX_DO = 20
+
+
 class McpServer:
     def __init__(self, app, token: str):
         self.app = app          # web.App: registry, ha, device_view
@@ -337,17 +340,27 @@ class McpServer:
             if not isinstance(do, list) or not all(isinstance(i, dict) for i in do):
                 raise control.ActionError("`do` is a list of {device|room|floor, action, value, rgb}")
             done = []
-            for item in do[:20]:
+            for item in do[:MAX_DO]:
+                asked = item.get("device") or item.get("room") or item.get("floor") or "?"
                 try:
                     out = await self._set_one(**{k: item.get(k) for k in
                                                  ("device", "room", "floor", "kind", "action", "value", "rgb")})
                     done.extend(out)
-                except control.ActionError as exc:
-                    asked = item.get("device") or item.get("room") or item.get("floor") or "?"
-                    done.append({"name": asked, "error": str(exc)})
+                # A bulb that does not answer is one item's failure, not the
+                # batch's: it raised ConnectionError past this loop and the
+                # other 27 identifies were never tried (2026-12-04), so the
+                # model sent the same 28 again.
+                except (control.ActionError, ConnectionError, TimeoutError) as exc:
+                    done.append({"name": asked, "error": str(exc) or type(exc).__name__})
             if all("error" in r for r in done):
                 raise control.ActionError("; ".join(r["error"] for r in done))
-            return {"done": done}
+            out = {"done": done}
+            if len(do) > MAX_DO:
+                # Said, not dropped: the rest were silently ignored before.
+                out["not_done"] = [i.get("device") or i.get("room") or i.get("floor") or "?"
+                                   for i in do[MAX_DO:]]
+                out["note"] = f"only {MAX_DO} actions per call: send the ones in not_done in another call"
+            return out
         return {"done": await self._set_one(device, room, floor, kind, action, value, rgb)}
 
     async def _set_one(self, device=None, room=None, floor=None, kind=None, action=None, value=None,
