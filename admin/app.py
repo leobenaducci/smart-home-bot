@@ -1041,8 +1041,6 @@ def member_env_suffix(member: str) -> str:
 MEMBER_SECRET_KEYS = [
     ("NANOBOT_API_SECRET_{S}", "generated"),
     ("PAPERLESS_API_TOKEN_{S}", "optional"),
-    # Their own account on the file share (the NAS), typed on their profile.
-    ("SHARE_SMB_PASSWORD_{S}", "optional"),
 ]
 
 
@@ -1319,7 +1317,6 @@ SECRET_IMPACT = {
 SECRET_PREFIX_IMPACT = {
     "NANOBOT_API_SECRET_USER_": ["nanobot", "home-core"],
     "PAPERLESS_API_TOKEN_USER_": ["nanobot"],
-    "SHARE_SMB_PASSWORD_USER_": ["home-core"],
     "HOMECORE_PROXY_TOKEN_USER_": ["nanobot"],
 }
 
@@ -2217,14 +2214,6 @@ def finance_token(member_id: str) -> tuple[str | None, str]:
         # `a:b` with login `c` and `a` with login `b:c` derive the same token.
         return None, "bad-secret"
     return hashlib.sha256(f"{secret}:{login}".encode()).hexdigest(), ""
-
-
-def share_user_of(cfg: dict, member_id: str) -> str:
-    """This person's account on the file share: their folder there."""
-    member = next((m for m in cfg.get("members") or []
-                   if str(m.get("id")) == str(member_id)), None) or {"id": member_id}
-    D = _deployer()
-    return D.share_folder(member) if D is not None else str(member_id)
 
 
 def paperless_username(cfg: dict, member_id: str) -> str:
@@ -5949,28 +5938,6 @@ def member_profile(member_id):
                   "ok" if ok else "error")
             return redirect(url_for("member_profile", member_id=member_id))
 
-        elif action == "share_password":
-            # The person's own account on the file share. Written as a secret
-            # and never shown again; an empty box with "forget" ticked removes
-            # it. The user name is not typed: it is their folder on the share.
-            key = f"SHARE_SMB_PASSWORD_{member_env_suffix(member_id)}"
-            value = request.form.get("share_password", "")
-            if request.form.get("forget"):
-                delete_secret(key)
-                why = "forgot"
-            elif not value:
-                why = "empty"
-            elif "\n" in value or "\r" in value:
-                why = "bad"
-            else:
-                set_secret(key, value)
-                why = "saved"
-            if why in ("saved", "forgot"):
-                note_pending(secret_impact(key))
-            flash(translator(f"admin.profile.share_{why}", locale=current_locale(cfg)),
-                  "ok" if why in ("saved", "forgot") else "error")
-            return redirect(url_for("member_profile", member_id=member_id))
-
         elif action == "finance_token":
             # Rendered, not redirected, and not stored: the same shape as the
             # secrets page's `reveal`. A POST, so the value is absent from the
@@ -6109,10 +6076,6 @@ def member_profile(member_id):
         locales=[{"code": c, "name": translator.name_of(c)} for c in translator.available],
         phone_code=phone_code,
         account=account,
-        # Their account on the file share: the user is their folder, the
-        # password is only ever reported as set or not.
-        share_user=share_user_of(cfg, member_id),
-        share_password_set=bool(get_secret(f"SHARE_SMB_PASSWORD_{member_env_suffix(member_id)}")),
         # The WhatsApp bridge, as it stands right now. Read on every render
         # rather than cached: a QR is valid for about a minute, and a cached one
         # is a code that scans and then fails.

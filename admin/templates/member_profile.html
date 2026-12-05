@@ -238,36 +238,6 @@
   </form>
 </div>
 
-{# Their own account on the file share. The user is their folder there, so it
-   is shown, not typed; the password is written as a secret and only ever
-   reported as set or not. #}
-<div class="card">
-  <h2>{{ t('admin.profile.heading_share') }}</h2>
-  <p class="intro">{{ t('admin.profile.share_intro') }}</p>
-  <form method="post" autocomplete="off">
-    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <input type="hidden" name="action" value="share_password">
-    <div class="row">
-      <div class="field">
-        <label for="share_user">{{ t('admin.profile.share_user') }}</label>
-        <input type="text" id="share_user" value="{{ share_user }}" readonly>
-      </div>
-      <div class="field">
-        <label for="share_password">{{ t('admin.profile.share_password') }}</label>
-        <input type="password" id="share_password" name="share_password" autocomplete="new-password"
-               placeholder="{% if share_password_set %}{{ t('admin.profile.share_password_keep') }}{% endif %}">
-        <p class="help">{% if share_password_set %}{{ t('admin.profile.share_is_set') }}{% else %}{{ t('admin.profile.share_not_set') }}{% endif %}</p>
-      </div>
-    </div>
-    <p class="stack">
-      <button type="submit">{{ t('common.save') }}</button>
-      {% if share_password_set %}
-        <button type="submit" name="forget" value="1" class="ghost">{{ t('admin.profile.share_forget') }}</button>
-      {% endif %}
-    </p>
-  </form>
-</div>
-
 <div class="card">
   <h2>{{ t('admin.profile.heading_actions') }}</h2>
   <p class="intro">{{ t('admin.profile.actions_intro') }}</p>

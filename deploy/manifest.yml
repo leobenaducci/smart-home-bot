@@ -420,7 +420,7 @@ services:
                  # Derived (derive_omp_password): what it presents to omp-serve.
                  OMP_PASSWORD]
       # Per-member, expanded from services.nanobot.members
-      per_member: ["NANOBOT_API_SECRET_{M}", "SHARE_SMB_PASSWORD_{M}"]
+      per_member: ["NANOBOT_API_SECRET_{M}"]
 
   admin:
     description: Local settings and service-enable page. Never exposed off the LAN.

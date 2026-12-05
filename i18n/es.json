@@ -2361,17 +2361,5 @@
   "devices.find_on_plan": "en el plano",
   "devices.find_not_placed": "todavía no está en el plano",
   "devices.find_place": "Ubicarla",
-  "devices.find_move": "Moverla",
-  "admin.profile.heading_share": "Archivos compartidos (NAS)",
-  "admin.profile.share_intro": "Su propia cuenta en el NAS. Archivos abre el NAS como esta persona con ella.",
-  "admin.profile.share_user": "Usuario",
-  "admin.profile.share_password": "Contraseña",
-  "admin.profile.share_password_keep": "(sin cambios)",
-  "admin.profile.share_is_set": "Guardada. No se vuelve a mostrar; escribí una nueva para reemplazarla.",
-  "admin.profile.share_not_set": "Todavía no está puesta.",
-  "admin.profile.share_forget": "Olvidarla",
-  "admin.profile.share_saved": "Contraseña del NAS guardada. Desplegá el portal para usarla.",
-  "admin.profile.share_forgot": "Contraseña del NAS olvidada.",
-  "admin.profile.share_empty": "Primero escribí la contraseña.",
-  "admin.profile.share_bad": "Una contraseña no puede tener saltos de línea."
+  "devices.find_move": "Moverla"
 }

@@ -2359,17 +2359,5 @@
   "devices.find_on_plan": "on the plan",
   "devices.find_not_placed": "not on the plan yet",
   "devices.find_place": "Place it",
-  "devices.find_move": "Move it",
-  "admin.profile.heading_share": "File share (NAS)",
-  "admin.profile.share_intro": "Their own account on the file share. Archivos opens the share as them with it.",
-  "admin.profile.share_user": "User",
-  "admin.profile.share_password": "Password",
-  "admin.profile.share_password_keep": "(unchanged)",
-  "admin.profile.share_is_set": "Saved. It is never shown again; type a new one to replace it.",
-  "admin.profile.share_not_set": "Not set yet.",
-  "admin.profile.share_forget": "Forget it",
-  "admin.profile.share_saved": "File share password saved. Deploy the portal to use it.",
-  "admin.profile.share_forgot": "File share password forgotten.",
-  "admin.profile.share_empty": "Type the password first.",
-  "admin.profile.share_bad": "A password cannot contain a line break."
+  "devices.find_move": "Move it"
 }
