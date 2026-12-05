@@ -203,12 +203,17 @@ class App:
         if room not in self._room_names():
             return web.json_response({"error": f"no room called '{room}'"}, status=400)
         try:
-            out = self.locator.add_fingerprint(room, body.get("scan") or {}, by=request["user"])
+            out = self.locator.add_fingerprint(room, body.get("scan") or {}, by=request["user"],
+                                               walk=body.get("walk") or "")
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
         # What this spot is now taken for, so the page can say whether it agrees.
         out["now"] = self.locator.locate(body.get("scan") or {}, record=False)
         return web.json_response(out)
+
+    async def locate_quality(self, request):
+        """How well each room is told apart, by leaving one walk out at a time."""
+        return web.json_response(self.locator.quality())
 
     async def locate_forget(self, request):
         room = request.query.get("room", "")
@@ -416,6 +421,7 @@ class App:
             web.get("/api/locate", self.locate_status),
             web.post("/api/locate", self.locate),
             web.post("/api/locate/fingerprints", self.locate_learn),
+            web.get("/api/locate/quality", self.locate_quality),
             web.delete("/api/locate/fingerprints", self.locate_forget),
             web.post("/api/locate/tags", self.tag_add),
             web.delete("/api/locate/tags/{tag_id}", self.tag_remove),

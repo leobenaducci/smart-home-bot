@@ -27,7 +27,7 @@ from pathlib import Path
 
 MISSING = -100.0          # a transmitter one side heard and the other did not
 FLOOR = -95               # weaker than this is noise, not evidence
-MAX_SAMPLES_PER_ROOM = 40
+MAX_SAMPLES_PER_ROOM = 80  # a walk is about ten; this keeps the last several walks
 K = 3                     # nearest fingerprints that vote
 TAG_KINDS = ("pet", "person", "thing")
 
@@ -114,10 +114,122 @@ def distance(a: dict[str, float], b: dict[str, float], known: set[str]) -> float
     return math.sqrt(sum((a.get(k, MISSING) - b.get(k, MISSING)) ** 2 for k in keys) / len(keys))
 
 
+def _radios(sig: dict) -> set[str]:
+    return {k.split(":", 1)[0] + ":" for k in sig}
+
+
+def knn_rank(sig: dict, fps: list[dict]) -> tuple[list[tuple[str, float]], str]:
+    """Nearest fingerprints vote: (rooms with their share, confidence)."""
+    known = {k for f in fps for k in f["sig"]}
+    near = sorted(((distance(sig, f["sig"], known), f["room"]) for f in fps), key=lambda x: x[0])
+    near = [(d, r) for d, r in near if math.isfinite(d)][:K]
+    votes: dict[str, float] = {}
+    for d, r in near:
+        votes[r] = votes.get(r, 0.0) + 1.0 / (1.0 + d)
+    ranked = sorted(votes.items(), key=lambda x: -x[1])
+    if not ranked:
+        return [], "none"
+    total = sum(v for _, v in ranked)
+    share, best_d = ranked[0][1] / total, near[0][0]
+    # Sure: the nearest fingerprints agree and are close. A scan far from
+    # every fingerprint is a room nobody calibrated, whatever the vote says.
+    if best_d > 22:
+        conf = "low"
+    elif share >= 0.8 and best_d <= 12:
+        conf = "high"
+    elif share >= 0.6:
+        conf = "medium"
+    else:
+        conf = "low"
+    return [(r, v / total) for r, v in ranked], conf
+
+
+# The table: per room, per transmitter, how often it is heard there and how
+# loud, with how much that varies. Built from every sample of every walk, so a
+# room is described by its spread rather than by one spot in it -- one listen
+# in a room differed from another in the same room by more than from the room
+# next door, which is what a single snapshot per room cannot survive.
+TABLE_MIN_SPREAD = 4.0     # dB: a transmitter heard steadily still wobbles this much
+TABLE_UNSEEN_MEAN = -95.0  # a transmitter a room never heard: if heard, it is faint
+TABLE_UNSEEN_SPREAD = 8.0
+TABLE_WORST = -10.0        # one transmitter cannot outvote all the others
+
+
+def build_table(fps: list[dict]) -> dict:
+    keys_seen: dict[str, int] = {}
+    for f in fps:
+        for k in f["sig"]:
+            keys_seen[k] = keys_seen.get(k, 0) + 1
+    # Heard in one sample only: a passing phone or a rotating address.
+    useful = {k for k, n in keys_seen.items() if n >= 2}
+    rooms: dict[str, dict] = {}
+    for f in fps:
+        r = rooms.setdefault(f["room"], {"n": 0, "radio_n": {}, "vals": {}})
+        r["n"] += 1
+        for radio in _radios(f["sig"]):
+            r["radio_n"][radio] = r["radio_n"].get(radio, 0) + 1
+        for k, v in f["sig"].items():
+            if k in useful:
+                r["vals"].setdefault(k, []).append(v)
+    for r in rooms.values():
+        stats = {}
+        for k, vals in r["vals"].items():
+            mu = sum(vals) / len(vals)
+            var = sum((v - mu) ** 2 for v in vals) / len(vals)
+            stats[k] = (len(vals), mu, math.sqrt(var + TABLE_MIN_SPREAD ** 2))
+        r["stats"] = stats
+        del r["vals"]
+    return {"useful": useful, "rooms": rooms}
+
+
+def _logpdf(x: float, mu: float, sd: float) -> float:
+    return -0.5 * ((x - mu) / sd) ** 2 - math.log(sd * math.sqrt(2 * math.pi))
+
+
+def table_rank(sig: dict, table: dict) -> tuple[list[tuple[str, float]], str]:
+    """Each room's table scores the scan: (rooms with their share, confidence)."""
+    used = _radios(sig)
+    scores: dict[str, float] = {}
+    for room, r in table["rooms"].items():
+        total, n_keys = 0.0, 0
+        for k in table["useful"]:
+            radio = k.split(":", 1)[0] + ":"
+            n_radio = r["radio_n"].get(radio, 0)
+            if radio not in used or not n_radio:
+                continue    # a radio one side did not listen with says nothing
+            count, mu, sd = r["stats"].get(k, (0, TABLE_UNSEEN_MEAN, TABLE_UNSEEN_SPREAD))
+            p = (count + 0.5) / (n_radio + 1.0)
+            if k in sig:
+                ll = math.log(p) + max(TABLE_WORST, _logpdf(sig[k], mu, sd) - _logpdf(mu, mu, sd))
+            else:
+                ll = math.log(1.0 - p) if p < 1 else math.log(0.5 / (n_radio + 1.0))
+            total += ll
+            n_keys += 1
+        if n_keys:
+            scores[room] = total / n_keys      # per transmitter, so rooms compare fairly
+    if not scores:
+        return [], "none"
+    best = max(scores.values())
+    weights = {r: math.exp(4.0 * (v - best)) for r, v in scores.items()}
+    total = sum(weights.values())
+    ranked = sorted(((r, w / total) for r, w in weights.items()), key=lambda x: -x[1])
+    share = ranked[0][1]
+    if best < -3.0:
+        conf = "low"            # nothing here looks like any room learned
+    elif share >= 0.75:
+        conf = "high"
+    elif share >= 0.5:
+        conf = "medium"
+    else:
+        conf = "low"
+    return ranked, conf
+
+
 class Locator:
     def __init__(self, path: Path):
         self.path = Path(path)
         self._lock = threading.Lock()
+        self._quality = None     # (fingerprint count, last change) -> the evaluation
         self.doc = {"fingerprints": [], "tags": [], "sightings": {}}
         if self.path.exists():
             try:
@@ -131,7 +243,7 @@ class Locator:
         tmp.replace(self.path)
 
     # --- calibration --------------------------------------------------------
-    def add_fingerprint(self, room: str, scan: dict, by: str = "") -> dict:
+    def add_fingerprint(self, room: str, scan: dict, by: str = "", walk: str = "") -> dict:
         room = str(room or "").strip()[:80]
         if not room:
             raise ValueError("name the room")
@@ -140,7 +252,11 @@ class Locator:
             raise ValueError("the phone heard almost nothing here; try again, or with Bluetooth on")
         with self._lock:
             fps = self.doc["fingerprints"]
-            fps.append({"room": room, "sig": sig, "at": time.time(), "by": by})
+            fp = {"room": room, "sig": sig, "at": time.time(), "by": by}
+            walk = re.sub(r"[^A-Za-z0-9_-]", "", str(walk or ""))[:40]
+            if walk:
+                fp["walk"] = walk     # one walk around the room; evaluated together
+            fps.append(fp)
             mine = [f for f in fps if f["room"] == room]
             if len(mine) > MAX_SAMPLES_PER_ROOM:       # the oldest of that room goes
                 fps.remove(mine[0])
@@ -166,30 +282,12 @@ class Locator:
         fps = self.doc["fingerprints"]
         out: dict = {"room": None, "confidence": "none", "candidates": [], "heard": len(sig), "tags": []}
         if fps and sig:
-            known = {k for f in fps for k in f["sig"]}
-            near = sorted(((distance(sig, f["sig"], known), f["room"]) for f in fps), key=lambda x: x[0])
-            near = [(d, r) for d, r in near if math.isfinite(d)][:K]
-            votes: dict[str, float] = {}
-            for d, r in near:
-                votes[r] = votes.get(r, 0.0) + 1.0 / (1.0 + d)
-            ranked = sorted(votes.items(), key=lambda x: -x[1])
+            method = self.quality()["method"]
+            ranked, conf = (table_rank(sig, build_table(fps)) if method == "table"
+                            else knn_rank(sig, fps))
             if ranked:
-                total = sum(v for _, v in ranked)
-                share = ranked[0][1] / total
-                best_d = near[0][0]
-                # Sure: the nearest fingerprints agree and are close. A scan far
-                # from every fingerprint is a room nobody calibrated, whatever
-                # the vote says.
-                if best_d > 22:
-                    conf = "low"
-                elif share >= 0.8 and best_d <= 12:
-                    conf = "high"
-                elif share >= 0.6:
-                    conf = "medium"
-                else:
-                    conf = "low"
-                out.update(room=ranked[0][0], confidence=conf,
-                           candidates=[{"room": r, "share": round(v / total, 2)} for r, v in ranked])
+                out.update(room=ranked[0][0], confidence=conf, method=method,
+                           candidates=[{"room": r, "share": round(v, 2)} for r, v in ranked])
         # Tags heard in this scan, with the room this phone is in (when known).
         heard = []
         for t in self.doc["tags"]:
@@ -204,6 +302,65 @@ class Locator:
                 self._save()
         out["tags"] = heard
         return out
+
+    # --- how well the rooms are told apart -----------------------------------
+    def quality(self) -> dict:
+        """Leave one walk out at a time, place its samples with what is left,
+        and count how often each method gets the room right.
+
+        A walk is evaluated as a whole because its samples are taken seconds
+        apart and resemble each other: leaving out one sample of a walk would
+        grade the model on what it had just been shown. A sample from before
+        walks existed is its own walk. A room with a single walk cannot be
+        graded -- leaving it out leaves nothing of that room -- and says so.
+
+        Cached until the fingerprints change; `method` is what locate() uses.
+        """
+        fps = self.doc["fingerprints"]
+        stamp = (len(fps), max((f["at"] for f in fps), default=0))
+        if self._quality and self._quality[0] == stamp:
+            return self._quality[1]
+        groups: dict[str, list[dict]] = {}
+        for i, f in enumerate(fps):
+            groups.setdefault(f.get("walk") or f"single-{i}", []).append(f)
+        walks_of: dict[str, set] = {}
+        for g, members in groups.items():
+            walks_of.setdefault(members[0]["room"], set()).add(g)
+        per_room: dict[str, dict] = {r: {"walks": len(w), "samples": 0, "right": {"knn": 0, "table": 0},
+                                         "tested": 0, "confused_with": {}} for r, w in walks_of.items()}
+        for f in fps:
+            per_room[f["room"]]["samples"] += 1
+        right = {"knn": 0, "table": 0}
+        tested = 0
+        for g, members in groups.items():
+            room = members[0]["room"]
+            if len(walks_of[room]) < 2:
+                continue
+            rest = [f for f in fps if f not in members]
+            table = build_table(rest)
+            for f in members:
+                tested += 1
+                per_room[room]["tested"] += 1
+                for method, ranked in (("knn", knn_rank(f["sig"], rest)[0]),
+                                       ("table", table_rank(f["sig"], table)[0])):
+                    guess = ranked[0][0] if ranked else None
+                    if guess == room:
+                        right[method] += 1
+                        per_room[room]["right"][method] += 1
+                    elif method == "table" and guess:
+                        c = per_room[room]["confused_with"]
+                        c[guess] = c.get(guess, 0) + 1
+        method = "table" if tested and right["table"] >= right["knn"] else "knn"
+        rooms_out = {}
+        for r, q in per_room.items():
+            rooms_out[r] = {"walks": q["walks"], "samples": q["samples"],
+                            "accuracy": round(q["right"][method] / q["tested"], 2) if q["tested"] else None,
+                            "confused_with": sorted(q["confused_with"], key=lambda x: -q["confused_with"][x])[:2]}
+        result = {"method": method, "tested": tested,
+                  "accuracy": {m: round(v / tested, 2) for m, v in right.items()} if tested else None,
+                  "rooms": rooms_out}
+        self._quality = (stamp, result)
+        return result
 
     # --- tags ---------------------------------------------------------------
     def add_tag(self, name: str, key: str, kind: str = "pet") -> dict:

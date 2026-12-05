@@ -111,3 +111,63 @@ def test_a_listen_without_wifi_is_compared_on_bluetooth_alone():
     room = {f"ble:{TV}": -50.0, f"wifi:{AP}": -60.0}
     no_wifi = {f"ble:{TV}": -50.0}
     assert distance(no_wifi, room, set(room)) == 0.0
+
+
+def _house(seed=7):
+    """Three neighbouring rooms, six fixed transmitters, readings that wobble
+    as you walk -- by more than the difference between two of the rooms."""
+    import random
+    rnd = random.Random(seed)
+    tx = [f"a0:b1:00:00:01:0{i}" for i in range(6)]
+    level = {"Oficina": [-50, -65, -80, -88, -70, -92],
+             "Bodega":  [-60, -58, -78, -86, -72, -90],
+             "Living":  [-85, -82, -55, -60, -75, -70]}
+
+    def walk(room, n=10):
+        out = []
+        for _ in range(n):
+            ble = [{"addr": a, "rssi": round(v + rnd.gauss(0, 7))}
+                   for a, v in zip(tx, level[room]) if v + rnd.gauss(0, 7) > -93]
+            out.append({"ble": ble})
+        return out
+    return walk
+
+
+def test_walks_are_graded_by_leaving_a_whole_walk_out(tmp_path):
+    walk = _house()
+    loc = Locator(tmp_path / "locate.json")
+    for room in ("Oficina", "Bodega", "Living"):
+        for w in range(3):
+            for scan in walk(room):
+                loc.add_fingerprint(room, scan, walk=f"{room}-{w}")
+    loc.add_fingerprint("Cocina", walk("Living", 1)[0], walk="only-one")
+    q = loc.quality()
+    assert q["rooms"]["Oficina"]["walks"] == 3 and q["rooms"]["Oficina"]["samples"] == 30
+    assert q["rooms"]["Cocina"]["accuracy"] is None          # one walk cannot be graded
+    assert q["tested"] == 90
+    # The table copes with the spread at least as well as the nearest match,
+    # and is what locate() then uses.
+    assert q["accuracy"]["table"] >= q["accuracy"]["knn"] and q["method"] == "table"
+    assert q["accuracy"]["table"] >= 0.8
+    out = loc.locate(walk("Living", 1)[0], record=False)
+    assert out["room"] == "Living" and out["method"] == "table"
+
+
+def test_the_table_ignores_a_transmitter_heard_once():
+    from home_devices.locate import build_table
+    fps = [{"room": "A", "sig": {"ble:a0:b1:00:00:00:01": -50.0, "ble:a0:b1:00:00:00:99": -40.0}},
+           {"room": "A", "sig": {"ble:a0:b1:00:00:00:01": -52.0}}]
+    assert build_table(fps)["useful"] == {"ble:a0:b1:00:00:00:01"}
+
+
+def test_the_quality_is_recomputed_only_when_the_fingerprints_change(tmp_path):
+    walk = _house()
+    loc = Locator(tmp_path / "locate.json")
+    for room in ("Oficina", "Living"):
+        for w in range(2):
+            for scan in walk(room, 3):
+                loc.add_fingerprint(room, scan, walk=f"{room}-{w}")
+    first = loc.quality()
+    assert loc.quality() is first
+    loc.add_fingerprint("Oficina", walk("Oficina", 1)[0], walk="Oficina-9")
+    assert loc.quality() is not first

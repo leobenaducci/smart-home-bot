@@ -24,14 +24,29 @@ function nearbyScan(ms) {
   });
 }
 
-const loc = { rooms: [], calibrated: {}, tags: [], busy: false };
+const loc = { rooms: [], calibrated: {}, tags: [], busy: false, quality: null, stop: false };
+const WALK_SAMPLES = 10;        // about forty seconds: a 3 s listen each, plus the post
 
 function confText(c) { return t('devices.locate_conf_' + (c || 'none')); }
 
 async function locLoad() {
-  const r = await api('api/locate');
+  const [r, q] = await Promise.all([api('api/locate'), api('api/locate/quality').catch(() => null)]);
   Object.assign(loc, r);
+  loc.quality = q;
   locRender();
+}
+
+// One room's line: how much was learned there, and how well it is told apart
+// from the rest when one of its walks is left out.
+function roomLine(room, n) {
+  const q = loc.quality && loc.quality.rooms && loc.quality.rooms[room];
+  const walks = q ? q.walks : 1;
+  let line = t('devices.locate_room_walks', { room, walks, n });
+  if (!q || q.accuracy === null || q.accuracy === undefined) return line + ' · ' + t('devices.locate_needs_walk');
+  line += ' · ' + t('devices.locate_room_right', { pct: Math.round(q.accuracy * 100) });
+  if (q.accuracy < 0.8 && q.confused_with && q.confused_with.length)
+    line += ' · ' + t('devices.locate_confused', { other: q.confused_with.join(', ') });
+  return line;
 }
 
 function locRender() {
@@ -44,7 +59,9 @@ function locRender() {
   list.replaceChildren(...done.map(([room, n]) => {
     const row = document.createElement('div'); row.className = 'loc-row';
     const label = document.createElement('span');
-    label.textContent = t('devices.locate_room_samples', { room, n });
+    label.textContent = roomLine(room, n);
+    const q = loc.quality && loc.quality.rooms && loc.quality.rooms[room];
+    if (q && q.accuracy !== null && q.accuracy !== undefined) row.classList.add(q.accuracy >= 0.8 ? 'loc-good' : 'loc-weak');
     const forget = document.createElement('button');
     forget.textContent = t('devices.locate_forget');
     forget.addEventListener('click', async () => {
@@ -82,22 +99,45 @@ function say(text) { document.getElementById('loc-status').textContent = text; }
 async function guarded(fn) {
   if (loc.busy) return;
   loc.busy = true;
-  document.querySelectorAll('#locate-section button').forEach(b => { b.disabled = true; });
+  document.querySelectorAll('#locate-section button:not(#loc-stop)').forEach(b => { b.disabled = true; });
   try { await fn(); } catch (e) { say(e.message); }
   loc.busy = false;
   document.querySelectorAll('#locate-section button').forEach(b => { b.disabled = false; });
 }
 
+// A walk around the room: a short listen every few seconds while the person
+// moves, each saved under one walk id. A room is its spread, not one spot in it.
+// Wi-Fi refreshes only every half minute or so on Android; the listens in
+// between count on Bluetooth alone (the house drops the stale Wi-Fi).
 async function learnHere() {
   const room = document.getElementById('loc-room').value;
   if (!room) return;
-  say(t('devices.locate_listening'));
-  const scan = await nearbyScan(3500);
-  if (scan.bt === 'off') { say(t('devices.locate_bt_off')); return; }
-  const r = await api('api/locate/fingerprints', { method: 'POST', body: JSON.stringify({ room, scan }) });
-  const now = r.now && r.now.room ? `${r.now.room}, ${confText(r.now.confidence)}` : t('devices.locate_unknown_room');
-  say(t('devices.locate_learned', { room, heard: r.heard, n: r.samples, now }));
-  locLoad();
+  const walk = 'w' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+  const bar = document.getElementById('loc-progress');
+  const stop = document.getElementById('loc-stop');
+  loc.stop = false;
+  bar.value = 0; bar.max = WALK_SAMPLES; bar.hidden = false; stop.hidden = false;
+  let saved = 0, failed = 0, last = null;
+  try {
+    for (let i = 0; i < WALK_SAMPLES && !loc.stop; i++) {
+      say(t('devices.locate_walking', { room, i: i + 1, n: WALK_SAMPLES }));
+      const scan = await nearbyScan(3000);
+      if (scan.bt === 'off') { say(t('devices.locate_bt_off')); return; }
+      try {
+        last = await api('api/locate/fingerprints', { method: 'POST', body: JSON.stringify({ room, scan, walk }) });
+        saved++;
+      } catch (e) {
+        if (++failed > 3) throw e;           // heard almost nothing, again and again
+      }
+      bar.value = i + 1;
+    }
+  } finally {
+    bar.hidden = true; stop.hidden = true;
+  }
+  if (!saved) { say(t('devices.locate_walk_empty')); return; }
+  await locLoad();
+  const q = loc.quality && loc.quality.rooms && loc.quality.rooms[room];
+  say(t('devices.locate_walk_done', { room, n: saved, walks: q ? q.walks : 1 }));
 }
 
 async function whereAmI() {
@@ -137,6 +177,7 @@ window.locateStart = async () => {
   document.getElementById('loc-controls').hidden = !app;
   document.getElementById('loc-here').addEventListener('click', () => guarded(learnHere));
   document.getElementById('loc-where').addEventListener('click', () => guarded(whereAmI));
+  document.getElementById('loc-stop').addEventListener('click', () => { loc.stop = true; });
   document.getElementById('loc-tag-add').addEventListener('click', () => guarded(addTag));
   sec.hidden = false;
   await locLoad();
