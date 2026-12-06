@@ -78,16 +78,21 @@ class NearbyScanner(private val ctx: Context) {
     }
 
     @SuppressLint("MissingPermission")   // the caller holds the permissions (MainActivity.nearbyPerms)
-    fun scan(ms: Long, done: (JSONObject) -> Unit) {
+    /**
+     * [withFix] false is the background listen (HomeRoomWorker): no GPS at
+     * all -- indoors it says nothing about the room, and a high-accuracy fix
+     * every fifteen minutes is the one part of this that costs real battery.
+     */
+    fun scan(ms: Long, withFix: Boolean = true, done: (JSONObject) -> Unit) {
         val heard = LinkedHashMap<String, JSONObject>()
         // A location fix alongside: outside, GPS tells the patio from the
         // street; inside it is tens of metres off, and its accuracy says so --
         // which is itself a hint of being indoors. Asked once per listen, never
         // in the background; whatever has arrived when the listen ends is sent.
         var fix: Location? = null
-        keepWarm(ctx)
+        if (withFix) keepWarm(ctx)
         val cancel = CancellationTokenSource()
-        try {
+        if (withFix) try {
             val fused = LocationServices.getFusedLocationProviderClient(ctx)
             fused.lastLocation.addOnSuccessListener { l -> if (l != null && fix == null) fix = l }
             fused.getCurrentLocation(
@@ -143,7 +148,7 @@ class NearbyScanner(private val ctx: Context) {
             } catch (_: SecurityException) {}
             out.put("wifi", nets)
             cancel.cancel()
-            freshest(fix, latest)?.let { l ->
+            (if (withFix) freshest(fix, latest) else null)?.let { l ->
                 val ageMs = (SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000
                 out.put("gps", JSONObject().put("lat", l.latitude).put("lon", l.longitude)
                     .put("acc", l.accuracy.toDouble()).put("age_ms", ageMs))

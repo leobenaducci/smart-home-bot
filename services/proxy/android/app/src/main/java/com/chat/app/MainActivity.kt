@@ -353,6 +353,8 @@ class MainActivity : FragmentActivity() {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ ->
         pendingNearby?.let { (ms, cb) -> pendingNearby = null; runNearby(ms, cb) }
+        // Bluetooth was the permission the background room listen lacked.
+        com.chat.app.nearby.HomeRoomWorker.schedule(applicationContext)
     }
 
     private fun nearbyPerms(): List<String> =
@@ -1088,6 +1090,9 @@ class MainActivity : FragmentActivity() {
         // it may still be unanswered. enqueueUniquePeriodicWork(KEEP) makes it
         // idempotent, so opening the app does not push the next run out.
         LocationPingWorker.schedule(applicationContext)
+        // The room listen for the floor plan, behind its own permissions
+        // (Bluetooth too); a no-op until they are granted.
+        com.chat.app.nearby.HomeRoomWorker.schedule(applicationContext)
     }
 
     // ---------------------------------------------------------------------
