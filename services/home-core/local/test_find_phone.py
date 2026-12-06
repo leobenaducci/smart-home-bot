@@ -82,6 +82,9 @@ try:
     check("the phone is told to look, with a beacon id", user == MEMBER and tag == "phone_find"
           and extra["uuid"] == A.FIND_BEACON_UUID and 1 <= extra["minor"] <= 65535, extra)
     check("the finder gets the map link", body["url"] == f"/home-devices/?find={extra['token']}#map", body)
+    check("and the meter card for the chat", body["card"] == f":::find\nsearch: {extra['token']}\n:::", body)
+    check("which a push or a notification never shows raw",
+          A._strip_ui_blocks("En la Oficina.\n\n" + body["card"]) == "En la Oficina.", A._strip_ui_blocks(body["card"]))
     check("and is told when the phone has not answered", "note" in body and "room" not in body, body)
     check("it lasts five minutes", abs(body["until"] - time.time() - A.FIND_PHONE_S) < 5, body)
     if finder:

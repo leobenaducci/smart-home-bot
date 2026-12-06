@@ -146,6 +146,22 @@ class NearbyScanner(private val ctx: Context) {
                         .put("age_ms", ageMs))
                 }
             } catch (_: SecurityException) {}
+            // The access point this phone is connected to, read without a scan:
+            // live even on a locked phone, which gets no Bluetooth and only the
+            // throttled, stale scan results -- a lost phone in a drawer answered
+            // a whole search with nothing the house could place (2026-12-06).
+            // It replaces a scan's older copy of the same access point.
+            try {
+                @Suppress("DEPRECATION") val info = wifi?.connectionInfo
+                val bssid = info?.bssid
+                if (info != null && bssid != null && bssid != "02:00:00:00:00:00" && info.rssi > -127) {
+                    for (i in nets.length() - 1 downTo 0) {
+                        if (nets.optJSONObject(i)?.optString("bssid").equals(bssid, ignoreCase = true)) nets.remove(i)
+                    }
+                    nets.put(JSONObject().put("bssid", bssid).put("ssid", (info.ssid ?: "").trim('"'))
+                        .put("rssi", info.rssi).put("age_ms", 0).put("connected", true))
+                }
+            } catch (_: Exception) {}
             out.put("wifi", nets)
             cancel.cancel()
             (if (withFix) freshest(fix, latest) else null)?.let { l ->

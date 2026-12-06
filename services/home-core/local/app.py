@@ -2496,6 +2496,7 @@ _ASK_BLOCK_RE = re.compile(r'^[ \t]*:::ask[ \t]*\n([\s\S]*?)\n[ \t]*:::[ \t]*$',
 # ":::si-no" is the whole reason this exists rather than only the client knowing.
 _SINO_BLOCK_RE = re.compile(r'^[ \t]*:::si-?no[ \t]*\n?([\s\S]*?)\n?[ \t]*:::[ \t]*$', re.MULTILINE)
 _GOTO_BLOCK_RE = re.compile(r'^[ \t]*:::goto[ \t]*\n[\s\S]*?\n[ \t]*:::[ \t]*$', re.MULTILINE)
+_FIND_BLOCK_RE = re.compile(r'^[ \t]*:::find[ \t]*\n[\s\S]*?\n[ \t]*:::[ \t]*$', re.MULTILINE)
 _ASK_Q_RE = re.compile(r'^\s*(?:q|pregunta|question)\s*:\s*(.+?)\s*$', re.MULTILINE | re.IGNORECASE)
 
 
@@ -2518,7 +2519,7 @@ def _strip_ui_blocks(text):
         first = next((ln.strip() for ln in body.split('\n') if ln.strip()), '')
         return first
 
-    out = _GOTO_BLOCK_RE.sub('', _SINO_BLOCK_RE.sub(_sino, _ASK_BLOCK_RE.sub(_ask, text)))
+    out = _FIND_BLOCK_RE.sub('', _GOTO_BLOCK_RE.sub('', _SINO_BLOCK_RE.sub(_sino, _ASK_BLOCK_RE.sub(_ask, text))))
     return re.sub(r'\n{3,}', '\n\n', out).strip()
 
 
@@ -18474,7 +18475,10 @@ def geo_find_phone():
         _geo_notify_watched(me, target, 'locate')
     fix = _find_first_fix(tok, me) if data.get('wait', True) else None
     out = {'ok': True, 'user': target, 'name': _tasks_display_name(target), 'until': until,
-           'url': f'/home-devices/?find={tok}#map'}
+           'url': f'/home-devices/?find={tok}#map',
+           # The meter, in the chat itself (the `:::find` card): Alfred pastes it
+           # after saying where the phone is.
+           'card': f':::find\nsearch: {tok}\n:::'}
     if fix and fix.get('room'):
         out.update(room=fix.get('room'), confidence=fix.get('confidence'), age_s=fix.get('age_s'))
     else:

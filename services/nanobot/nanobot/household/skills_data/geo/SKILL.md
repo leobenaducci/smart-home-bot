@@ -92,13 +92,15 @@ admins only: `target_user` is who arrives, `notify_user` who gets told.
   phone". `stop_ring` quiets it.
 - `find_phone` -- **which room of the house** a phone is in, for "where is my
   phone / Mora's phone in the house", "I lost my phone at home". The phone
-  listens and answers in ~10 s with `room`; say the room and give the `url`
-  as a link ("abrí el mapa para buscarlo"): it opens the floor plan with the
-  phone and the asker on it and a meter that rises as they walk toward it, and
-  it keeps looking for five minutes. No `room` but `last_seen`: give its last
-  known room and how long ago ("la última vez estaba en la Oficina, hace 70
-  min") -- never just "it does not answer". Neither: say it has not answered
-  yet. Always give the link, and offer `ring_phone` alongside.
+  listens and answers in ~10 s. **Lead with where it is**: `room` ("está en la
+  Oficina"); without it, `last_seen` ("la última vez estaba en la Oficina,
+  hace 70 min"); only with neither, that it has not answered yet -- never just
+  "it does not answer". Then paste `card` **verbatim on its own line**: it is a
+  meter in the chat that rises as they walk toward the phone, for five
+  minutes, and shows its room as it comes in. `url` opens the same on the
+  floor plan, for whoever asks for the map. Offer `ring_phone` alongside.
+  Call it **once**: it takes ~15 s, and asking again while it runs is the same
+  search.
 
 ```json
 {"skill": "geo", "action": "get_location", "target_user": "user4"}
