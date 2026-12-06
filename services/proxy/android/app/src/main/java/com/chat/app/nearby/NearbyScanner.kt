@@ -83,7 +83,7 @@ class NearbyScanner(private val ctx: Context) {
      * all -- indoors it says nothing about the room, and a high-accuracy fix
      * every fifteen minutes is the one part of this that costs real battery.
      */
-    fun scan(ms: Long, withFix: Boolean = true, done: (JSONObject) -> Unit) {
+    fun scan(ms: Long, withFix: Boolean = true, withConnected: Boolean = false, done: (JSONObject) -> Unit) {
         val heard = LinkedHashMap<String, JSONObject>()
         // A location fix alongside: outside, GPS tells the patio from the
         // street; inside it is tens of metres off, and its accuracy says so --
@@ -146,12 +146,14 @@ class NearbyScanner(private val ctx: Context) {
                         .put("age_ms", ageMs))
                 }
             } catch (_: SecurityException) {}
-            // The access point this phone is connected to, read without a scan:
+            // [withConnected]: the access point this phone is connected to, read without a scan:
             // live even on a locked phone, which gets no Bluetooth and only the
             // throttled, stale scan results -- a lost phone in a drawer answered
             // a whole search with nothing the house could place (2026-12-06).
             // It replaces a scan's older copy of the same access point.
-            try {
+            // Only while this phone is being looked for (PhoneFinder): the
+            // household asked for it when it is required, not on every listen.
+            if (withConnected) try {
                 @Suppress("DEPRECATION") val info = wifi?.connectionInfo
                 val bssid = info?.bssid
                 if (info != null && bssid != null && bssid != "02:00:00:00:00:00" && info.rssi > -127) {

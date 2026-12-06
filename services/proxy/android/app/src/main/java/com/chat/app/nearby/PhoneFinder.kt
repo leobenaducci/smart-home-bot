@@ -130,7 +130,7 @@ object PhoneFinder {
         if (cookie.isNullOrBlank()) return
         val done = CountDownLatch(1)
         var scan: JSONObject? = null
-        NearbyScanner(ctx).scan(LISTEN_MS, withFix = false) { scan = it; done.countDown() }
+        NearbyScanner(ctx).scan(LISTEN_MS, withFix = false, withConnected = true) { scan = it; done.countDown() }
         if (!done.await(LISTEN_MS + 5_000, TimeUnit.MILLISECONDS)) return
         val heard = scan ?: return
         val body = JSONObject().put("scan", heard).toString().toRequestBody("application/json".toMediaType())
