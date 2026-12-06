@@ -10559,18 +10559,21 @@ def _opencode_recover_once():
     try:
         # Only sessions made on the opencode now installed: another's ids mean
         # nothing to this one, or worse, name something it migrated.
-        rows = conn.execute('SELECT chat_id, session_id, directory FROM sessions '
-                            'WHERE created > ? AND api = ?',
-                            (int(time.time()) - OPENCODE_RECOVER_DAYS * 86400,
-                             OPENCODE_API)).fetchall()
+        rows = conn.execute('SELECT chat_id, session_id, directory FROM sessions WHERE api = ?',
+                            (OPENCODE_API,)).fetchall()
     finally:
         conn.close()
+    # Recent by the day the conversation was last *written* (the key's day,
+    # which _opencode_carry moves forward), not by when its session was made:
+    # a conversation started on 2026-11-27 and still going on 2026-12-06 was
+    # skipped, and a portal restart mid-turn lost the Programmer's answer.
+    since = (datetime.now(TASKS_TZ) - timedelta(days=OPENCODE_RECOVER_DAYS)).strftime('%Y-%m-%d')
     filed = 0
     for key, sid, directory in rows:
         # A local turn's session files its missed reply in the same place.
         chat_id = key[len(OPENCODE_LOCAL_PREFIX):] if key.startswith(OPENCODE_LOCAL_PREFIX) else key
         parts = chat_id.split(':')
-        if len(parts) < 4 or parts[0] != 'homeweb':
+        if len(parts) < 4 or parts[0] != 'homeweb' or parts[2] < since:
             continue
         user, day = parts[1], parts[2]
         conv, space = _chat_id_conv(parts)
