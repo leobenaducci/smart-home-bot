@@ -783,6 +783,8 @@ function wirePlanButtons() {
 // Called by app.js after every render: the markers and the tray follow the list.
 window.planRender = () => { placeMarkers(); fillTray(); };
 window.planBusy = () => plan.dragging;
+// The map tab was hidden while the plan loaded, so its first fit had no size.
+window.planShown = () => { if (plan.doc) { fit(); placeMarkers(); } };
 
 window.planStart = async () => {
   wirePlanButtons();

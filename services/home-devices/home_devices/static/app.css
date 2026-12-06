@@ -43,6 +43,7 @@ select.merge { font:inherit; font-size:13px; max-width:11em; padding:3px 4px; bo
 .tab { border-radius:99px; }
 .tab.current { background:var(--fg); color:var(--bg); border-color:var(--fg); }
 .tab.add { color:var(--muted); border-style:dashed; }
+.page-tabs { padding:10px 16px 0; margin:0; }
 #plan-stage { position:relative; height:min(62vh, 640px); min-height:280px; background:var(--card);
   border:1px solid var(--line); border-radius:10px; overflow:hidden; touch-action:none; cursor:grab; }
 #plan-stage.editing { outline:2px dashed var(--accent); outline-offset:-2px; }

@@ -2358,6 +2358,8 @@
   "devices.person_now": "recién",
   "devices.person_minutes": "hace {n} min",
   "devices.person_hours": "hace {n} h",
+  "devices.tab_map": "Mapa",
+  "devices.tab_list": "Dispositivos",
   "devices.here_you": "Vos",
   "devices.here_off": "Mostrar dónde estoy (necesita habitaciones calibradas en Ubicación)",
   "devices.here_looking": "Buscando dónde estás...",

@@ -17,12 +17,40 @@
   <h1 data-i18n="devices.title">The House</h1>
   <span id="backend" class="pill"></span>
 </header>
+<nav class="tabs page-tabs" role="tablist">
+  <button class="tab" role="tab" data-page="map" data-i18n="devices.tab_map">Map</button>
+  <button class="tab" role="tab" data-page="list"><span data-i18n="devices.tab_list">Devices</span> <span id="tab-new" class="count"></span></button>
+</nav>
 <main>
+  <div id="page-list" class="page" hidden>
   <section id="new-section" hidden>
     <h2><span data-i18n="devices.new_heading">New devices</span> <span id="new-count" class="count"></span></h2>
     <p class="hint" data-i18n="devices.new_hint">Found by a scan. Accept the ones that are things in the house; ignore the rest.</p>
     <div id="new-list" class="list"></div>
   </section>
+  <section>
+    <div class="toolbar">
+      <h2 data-i18n="devices.active_heading">In the house</h2>
+      <input id="filter" type="search" data-i18n="devices.filter" data-i18n-attr="placeholder" placeholder="Filter">
+    </div>
+    <details class="add-device">
+      <summary data-i18n="devices.add_heading">Add a device</summary>
+      <p class="hint" data-i18n="devices.add_hint">Something no scan can find -- a lamp on an ordinary switch, a ceiling light, an appliance. It can go on the plan; nothing can switch it.</p>
+      <form id="add-form">
+        <input id="add-name" required maxlength="80" data-i18n="devices.add_name" data-i18n-attr="placeholder" placeholder="Name">
+        <select id="add-kind"></select>
+        <button class="primary" data-i18n="devices.add_button">Add</button>
+      </form>
+    </details>
+    <div id="active-list" class="list"></div>
+    <p id="empty" class="hint" hidden data-i18n="devices.empty">No devices yet. They appear here as Home Assistant reports them.</p>
+  </section>
+  <details>
+    <summary><span data-i18n="devices.ignored_heading">Ignored</span> <span id="ignored-count" class="count"></span></summary>
+    <div id="ignored-list" class="list"></div>
+  </details>
+  </div>
+  <div id="page-map" class="page" hidden>
   <section id="plan-section">
     <div class="toolbar">
       <h2 data-i18n="devices.plan_heading">Floor plan</h2>
@@ -91,27 +119,7 @@
     <div id="loc-tags" class="loc-list"></div>
     <button id="loc-tag-add" data-i18n="devices.locate_tag_add">Add a tag</button>
   </details>
-  <section>
-    <div class="toolbar">
-      <h2 data-i18n="devices.active_heading">In the house</h2>
-      <input id="filter" type="search" data-i18n="devices.filter" data-i18n-attr="placeholder" placeholder="Filter">
-    </div>
-    <details class="add-device">
-      <summary data-i18n="devices.add_heading">Add a device</summary>
-      <p class="hint" data-i18n="devices.add_hint">Something no scan can find -- a lamp on an ordinary switch, a ceiling light, an appliance. It can go on the plan; nothing can switch it.</p>
-      <form id="add-form">
-        <input id="add-name" required maxlength="80" data-i18n="devices.add_name" data-i18n-attr="placeholder" placeholder="Name">
-        <select id="add-kind"></select>
-        <button class="primary" data-i18n="devices.add_button">Add</button>
-      </form>
-    </details>
-    <div id="active-list" class="list"></div>
-    <p id="empty" class="hint" hidden data-i18n="devices.empty">No devices yet. They appear here as Home Assistant reports them.</p>
-  </section>
-  <details>
-    <summary><span data-i18n="devices.ignored_heading">Ignored</span> <span id="ignored-count" class="count"></span></summary>
-    <div id="ignored-list" class="list"></div>
-  </details>
+  </div>
 </main>
 <template id="row">
   <div class="row">

@@ -2356,6 +2356,8 @@
   "devices.person_now": "just now",
   "devices.person_minutes": "{n} min ago",
   "devices.person_hours": "{n} h ago",
+  "devices.tab_map": "Map",
+  "devices.tab_list": "Devices",
   "devices.here_you": "You",
   "devices.here_off": "Show where I am (needs rooms calibrated in Location)",
   "devices.here_looking": "Looking for where you are...",

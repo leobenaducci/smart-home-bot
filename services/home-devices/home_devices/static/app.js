@@ -154,9 +154,29 @@ function render() {
   fill('ignored-list', groups.ignored);
   document.getElementById('new-section').hidden = !groups.new.length;
   document.getElementById('new-count').textContent = groups.new.length ? `(${groups.new.length})` : '';
+  document.getElementById('tab-new').textContent = groups.new.length ? `(${groups.new.length})` : '';
   document.getElementById('ignored-count').textContent = groups.ignored.length ? `(${groups.ignored.length})` : '';
   document.getElementById('empty').hidden = devices.length > 0;
   if (window.planRender) window.planRender();
+}
+
+// Two pages: the map (plans, people, room calibration) and the device list.
+// Which one is open is remembered on this device, and the hash links to one.
+function showPage(name) {
+  if (!['map', 'list'].includes(name)) name = 'map';
+  document.querySelectorAll('.page-tabs .tab').forEach(b => b.classList.toggle('current', b.dataset.page === name));
+  document.getElementById('page-map').hidden = name !== 'map';
+  document.getElementById('page-list').hidden = name !== 'list';
+  try { localStorage.setItem('devices.page', name); } catch { /* private mode */ }
+  if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
+  if (name === 'map' && window.planShown) window.planShown();   // it was laid out at zero size
+}
+
+function wirePages() {
+  document.querySelectorAll('.page-tabs .tab').forEach(b => b.addEventListener('click', () => showPage(b.dataset.page)));
+  let start = location.hash.slice(1);
+  if (!start) { try { start = localStorage.getItem('devices.page') || ''; } catch { start = ''; } }
+  showPage(start);
 }
 
 async function refresh() {
@@ -180,6 +200,7 @@ async function refresh() {
   try { csrf = (await (await fetch('_csrf')).json()).csrf || ''; } catch { /* outside the portal */ }
   document.getElementById('filter').addEventListener('input', render);
   wireAddDevice();
+  wirePages();
   await refresh();
   await window.planStart().catch(e => console.warn('plans:', e));
   if (window.locateStart) await window.locateStart().catch(e => console.warn('locate:', e));
