@@ -138,6 +138,7 @@ services:
       - VANE_BASE_URL=${VANE_BASE_URL:-}
       - SEARCH_LANGUAGE=${SEARCH_LANGUAGE:-en}
       - HOMECORE_URL=${HOMECORE_URL:-}
+      - HOMECORE_SERVICE_TOKEN=${HOMECORE_SERVICE_TOKEN:-}
       # Where ntfy-send publishes, and where its answer buttons point.
       # Both were `.home` literals in the script until now.
       - NTFY_BASE_URL=${NTFY_BASE_URL:-}

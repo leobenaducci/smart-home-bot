@@ -50,6 +50,7 @@ os.environ.update(SECRET_KEY="t" * 32, PROXY_SHARED_SECRET="p" * 32,
                   # house with no adults in it and every admin route answers
                   # 403 with "Solo administradores".
                   HOMECORE_MEMBERS="user1,user2,user4",
+                  SPEND_SOFT_USD="5", SPEND_HARD_USD="15",
                   HOMECORE_ADMIN_MEMBERS="user1,user2")
 
 USER1 = "user1"        # ADVANCED_USERS
@@ -516,6 +517,76 @@ check("a recent turn recorded before its rate existed is priced now", rows[0][3]
 check("an old one is left alone: today's rate is not that day's", rows[1][3] is None, rows)
 check("a free turn is free whenever it ran", rows[2][3] == 0.0, rows)
 check("a row that does not say its provider stays unknown", rows[3][3] is None, rows)
+
+# --- What one person may spend in a month --------------------------------------
+print("\na monthly limit per person: a warning, a pause, an approval")
+import hashlib  # noqa: E402
+
+pushed = []
+A._notify_user = lambda who, msg, **kw: pushed.append(('user', who, msg)) or True
+A._notify_tasks_admins = lambda msg, **kw: pushed.append(
+    ('admins', None, msg(USER1) if callable(msg) else msg))
+
+
+def spend(user, dollars, provider='custom', model='claude-sonnet-5-5'):
+    # Sonnet: $2 per million uncached prompt tokens.
+    client.post('/chat/usage', headers=_h(user), json={
+        'session_key': f'websocket:homeweb:{user}:{DAY}', 'model': model, 'provider': provider,
+        'usage': {'prompt_tokens': int(dollars / 2 * 1_000_000), 'cached_tokens': 0,
+                  'completion_tokens': 0}})
+
+
+def budget(user):
+    return client.get('/chat/budget', headers=_h(user)).get_json()
+
+
+start = budget(USER4)['used']
+check("a person under the limits may write", budget(USER4)['state'] == 'ok', budget(USER4))
+spend(USER4, 5.2 - start)
+b = budget(USER4)
+check("past $5 they are warned, and may still write", b['state'] == 'warned' and 'message' not in b, b)
+check("the person is told once", [p for p in pushed if p[0] == 'user' and p[1] == USER4].__len__() == 1, pushed)
+check("and the admins once", [p for p in pushed if p[0] == 'admins'].__len__() == 1, pushed)
+spend(USER4, 1)
+check("more spending does not repeat the warning", len(pushed) == 2, pushed)
+spend(USER4, 50, provider='opencode-go', model='opencode-go/kimi-k3')
+check("the flat Go plan is not counted", budget(USER4)['used'] < 15, budget(USER4))
+spend(USER4, 9)
+b = budget(USER4)
+check("past $15 their messages are paused", b['state'] == 'blocked', b)
+check("with a message the assistant shows instead of answering",
+      bool(b.get('message')), b)
+check("the pause is told to the person and to the admins, once each",
+      [p[0] for p in pushed[2:]] == ['user', 'admins'], pushed)
+spend(USER4, 1)
+check("and not again while it lasts", len(pushed) == 4, pushed)
+
+r = client.post('/stats/api/spend/approve', headers=_h(USER4), json={'user': USER4})
+check("a person cannot approve themselves unless an admin", r.status_code == 403, r.status_code)
+r = client.post('/stats/api/spend/approve', headers=_h(USER1), json={'user': USER4})
+b = budget(USER4)
+check("an admin's approval lets them write again, from zero",
+      r.status_code == 200 and b['state'] == 'ok' and b['used'] == 0, b)
+check("and they are told", pushed[-1][0] == 'user' and pushed[-1][1] == USER4, pushed[-1])
+n = len(pushed)
+spend(USER4, 5.5)
+check("another $5 warns again", budget(USER4)['state'] == 'warned' and len(pushed) == n + 2, pushed[n:])
+spend(USER4, 10)
+check("and another $15 pauses again", budget(USER4)['state'] == 'blocked', budget(USER4))
+
+house = {'X-Service-Token': hashlib.sha256(('p' * 32 + ':svc:nanobot-house').encode()).hexdigest()}
+r = client.post('/chat/usage', headers=house, json={
+    'session_key': 'voice:kitchen', 'model': 'claude-haiku-5-5', 'provider': 'custom',
+    'usage': {'prompt_tokens': 1000, 'cached_tokens': 0, 'completion_tokens': 10}})
+hb = client.get('/chat/budget', headers=house).get_json()
+check("the house assistant reports its own spend, as 'house'",
+      r.status_code == 200 and hb['user'] == 'house' and hb['spent'] > 0, hb)
+check("a stranger's token is refused", A.app.test_client().get('/chat/budget', headers={
+    'X-Service-Token': 'x'}).status_code == 401)
+ov = client.get('/stats/api/spend', headers=_h(USER1)).get_json()
+check("the admins see everybody's month, the house included",
+      {p['user'] for p in ov['people']} >= {USER4, 'house'}, ov)
+check("and nobody else does", client.get('/stats/api/spend', headers=_h(USER4)).status_code == 403)
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("\n%d checks failed" % len(failures) if failures else "\nall checks passed")

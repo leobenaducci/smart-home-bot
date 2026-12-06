@@ -304,6 +304,18 @@ class HouseholdAgentLoop(AgentLoop):
             stop_reason=str(ctx.stop_reason or "")))
 
     async def _household_run_turn(self, ctx: TurnContext) -> None:
+        # The month's hard spend limit: a person's own message waits for an
+        # admin's approval, with HomeCore's sentence instead of an answer
+        # (household.spend_limit). Scheduled and system turns keep running.
+        from nanobot.household import spend_limit
+
+        if ctx.kind is TurnKind.USER and spend_limit.is_persons_message(
+                ctx.msg, ctx.session_key, inline=bool(ctx.attributes.get(INLINE_ATTR))):
+            if (text := await spend_limit.blocked_message()):
+                ctx.final_content = text
+                ctx.all_messages = _reply_only(ctx, text)
+                ctx.stop_reason = "spend_limit"
+                return
         route = ctx.attributes.get(ROUTE_ATTR)
         if (
             route is not None

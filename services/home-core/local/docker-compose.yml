@@ -110,6 +110,8 @@ services:
       - USAGE_BUDGET_5H=${USAGE_BUDGET_5H:-}
       - USAGE_BUDGET_WEEK=${USAGE_BUDGET_WEEK:-}
       - USAGE_BUDGET_MONTH=${USAGE_BUDGET_MONTH:-}
+      - SPEND_SOFT_USD=${SPEND_SOFT_USD:-}
+      - SPEND_HARD_USD=${SPEND_HARD_USD:-}
       # The card, for the graph on /stats. Empty is the shipped state and
       # means the page has no card section at all -- there is no sensible
       # default, because an address here is somebody else's machine.

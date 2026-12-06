@@ -2184,6 +2184,17 @@ def derive(cfg: dict, secrets: dict) -> dict:
         "usage_budget_5h": str(budget.get("per_5h") or ""),
         "usage_budget_week": str(budget.get("per_week") or ""),
         "usage_budget_month": str(budget.get("per_month") or ""),
+        # A month's assistant spend per person (household decision, 2026-12-06):
+        # past `soft_usd` the person and the admins are warned, past `hard_usd`
+        # the person's own messages wait until an admin approves. Empty is no
+        # limit, the default, for the reason the budget above is empty.
+        "spend_soft_usd": str(((cfg.get("assistant") or {}).get("spend_limit") or {}).get("soft_usd") or ""),
+        "spend_hard_usd": str(((cfg.get("assistant") or {}).get("spend_limit") or {}).get("hard_usd") or ""),
+        # The house assistant's own spend: it has no member login, so it
+        # reports and asks for its budget with a service token, as `house`.
+        "usage_token_house": (
+            derive_service_token(secrets["PROXY_SHARED_SECRET"], "nanobot-house")
+            if secrets.get("PROXY_SHARED_SECRET") else ""),
         # Where a service's tree is rsynced. Exposed because the admin unit has
         # to mount it at the same path inside its container as out: it writes a
         # tree here and compose then bind-mounts paths out of it, and compose

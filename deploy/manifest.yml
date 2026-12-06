@@ -193,6 +193,10 @@ services:
           USAGE_BUDGET_5H: "{derived.usage_budget_5h}"
           USAGE_BUDGET_WEEK: "{derived.usage_budget_week}"
           USAGE_BUDGET_MONTH: "{derived.usage_budget_month}"
+          # A month's assistant spend per person: a warning, then a pause until an
+          # admin approves (assistant.spend_limit; empty is no limit).
+          SPEND_SOFT_USD: "{derived.spend_soft_usd}"
+          SPEND_HARD_USD: "{derived.spend_hard_usd}"
           # Which language each person reads the portal in, and which languages
           # this house ships at all. `_pick_locale` promised "then the member's
           # saved preference" and had nothing to consult: the container received
@@ -1051,6 +1055,9 @@ services:
           SEARCH_LANGUAGE: "{locale.default}"
           NTFY_BASE_URL: "{derived.ntfy_url_from_container}"
           HOMECORE_URL: "https://{dns.portal}:{services.home-core.port}"
+          # The house assistant has no member login: it reports its spend and asks
+          # for its budget (`house`, assistant.spend_limit) with this service token.
+          HOMECORE_SERVICE_TOKEN: "{derived.usage_token_house}"
           # Same pair as the per-member instances: its config reads both as
           # ${...} and will not start on an unset reference.
           OLLAMA_URL: "{derived.ollama_url}"

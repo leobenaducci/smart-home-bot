@@ -1010,6 +1010,17 @@ assistant:
     per_week: ""
     per_month: ""
 
+  # What one person may spend on the assistant in a calendar month, in dollars,
+  # per person (the house assistant at the speakers is one too). Past
+  # `soft_usd` the person and the admins get one warning; past `hard_usd` the
+  # person's own messages are answered with a pause notice -- scheduled tasks,
+  # reminders and the portal's events keep running -- and the admins are asked
+  # to approve on /stats. An approval starts both limits again from what was
+  # spent by then. The flat OpenCode Go plan is not counted. Empty: no limit.
+  spend_limit:
+    soft_usd: ""
+    hard_usd: ""
+
 # ---------------------------------------------------------------------------
 # Everything that leaves the house. All of it optional but one.
 # ---------------------------------------------------------------------------

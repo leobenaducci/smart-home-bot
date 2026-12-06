@@ -1111,7 +1111,7 @@ def _service_caller():
     presented = request.headers.get('X-Service-Token', '')
     if not (PROXY_SHARED_SECRET and presented):
         return ''
-    for name in ('voice-gateway', 'home-cameras', 'nanobot'):
+    for name in ('voice-gateway', 'home-cameras', 'nanobot', 'nanobot-house'):
         if secrets.compare_digest(presented, _service_token(name)):
             return name
     return ''
@@ -20811,6 +20811,7 @@ def init_usage_db():
         CREATE INDEX IF NOT EXISTS idx_turn_events_day ON turn_events(day);
         CREATE INDEX IF NOT EXISTS idx_turn_events_turn ON turn_events(turn_id);
     ''')
+    _spend_init(conn)
     _usage_backfill_unpriced(conn)
     conn.commit()
     conn.close()
@@ -21059,10 +21060,11 @@ def _usage_cost(model, prompt, cached, completion, provider=''):
 
 
 @app.route('/chat/usage', methods=['POST'])
-@api_login_required
 def usage_ingest():
     """One completed run, as nanobot saw it."""
-    username = session['user']
+    username = _spend_caller()
+    if not username:
+        return jsonify(error='No autenticado'), 401
     data = request.get_json(silent=True) or {}
     u = data.get('usage') or {}
 
@@ -21142,7 +21144,202 @@ def usage_ingest():
             conn.execute('DELETE FROM turn_events WHERE day < ?', (cutoff,))
     finally:
         conn.close()
+    _spend_check(username)
     return jsonify(ok=True)
+
+
+# --- What one person may spend in a month -------------------------------------
+#
+# Household decision, 2026-12-06: a soft limit warns the person and the admins
+# once; at the hard limit the person's own messages stop (scheduled tasks and
+# the house's own events keep running) until an admin approves, and the
+# approval starts both limits again from what was spent by then -- so another
+# soft-limit's worth warns again and another hard-limit's worth stops again.
+# Calendar months in the household's time. The flat OpenCode Go plan is not
+# counted: nothing is billed per turn there. The house assistant (voice at the
+# speakers) is a "person" here too, `house`, reporting with its service token.
+SPEND_SOFT_USD = _usage_budget('SPEND_SOFT_USD')
+SPEND_HARD_USD = _usage_budget('SPEND_HARD_USD')
+HOUSE_LOGIN = 'house'
+# Providers as `usage_ingest` stores them (lower case, letters, digits, _).
+_SPEND_UNCOUNTED_PROVIDERS = ('opencodego', 'opencode_go')
+
+
+def _spend_caller():
+    """Whose spend a request reports or asks about: the signed-in member, or
+    `house` for the house assistant's service token; '' for anybody else."""
+    if _service_caller() == 'nanobot-house':
+        return HOUSE_LOGIN
+    if 'user' in session and _csrf_ok():
+        return session['user']
+    return ''
+
+
+def _spend_init(conn):
+    conn.executescript('''
+        CREATE TABLE IF NOT EXISTS spend_approvals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            month TEXT NOT NULL,          -- YYYY-MM, the household's month
+            baseline REAL NOT NULL,       -- what was spent when it was approved
+            approved_by TEXT NOT NULL,
+            approved_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_spend_approvals ON spend_approvals(username, month);
+        -- One warning per limit per approval: (who, month, which, from what).
+        CREATE TABLE IF NOT EXISTS spend_alerts (
+            username TEXT NOT NULL,
+            month TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            baseline REAL NOT NULL,
+            at INTEGER NOT NULL,
+            PRIMARY KEY (username, month, kind, baseline)
+        );
+    ''')
+
+
+def _spend_state(conn, username):
+    today = _tasks_today()
+    month = today.strftime('%Y-%m')
+    spent = conn.execute(
+        'SELECT COALESCE(SUM(cost_usd), 0) FROM token_usage WHERE username = ? AND day >= ? '
+        "AND provider NOT IN (?, ?) AND model NOT LIKE 'opencode-go/%'",
+        (username, today.replace(day=1).isoformat(), *_SPEND_UNCOUNTED_PROVIDERS)).fetchone()[0]
+    row = conn.execute(
+        'SELECT baseline, approved_by, approved_at FROM spend_approvals '
+        'WHERE username = ? AND month = ? ORDER BY approved_at DESC, id DESC LIMIT 1',
+        (username, month)).fetchone()
+    baseline = row[0] if row else 0.0
+    used = max(0.0, spent - baseline)
+    if SPEND_HARD_USD and used >= SPEND_HARD_USD:
+        state = 'blocked'
+    elif SPEND_SOFT_USD and used >= SPEND_SOFT_USD:
+        state = 'warned'
+    else:
+        state = 'ok' if (SPEND_SOFT_USD or SPEND_HARD_USD) else 'off'
+    return {'user': username, 'month': month, 'spent': round(spent, 4),
+            'baseline': round(baseline, 4), 'used': round(used, 4),
+            'soft': SPEND_SOFT_USD, 'hard': SPEND_HARD_USD, 'state': state,
+            'approved_by': row[1] if row else None, 'approved_at': row[2] if row else None}
+
+
+def _spend_name(login):
+    return t_for(login, 'spend.house') if login == HOUSE_LOGIN else _tasks_display_name(login)
+
+
+def _spend_money(v):
+    return f'${v:,.2f}'
+
+
+def _spend_check(username):
+    """After a turn is recorded: the warning or the stop, each once per
+    approval. Never raises -- a turn that already ran must not fail here."""
+    if not (SPEND_SOFT_USD or SPEND_HARD_USD):
+        return
+    try:
+        conn = _usage_conn()
+        try:
+            st = _spend_state(conn, username)
+            now = int(time.time())
+
+            def first(kind):
+                cur = conn.execute('INSERT OR IGNORE INTO spend_alerts '
+                                   '(username, month, kind, baseline, at) VALUES (?,?,?,?,?)',
+                                   (username, st['month'], kind, st['baseline'], now))
+                return cur.rowcount > 0
+            send = None
+            if st['state'] == 'blocked':
+                hard = first('hard')
+                first('soft')               # crossing both at once warns once, as the stop
+                send = 'hard' if hard else None
+            elif st['state'] == 'warned' and first('soft'):
+                send = 'soft'
+            conn.commit()
+        finally:
+            conn.close()
+        if send:
+            _spend_notify(send, st)
+    except Exception:
+        app.logger.exception('spend limit check failed for %s', username)
+
+
+def _spend_notify(kind, st):
+    user = st['user']
+    params = {'used': _spend_money(st['used']), 'soft': _spend_money(st['soft'] or 0),
+              'hard': _spend_money(st['hard'] or 0)}
+    click = f'{HOMECORE_PUBLIC_URL}/stats#spend'
+    if user != HOUSE_LOGIN:
+        _notify_user(user, t_for(user, f'spend.{kind}_user', **params),
+                     title=t_for(user, f'spend.{kind}_title'), tags=['money_with_wings'])
+    _notify_tasks_admins(
+        lambda a: t_for(a, f'spend.{kind}_admin', name=_spend_name(user), **params),
+        title=lambda a: t_for(a, f'spend.{kind}_title'), tags=['money_with_wings'], click=click)
+
+
+@app.route('/chat/budget')
+def spend_budget():
+    """Whether the caller's own messages may run: the assistant asks before a
+    person's message, and shows `message` instead of answering when blocked."""
+    username = _spend_caller()
+    if not username:
+        return jsonify(error='No autenticado'), 401
+    conn = _usage_conn()
+    try:
+        st = _spend_state(conn, username)
+    finally:
+        conn.close()
+    if st['state'] == 'blocked':
+        st['message'] = t_for(username, 'spend.blocked_chat', used=_spend_money(st['used']),
+                              hard=_spend_money(st['hard'] or 0))
+    return jsonify(st)
+
+
+@app.route('/stats/api/spend')
+@api_login_required
+def spend_overview():
+    """Every person's month, for the admins: spent, since approval, state."""
+    if session['user'] not in ADVANCED_USERS:
+        return jsonify(error='forbidden'), 403
+    conn = _usage_conn()
+    try:
+        month_start = _tasks_today().replace(day=1).isoformat()
+        people = {r[0] for r in conn.execute(
+            'SELECT DISTINCT username FROM token_usage WHERE day >= ?', (month_start,))}
+        rows = [dict(st, name=_spend_name(u),
+                     approved_by_name=_tasks_display_name(st['approved_by']) if st['approved_by'] else None)
+                for u in sorted(people) for st in [_spend_state(conn, u)]]
+    finally:
+        conn.close()
+    return jsonify(soft=SPEND_SOFT_USD, hard=SPEND_HARD_USD,
+                   people=sorted(rows, key=lambda r: -r['used']))
+
+
+@app.route('/stats/api/spend/approve', methods=['POST'])
+@api_login_required
+def spend_approve():
+    """An admin lets a person go on: both limits start again from now."""
+    admin = session['user']
+    if admin not in ADVANCED_USERS:
+        return jsonify(error='forbidden'), 403
+    who = str((request.get_json(silent=True) or {}).get('user') or '').strip()
+    if not who or (who != HOUSE_LOGIN and not find_user(who)):
+        return jsonify(error='unknown person'), 400
+    conn = _usage_conn()
+    try:
+        st = _spend_state(conn, who)
+        conn.execute('INSERT INTO spend_approvals (username, month, baseline, approved_by, '
+                     'approved_at) VALUES (?,?,?,?,?)',
+                     (who, st['month'], st['spent'], admin, int(time.time())))
+        conn.commit()
+        st = _spend_state(conn, who)
+    finally:
+        conn.close()
+    if who != HOUSE_LOGIN and who != admin:
+        _notify_user(who, t_for(who, 'spend.approved_user', admin=_tasks_display_name(admin),
+                                soft=_spend_money(st['soft'] or 0),
+                                hard=_spend_money(st['hard'] or 0)),
+                     title=t_for(who, 'spend.approved_title'), tags=['white_check_mark'])
+    return jsonify(st)
 
 
 def _clean_local_name(name):
