@@ -388,3 +388,35 @@ def test_pi_reaches_haiku_on_zen_through_the_bare_provider():
         "providers": {"custom": {"apiBase": "https://opencode.ai/zen/v1", "apiKey": "k"}}})
     ep = cloud_endpoint(cfg)
     assert ep is not None and ep.model == "claude-haiku-5-5" and ep.base_url.startswith("https://opencode.ai/zen")
+
+
+def test_a_task_on_the_wrapped_sub_agent_model_reaches_pi_through_the_bare_provider(monkeypatch):
+    """Live 2026-12-05: "pi cannot reach claude-haiku-5-5; the loop runs it" -- the
+    runtime pi was handed was the loop's, wrapped in the outage chain."""
+    from nanobot.household import subagents
+    from nanobot.household.harness import pi_runner
+
+    cfg = Config.model_validate({"agents": {"defaults": {
+        "model": "claude-haiku-5-5", "provider": "custom", "subagentModel": "claude-haiku-5-5",
+        "subagentProvider": "custom", "harness": {"enabled": True, "engine": "pi"}}},
+        "providers": {"custom": {"apiBase": "https://opencode.ai/zen/v1", "apiKey": "k"}}})
+    monkeypatch.setattr(pi_runner, "available", lambda: True)
+    wrapped = LLMRuntime.capture(make_provider(default_model="claude-haiku-5-5"), "claude-haiku-5-5", context_window_tokens=128_000)
+    ep = subagents.harness_endpoint(wrapped, cfg)
+    assert ep is not None and ep.model == "claude-haiku-5-5"
+    other = LLMRuntime.capture(make_provider(default_model="something-else"), "something-else", context_window_tokens=128_000)
+    assert subagents.harness_endpoint(other, cfg) is None
+
+
+def test_claude_behind_an_openai_gateway_gets_no_message_names():
+    """Zen hands Claude to Anthropic's Messages API, which refuses `name` on any
+    message; a tool result carries one, so every tool turn on Haiku failed."""
+    from nanobot.providers.openai_compat_provider import OpenAICompatProvider
+
+    p = OpenAICompatProvider(api_key="k", api_base="https://opencode.ai/zen/v1", default_model="claude-haiku-5-5")
+    msgs = [{"role": "user", "content": "hola"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "call_1", "type": "function",
+             "function": {"name": "read_file", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "call_1", "name": "read_file", "content": "x"}]
+    assert all("name" not in m for m in p._sanitize_messages(msgs, "claude-haiku-5-5"))
+    assert any(m.get("name") == "read_file" for m in p._sanitize_messages(msgs, "gpt-6-luna"))

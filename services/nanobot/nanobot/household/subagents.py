@@ -228,6 +228,11 @@ def harness_endpoint(runtime: Any, config: Any = None) -> Any:
         return None
     else:
         ep = pi_runner.endpoint_for_provider(runtime.provider, runtime.model, context_window=h.context_window)
+        d = cfg.agents.defaults
+        if ep is None and runtime.model == (d.subagent_model or d.model):
+            # The sub-agent's own cloud model behind the outage chain, which pi
+            # cannot speak to: the bare provider reaches the same model.
+            ep = cloud_endpoint(cfg)
     if ep is None:
         logger.info("harness: pi cannot reach {}; the loop runs it", getattr(runtime, "model", "?"))
         return None

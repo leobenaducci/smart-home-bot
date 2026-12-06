@@ -704,6 +704,14 @@ class OpenAICompatProvider(LLMProvider):
         if strip_reasoning:
             for msg in sanitized:
                 msg.pop("reasoning_content", None)
+        # household: a Claude model behind an OpenAI-compatible gateway (OpenCode
+        # Zen) is translated to Anthropic's Messages API, which refuses `name` on
+        # any message ("anthropic-messages cannot preserve named conversation
+        # participants") -- and tool results carry the tool's name. Every turn
+        # that called a tool failed on Haiku and Sonnet (2026-12-05).
+        if "claude" in str(model or self.default_model or "").lower():
+            for msg in sanitized:
+                msg.pop("name", None)
         if self._spec and self._spec.name == "gemini":
             sanitized = self._ensure_gemini_thought_signatures(sanitized)
 
