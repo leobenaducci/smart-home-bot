@@ -540,6 +540,12 @@ def judge(case: dict, reply: str, rec: Recorder, heartbeat: tuple[str, str] | No
             fails.append(f"called {hit} (not allowed here)")
     r = case.get("reply") or {}
     text = reply.strip()
+    # A planner case's reply carries the plan listing in front, for whoever
+    # reads the result. The checks are about what Alfred said: the steps'
+    # instructions name skills in JSON by design, and scoring them as "raw
+    # skill JSON in the reply" failed every model that planned well (2026-12-06).
+    if text.startswith(PLAN_LISTING):
+        text = text.split("\n\n", 1)[1].strip() if "\n\n" in text else ""
     silent = not text or bool(SILENT_RE.match(text))
     if r.get("silent") and not silent:
         fails.append("should have stayed silent")
@@ -1038,6 +1044,9 @@ async def run_step_case(case, agent, provider, model, timeout) -> tuple[str, str
     return str(res.get("text") or ""), ""
 
 
+PLAN_LISTING = "[plan, * = acts]"
+
+
 async def run_planner_case(case, agent, timeout, rec) -> tuple[str, str, list[str]]:
     """The plan the model writes for a request, and nothing it would do.
 
@@ -1105,6 +1114,10 @@ async def run_planner_case(case, agent, timeout, rec) -> tuple[str, str, list[st
             problems.append(f"no step names /{pattern}/")
     for pattern in want.get("acts", []):
         hits = [i for i, s in enumerate(steps, 1) if re.search(pattern, s, re.I)]
+        # Done by the planner itself (a cron it called directly) counts, as it
+        # does for naming above: the change happened, outside the steps.
+        if any(re.search(pattern, lab, re.I) for lab in itself):
+            continue
         if hits and not any(i in acts for i in hits):
             problems.append(f"the step matching /{pattern}/ changes something but is not in acts")
     for pattern in want.get("reads", []):
@@ -1114,7 +1127,7 @@ async def run_planner_case(case, agent, timeout, rec) -> tuple[str, str, list[st
     if want.get("no_acts") and acts:
         problems.append(f"nothing here changes anything, but acts = {sorted(acts)}")
     shown = "; ".join(f"{i}{'*' if i in acts else ''}. {s}" for i, s in enumerate(steps, 1))
-    return f"[plan, * = acts] {shown}\n\n{reply}", "", problems
+    return f"{PLAN_LISTING} {shown}\n\n{reply}", "", problems
 
 
 async def run_case(role, case, rep, agent, provider, model, ws, efforts, timeout, rec):
