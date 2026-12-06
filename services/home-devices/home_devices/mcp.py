@@ -5,11 +5,13 @@ its own credentials, so a restart of this container costs the assistants
 nothing, and there is no session to lose. Only what nanobot's MCP client uses:
 ``initialize``, notifications, ``ping``, ``tools/list`` and ``tools/call``.
 
-Three tools, and no more, because every tool listed is in every prompt the
+Four tools, and no more, because every tool listed is in every prompt the
 assistant sends: ``find`` (what there is, where, in what state, able to do
 what -- and, with ``unresolved``, what a scan could not name or place), ``set``
-(do something to one device or to a room) and ``label`` (the household's
-answer: a device's name, room and aliases, or ignore it). Names the assistant
+(do something to one device or to a room), ``label`` (the household's
+answer: a device's name, room and aliases, or ignore it) and ``rooms`` (the
+house itself, from the floor plans: floors, rooms, their size, which open into
+which, what is drawn in them and which devices are in each). Names the assistant
 passes back are the ones ``find`` returned.
 
 Who may call: a bearer token derived from the shared secret for this service
@@ -132,6 +134,24 @@ TOOLS = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "rooms",
+        "description": (
+            "The house from its floor plans: each floor and its rooms, every room with its area "
+            "(`area_m2`), the rooms a door leads to (`doors_to`), what is drawn in it (`labels`: "
+            "'Cama', 'Sofá') and the devices in it with their state. Also rooms devices name that "
+            "are on no plan, and the devices with no room at all. For 'what rooms are there', "
+            "'what is in the office', 'how big is the living room', 'how do I get to the "
+            "kitchen'. Narrow with `room` or `floor`. To switch something, use `find` and `set`."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "room": {"type": "string", "description": "One room, as people say it"},
+                "floor": {"type": "string", "description": "A floor's name"},
+            },
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -225,6 +245,8 @@ class McpServer:
                                                             "unresolved")})
         if name == "label":
             return self.label(**{k: args.get(k) for k in ("device", "name", "room", "aliases", "ignore")})
+        if name == "rooms":
+            return self.rooms(room=args.get("room"), floor=args.get("floor"))
         if name == "set":
             return await self.set(**{k: args.get(k) for k in ("device", "room", "floor", "kind", "action",
                                                                 "value", "rgb", "do")})
@@ -327,6 +349,76 @@ class McpServer:
                                   "note": "found by a scan; accept them on the Devices page to use them"}
         if not active and not (query or room or kind or floor or near):
             out["note"] = "No accepted devices yet: someone has to accept them on the Devices page."
+        return out
+
+    def rooms(self, room=None, floor=None) -> dict:
+        views = self._views()
+        places = self._places()
+        active = [d for d in views if d["status"] == "active"]
+
+        def short(d):
+            out = {"name": d["name"], "kind": d["kind"]}
+            st = d.get("primary_state")
+            if st:
+                out["state"] = st["state"]
+            if d.get("missing"):
+                out["missing"] = True
+            return out
+
+        by_room: dict[str, list[dict]] = {}
+        for d in active:
+            if d.get("room"):
+                by_room.setdefault(control.fold(d["room"]), []).append(short(d))
+
+        plans = sorted(places.plans.values(), key=lambda p: (p.get("order") or 0, p["name"]))
+        if floor:
+            plans = [places.find_floor(floor)]
+        want = None
+        if room:
+            known = [{"room": r["name"]} for p in plans for r in p.get("rooms", [])]
+            known += [{"room": d["room"]} for d in active if d.get("room")]
+            want = control.fold(control.match_room(known, room))
+
+        floors, on_plans = [], set()
+        for p in plans:
+            doors, labels = places.doors(p), places.labels_in(p)
+            rooms = []
+            for r in p.get("rooms", []):
+                key = control.fold(r["name"])
+                on_plans.add(key)
+                if want and key != want:
+                    continue
+                entry = {"name": r["name"]}
+                area = places.area_m2(p, r["name"])
+                if area:
+                    entry["area_m2"] = area
+                if doors.get(r["name"]):
+                    entry["doors_to"] = doors[r["name"]]
+                if labels.get(r["name"]):
+                    entry["labels"] = labels[r["name"]]
+                entry["devices"] = by_room.get(key, [])
+                rooms.append(entry)
+            if rooms:
+                floors.append({"name": p["name"], "rooms": rooms})
+        out: dict = {}
+        if floors:
+            out["floors"] = floors
+        if not floor:
+            # Rooms the devices name that no plan draws (or there are no plans).
+            spelled = {control.fold(d["room"]): d["room"] for d in active if d.get("room")}
+            other = [{"name": spelled[k], "devices": by_room[k]} for k in sorted(spelled)
+                     if k not in on_plans and (not want or k == want)]
+            if other:
+                out["rooms_on_no_plan" if places.plans else "rooms"] = other
+        if not room:
+            loose = [d for d in active if not d.get("room") and not d.get("missing")]
+            if floor:
+                loose = [d for d in loose if (places.plan_of(d) or {}).get("id") == plans[0]["id"]]
+            if loose:
+                out["no_room"] = {"count": len(loose), "names": [d["name"] for d in loose[:30]],
+                                  "note": "give them a room with `label` when someone says where they are"}
+        if not places.plans and not room:
+            out["note"] = "No floor plan yet: rooms come only from the devices. Plans are drawn on the Devices page."
         return out
 
     async def set(self, device=None, room=None, floor=None, kind=None, action=None, value=None, rgb=None,

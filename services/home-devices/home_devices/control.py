@@ -274,6 +274,12 @@ def match_room(devices: list[dict], room: str) -> str:
         return rooms[want]
     asked = words(room)
     hits = [r for f, r in rooms.items() if asked and _covers(asked, set(words(r)))]
+    if len(hits) > 1:
+        # "la oficina" is Oficina, not also Baño Oficina: a room that is
+        # exactly the words asked beats one that only contains them.
+        exact = [r for r in hits if set(words(r)) == set(asked)]
+        if len(exact) == 1:
+            return exact[0]
     if len(hits) == 1:
         return hits[0]
     if hits:

@@ -30,7 +30,7 @@ This file documents non-obvious constraints and usage patterns.
 ## Devices — find once, then act
 
 - Where the house has it (tools named `mcp_devices_find`, `mcp_devices_set`,
-  `mcp_devices_label`), the devices tool is **the** first and only way to every
+  `mcp_devices_label`, `mcp_devices_rooms`), the devices tool is **the** first and only way to every
   device in the house: lights, plugs, switches, fans, TVs, sensors. Switching
   something, checking whether it is on, finding which one somebody means -- all
   there, whatever system drives the device underneath.
@@ -56,6 +56,10 @@ This file documents non-obvious constraints and usage patterns.
   it, and without the line, ask as before rather than guess.
 - `mcp_devices_label` with an `id` from `find` is how two devices with the same
   name are told apart; `ignore: false` brings back one that was ignored.
+- Questions about the house itself -- which rooms or floors there are, what is
+  in a room, how big it is, which rooms a door joins, which devices have no
+  room yet -- are one `mcp_devices_rooms` call (narrow it with `room` or
+  `floor`). It reads the floor plans; it does not switch anything.
 - Home Assistant's tools (`GetLiveContext`, `Hass*`) and the `home-assistant`
   skill are only for when the person explicitly asks for Home Assistant, or for
   what the devices tool cannot do (a scene, pausing a TV or changing its volume).

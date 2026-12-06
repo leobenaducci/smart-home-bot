@@ -76,7 +76,7 @@ def test_without_the_token_nothing_answers(tmp_path):
     run(tmp_path, scenario)
 
 
-def test_handshake_and_three_tools(tmp_path):
+def test_handshake_and_four_tools(tmp_path):
     async def scenario(c):
         init = await (await c.post("/mcp", json=rpc("initialize", {"protocolVersion": "2025-03-26"}),
                                    headers=AUTH)).json()
@@ -84,7 +84,7 @@ def test_handshake_and_three_tools(tmp_path):
         note = await c.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=AUTH)
         assert note.status == 202
         tools = (await (await c.post("/mcp", json=rpc("tools/list"), headers=AUTH)).json())["result"]["tools"]
-        assert [t["name"] for t in tools] == ["find", "set", "label"]
+        assert [t["name"] for t in tools] == ["find", "set", "label", "rooms"]
     run(tmp_path, scenario)
 
 
@@ -364,3 +364,75 @@ def test_find_reads_a_name_as_people_say_it_like_set_does(tmp_path):
         out, _ = await call(c, "find", {"query": "kitchen fan"})
         assert out["devices"] == []
     run(tmp_path, scenario)
+
+
+# --- the house itself: rooms ---------------------------------------------------
+
+def test_rooms_lists_each_floors_rooms_with_their_devices_and_labels(tmp_path):
+    async def scenario(c):
+        out, err = await call(c, "rooms", {})
+        assert not err
+        assert [f["name"] for f in out["floors"]] == ["Planta baja", "Planta alta"]
+        baja = {r["name"]: r for r in out["floors"][0]["rooms"]}
+        # A device is in the room the household gave it, wherever its pin is.
+        assert [d["name"] for d in baja["Living"]["devices"]] == ["Luz Paula"]
+        assert baja["Living"]["labels"] == ["Ventana"]
+        assert baja["Dormitorio"]["devices"] == []
+        assert 0 < baja["Living"]["area_m2"] < 36                 # walls and furniture not counted
+        alta = out["floors"][1]["rooms"]
+        assert alta[0]["name"] == "Estudio" and [d["name"] for d in alta[0]["devices"]] == ["Lámpara alta"]
+        assert out["no_room"]["names"] == ["Puerta"]
+        assert [(r["name"], [d["name"] for d in r["devices"]]) for r in out["rooms_on_no_plan"]] == \
+            [("Oficina", ["Oficina Tomi"])]
+    run_with_plans(tmp_path, scenario)
+
+
+def test_rooms_narrows_to_a_room_or_a_floor_as_people_say_them(tmp_path):
+    async def scenario(c):
+        out, _ = await call(c, "rooms", {"room": "el dormitorio"})
+        assert [r["name"] for f in out["floors"] for r in f["rooms"]] == ["Dormitorio"]
+        assert "no_room" not in out
+        out, _ = await call(c, "rooms", {"floor": "planta alta"})
+        assert [f["name"] for f in out["floors"]] == ["Planta alta"]
+        out, err = await call(c, "rooms", {"room": "garage"})
+        assert err and "Estudio" in out["error"]
+    run_with_plans(tmp_path, scenario)
+
+
+def test_rooms_without_a_plan_come_from_the_devices(tmp_path):
+    async def scenario(c):
+        out, err = await call(c, "rooms", {})
+        assert not err and "floors" not in out and "No floor plan" in out["note"]
+        assert [r["name"] for r in out["rooms"]] == ["Oficina"]
+        assert out["no_room"]["names"] == ["Puerta"]
+    run(tmp_path, scenario)
+
+
+def test_a_sketched_plan_says_which_rooms_a_door_joins(tmp_path):
+    from home_devices.floorplan import PlanStore
+    from test_floorplan import SKETCH
+
+    reg, ha, app = setup(tmp_path)
+    store = PlanStore(tmp_path / "plans")
+    store.save_sketch({**SKETCH, "rooms": SKETCH["rooms"] + [
+        {"id": "c", "name": "Bodega", "x": 10, "y": 0, "w": 2, "h": 3}]}, "Casa")
+    reg.update("oficina-tomi", {"room": "Living"})
+
+    async def scenario(c):
+        out, _ = await call(c, "rooms", {})
+        rooms = {r["name"]: r for r in out["floors"][0]["rooms"]}
+        assert rooms["Cocina"]["doors_to"] == ["Living"] and rooms["Living"]["doors_to"] == ["Cocina"]
+        assert "doors_to" not in rooms["Bodega"]                  # a wall, no door
+        assert (rooms["Cocina"]["area_m2"], rooms["Living"]["area_m2"]) == (12.0, 18.0)
+
+    async def go():
+        async with TestClient(TestServer(app)) as client:
+            await scenario(client)
+    asyncio.run(go())
+
+
+def test_a_room_said_exactly_beats_one_that_only_contains_it():
+    from home_devices import control
+    devs = [{"room": "Oficina"}, {"room": "Baño Oficina"}]
+    assert control.match_room(devs, "la oficina") == "Oficina"
+    assert control.match_room(devs, "baño de la oficina") == "Baño Oficina"

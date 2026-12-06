@@ -11,15 +11,22 @@ The plans give three kinds of answer the room alone cannot:
   placed device is described by the nearest one within ``NEAR_M``.
 * **distance** -- "the light closest to the TV". Between two points on the
   same plan, in metres, whatever unit the drawing is in.
+
+And what a room is, for "what rooms are there" and "what is in the office":
+its area, the rooms a door on a sketched plan leads to, and the labels drawn
+inside it.
 """
 from __future__ import annotations
 
 import math
 
 from .control import ActionError, fold
-from .floorplan import _room_name
+from .floorplan import _area, _decode_grid, _room_name, contains, room_at
 
 NEAR_M = 1.5
+# How far either side of a door a room is looked for: past the wall's
+# thickness, short of the room beyond the next one.
+DOOR_PROBE_M = 0.35
 UNIT_M = {"mm": 0.001, "cm": 0.01, "m": 1.0, "in": 0.0254, "ft": 0.3048}
 
 
@@ -125,3 +132,58 @@ class Places:
         pt = self._point(dev)
         ds = [d for p in points if (d := self.distance_m(pt, p)) is not None]
         return min(ds) if ds else None
+
+    # --- rooms ------------------------------------------------------------
+
+    @staticmethod
+    def _sketch_polys(plan: dict) -> dict[str, list]:
+        return {r["name"]: r["poly"] for r in (plan.get("sketch") or {}).get("rooms", [])
+                if r.get("name") and r.get("poly")}
+
+    def area_m2(self, plan: dict, room: str) -> float | None:
+        """A sketched room's outline; a drawn one's cells on the plan's grid
+        (walls and furniture not counted, so a little under the real floor)."""
+        poly = self._sketch_polys(plan).get(room)
+        if poly:
+            return round(_area(poly), 1)
+        grid = plan.get("grid")
+        names = [r["name"] for r in plan.get("rooms", [])]
+        if not grid or room not in names:
+            return None
+        cells = plan.get("_cells")
+        if cells is None:
+            cells = plan["_cells"] = _decode_grid(grid)
+        n = cells.count(names.index(room))
+        return round(n * (grid["cell"] * metres_per_unit(plan)) ** 2, 1) or None
+
+    def doors(self, plan: dict) -> dict[str, list[str]]:
+        """Which rooms open into which, from a sketch's doors: a door joins
+        the room on each side of it. A drawn plan has no doors to read."""
+        polys = self._sketch_polys(plan)
+        out: dict[str, set] = {name: set() for name in polys}
+        for d in (plan.get("sketch") or {}).get("doors", []):
+            mx, my = (d["x1"] + d["x2"]) / 2, (d["y1"] + d["y2"]) / 2
+            dx, dy = d["x2"] - d["x1"], d["y2"] - d["y1"]
+            length = math.hypot(dx, dy) or 1.0
+            nx, ny = -dy / length * DOOR_PROBE_M, dx / length * DOOR_PROBE_M
+            sides = []
+            for px, py in ((mx + nx, my + ny), (mx - nx, my - ny)):
+                hit = next((n for n, poly in polys.items() if contains(poly, px, py)), None)
+                sides.append(hit)
+            a, b = sides
+            if a and b and a != b:
+                out[a].add(b)
+                out[b].add(a)
+        return {k: sorted(v) for k, v in out.items()}
+
+    def labels_in(self, plan: dict) -> dict[str, list[str]]:
+        """The labels drawn inside each room that are not a room's name
+        ("Cama", "Sofá", "Ventana")."""
+        out: dict[str, list[str]] = {}
+        for m in self.landmarks.get(plan["id"], []):
+            if m["room"]:
+                continue
+            room = room_at(plan, m["x"], m["y"])
+            if room and m["name"] not in out.setdefault(room, []):
+                out[room].append(m["name"])
+        return out
