@@ -357,6 +357,35 @@ check("  but not Go being out: then the local model, as for anybody",
       A._opencode_engine({"user": CODER, "force_engine": "go"}) == "local")
 A.OPENCODE_FALLBACK, A.OPENCODE_LOCAL_FIRST, A._opencode_local_model, A._go_is_out = _saved
 
+print("\na request the nightly review filed becomes the conversation it is sent in")
+d = coder.post("/improve/api/requests", headers=H,
+               json={"problem": "faltan zip y unzip", "start": False}).get_json()
+nid = d["id"]
+prompt = A._improve_prompt((nid, "faltan zip y unzip", ""), CODER)
+A._improve_link_sent(CODER, "2026-12-06", 1796529192172, prompt)
+conn = A._improve_conn()
+row = conn.execute("SELECT conv, day, status FROM improve_requests WHERE id = ?", (nid,)).fetchone()
+conn.close()
+check("sending its prompt makes that conversation its own, where publish reads the yes "
+      "(fix #32 could not be published: 'no conversation to read an approval from')",
+      row == (1796529192172, "2026-12-06", "investigating"), row)
+A._improve_link_sent(CODER, "2026-12-07", 42, prompt)
+conn = A._improve_conn()
+again = conn.execute("SELECT conv FROM improve_requests WHERE id = ?", (nid,)).fetchone()[0]
+conn.close()
+check("and a second sending does not move it", again == 1796529192172, again)
+d2 = coder.post("/improve/api/requests", headers=H, json={"problem": "otro", "start": False}).get_json()
+A._improve_link_sent("someone-else", "2026-12-06", 7, A._improve_prompt((d2["id"], "otro", ""), CODER))
+conn = A._improve_conn()
+theirs = conn.execute("SELECT conv FROM improve_requests WHERE id = ?", (d2["id"],)).fetchone()[0]
+conn.close()
+check("nobody links another person's request", not theirs, theirs)
+A._improve_link_sent(CODER, "2026-12-06", 8, "Fix this, please: request #%d" % d2["id"])
+conn = A._improve_conn()
+loose = conn.execute("SELECT conv FROM improve_requests WHERE id = ?", (d2["id"],)).fetchone()[0]
+conn.close()
+check("only the request's own prompt links it, not a message that mentions it", not loose, loose)
+
 shutil.rmtree(tmp, ignore_errors=True)
 print("\n%d checks failed" % len(failures) if failures else "\nall checks passed")
 raise SystemExit(1 if failures else 0)

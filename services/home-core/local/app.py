@@ -6920,6 +6920,8 @@ def chat_send():
     day = _conversation_day(username, day, conv_req, space)
     conv, _ = _conv_resolve(username, day, requested=conv_req if conv_req > 0 else None,
                             space=space)
+    if space == OPENCODE_SPACE:
+        _improve_link_sent(username, day, conv, content)
 
     # Anything Alfred spawns into the *background* is still delivered separately
     # through /chat/agent-event, so a task may take three hours and the phone
@@ -8862,6 +8864,30 @@ def _improve_start(username, rid, problem, context):
     return day, conv
 
 
+_IMPROVE_PROMPT_RE = re.compile(r'\s*Fix request #(\d{1,9}), asked of Alfred:')
+
+
+def _improve_link_sent(username, day, conv, content):
+    """A request's prompt sent in the Programmer makes that conversation the
+    request's own -- where `improve publish` reads the person's yes. A request
+    the nightly review filed is never started from the portal (it waits for the
+    person), so until 2026-12-06 its conversation was never recorded and
+    publishing any of them was refused: "no conversation to read an approval
+    from". Only the person's own request, and only one not yet linked."""
+    m = _IMPROVE_PROMPT_RE.match(content or '')
+    if not m or not conv:
+        return
+    conn = _improve_conn()
+    try:
+        conn.execute("UPDATE improve_requests SET conv = ?, day = ?, "
+                     "status = CASE WHEN status = 'open' THEN 'investigating' ELSE status END "
+                     'WHERE id = ? AND username = ? AND COALESCE(conv, 0) = 0',
+                     (int(conv), day, int(m.group(1)), username))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 @app.route('/improve/api/review', methods=['POST'])
 @api_login_required
 def improve_review_start():
@@ -8883,6 +8909,7 @@ def improve_review_start():
     conv = int(time.time() * 1000)
     append_user_history(username, {'role': 'user', 'text': prompt, 'ts': conv, 'conv': conv},
                         day, OPENCODE_SPACE)
+    _improve_link_sent(username, day, conv, prompt)
     msg_content = _compose_turn_content(username, prompt, [], [], OPENCODE_SPACE,
                                         project=IMPROVE_PROJECT)
     turn = _turn_launch(username, day, conv, OPENCODE_SPACE, msg_content, api, nanobot_id,
