@@ -195,13 +195,32 @@ class Searches:
 
     def __init__(self):
         self.runs: dict[str, dict] = {}
+        # The phone follows only the newest search for it (PhoneFinder stops
+        # the one before), so what it says -- where it is, which beacon it
+        # sends -- belongs to every search for that phone still open. Two
+        # searches at once left a map listening for a beacon nobody sent.
+        self.phones: dict[str, dict] = {}     # target login -> {fix, minor, until}
 
     def get(self, tok: str, search: dict) -> dict:
         now = time.time()
         for k in [k for k, v in self.runs.items() if v["until"] < now]:
             del self.runs[k]
+        phone = self.phones.get(search["target"])
+        if not phone or phone["until"] < search["until"]:
+            self.phones[search["target"]] = {"fix": (phone or {}).get("fix"), "minor": search["minor"],
+                                             "until": search["until"]}
         return self.runs.setdefault(tok, {**search, "target_fix": None, "finder_fix": None,
                                           "samples": [], "beacon": None})
+
+    def phone_fix(self, target: str, fix: dict):
+        self.phones.setdefault(target, {"minor": None, "until": 0})["fix"] = fix
+        for run in self.runs.values():
+            if run["target"] == target:
+                run["target_fix"] = fix
+
+    def minor_of(self, run: dict) -> int:
+        """The beacon the phone is sending now: the newest search's."""
+        return (self.phones.get(run["target"]) or {}).get("minor") or run["minor"]
 
     @staticmethod
     def add_sample(run: dict, fix: dict, rssi: float):

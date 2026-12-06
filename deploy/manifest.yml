@@ -2044,7 +2044,7 @@ services:
           MEMBER_PEOPLE: "{derived.member_people}"
           # The portal, for "make it ring" and "stop" in a phone search: both
           # run on the host's network, so loopback reaches it.
-          HOME_DEVICES_PORTAL_URL: "http://127.0.0.1:{services.home-core.port}"
+          HOME_DEVICES_PORTAL_URL: "https://127.0.0.1:{services.home-core.port}"
         state:
           # The registry: every device's name, room, status and place on the
           # plan. The household typed all of it and no scan regenerates it.

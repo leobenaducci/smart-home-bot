@@ -91,3 +91,23 @@ def test_only_the_two_phones_take_part_and_the_finder_sees_both(tmp_path):
             gone = finder.token(SECRET, "999000222", "999000111", time.time() - 5, 31)
             assert (await c.get(f"/api/find/{gone}", headers=headers("999000111"))).status == 410
     asyncio.run(go())
+
+
+def test_a_map_on_an_older_search_follows_the_phone_and_its_current_beacon(tmp_path):
+    """2026-12-06: Alfred started three searches for one phone; the phone
+    followed the newest, the map the first -- one listen, and a meter waiting
+    for a beacon id the phone no longer sent."""
+    app = house(tmp_path)
+    old = finder.token(SECRET, "999000222", "999000111", time.time() + 290, 256)
+    new = finder.token(SECRET, "999000222", "999000111", time.time() + 295, 45620)
+    living = {"ble": [{"addr": TV, "rssi": -46}, {"addr": BULB, "rssi": -84}], "wifi": [{"bssid": AP, "rssi": -70}]}
+
+    async def go():
+        async with TestClient(TestServer(app.build())) as c:
+            await c.get(f"/api/find/{old}", headers=headers("999000111"))          # the map opens on the first
+            r = await c.post(f"/api/find/{new}/target", json={"scan": living}, headers=headers("999000222"))
+            assert (await r.json())["placed"]
+            view = await (await c.get(f"/api/find/{old}", headers=headers("999000111"))).json()
+            assert view["target"]["room"] == "Living"
+            assert view["beacon"]["minor"] == 45620
+    asyncio.run(go())

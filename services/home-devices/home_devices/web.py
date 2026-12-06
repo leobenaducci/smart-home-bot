@@ -293,7 +293,7 @@ class App:
         body = await request.json()
         fix = self._fix(body.get("scan") or {}, request["user"])
         if fix:
-            run["target_fix"] = fix
+            self.searches.phone_fix(run["target"], fix)
         return web.json_response({"ok": True, "placed": bool(fix)})
 
     async def find_finder(self, request):
@@ -317,7 +317,10 @@ class App:
             raise web.HTTPServiceUnavailable(text='{"error": "no portal configured"}', content_type="application/json")
         token = hashlib.sha256(f"{self.secret}:{user}".encode()).hexdigest()
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as http:
-            async with http.post(base + path, json=body,
+            # The portal serves HTTPS with the house's own certificate, on
+            # loopback: nothing to verify there, and plain HTTP to that port
+            # is dropped without an answer (the first "make it ring", 2026-12-06).
+            async with http.post(base + path, json=body, ssl=False,
                                  headers={"X-Proxy-User": user, "X-Proxy-Secret": token}) as r:
                 out = await r.json(content_type=None)
                 if r.status >= 400:
@@ -352,7 +355,8 @@ class App:
         who = self.people_info.get(run["target"]) or {}
         return {"target": {"name": who.get("name") or run["target"], "me": run["target"] == me, **(fix(target) or {})},
                 "finder": fix(run["finder_fix"]), "estimate": estimate,
-                "beacon": {"uuid": finder.BEACON_UUID, "major": finder.BEACON_MAJOR, "minor": run["minor"],
+                "beacon": {"uuid": finder.BEACON_UUID, "major": finder.BEACON_MAJOR,
+                           "minor": self.searches.minor_of(run),
                            "tx_1m": finder.TX_1M, "last": run["beacon"]},
                 "samples": len(run["samples"]), "until": run["until"], "left_s": max(0, round(run["until"] - now))}
 

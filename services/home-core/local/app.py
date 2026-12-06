@@ -18396,6 +18396,8 @@ FIND_PHONE_S = 300
 FIND_PHONE_WAIT_S = 12
 FIND_BEACON_UUID = '6f2c1b9e-4d3a-4e8f-9b17-2a5c0d8e7f31'
 FIND_BEACON_MAJOR = 4701
+_find_active: dict = {}          # (target, finder) -> the search running now
+_find_active_lock = threading.Lock()
 
 
 def _find_sig(payload):
@@ -18451,12 +18453,23 @@ def geo_find_phone():
         return jsonify(error='Solo un administrador puede buscar el telefono de otra persona'), 403
     if not _ntfy_topic(target):
         return jsonify(error='Esa persona no tiene notificaciones configuradas'), 503
-    until = int(time.time()) + FIND_PHONE_S
-    minor = secrets.randbelow(65534) + 1
-    tok = _find_token(target, me, until, minor)
-    _geo_push_control(target, 'phone_find', {'token': tok, 'until': until, 'uuid': FIND_BEACON_UUID,
-                                             'major': FIND_BEACON_MAJOR, 'minor': minor})
-    _geo_notify_watched(me, target, 'locate')
+    # The same question again while a search runs is the same search. Alfred's
+    # shell hands a call this slow to the background after a couple of
+    # seconds, and the model, seeing no answer yet, asked twice more: three
+    # searches, the phone following the last, the map the first (2026-12-06).
+    now = int(time.time())
+    with _find_active_lock:
+        active = _find_active.get((target, me))
+        if active and active['until'] - now > 60:
+            tok, until, minor, repeat = active['token'], active['until'], active['minor'], True
+        else:
+            until, minor, repeat = now + FIND_PHONE_S, secrets.randbelow(65534) + 1, False
+            tok = _find_token(target, me, until, minor)
+            _find_active[(target, me)] = {'token': tok, 'until': until, 'minor': minor}
+    if not repeat:
+        _geo_push_control(target, 'phone_find', {'token': tok, 'until': until, 'uuid': FIND_BEACON_UUID,
+                                                 'major': FIND_BEACON_MAJOR, 'minor': minor})
+        _geo_notify_watched(me, target, 'locate')
     fix = _find_first_fix(tok, me) if data.get('wait', True) else None
     out = {'ok': True, 'user': target, 'name': _tasks_display_name(target), 'until': until,
            'url': f'/home-devices/?find={tok}#map'}
@@ -18478,6 +18491,9 @@ def geo_find_phone_stop():
     target, finder, _until, _minor = found
     if me not in (target, finder) and not _tasks_is_admin(me):
         return jsonify(error='Not your search'), 403
+    with _find_active_lock:
+        if (_find_active.get((target, finder)) or {}).get('token') == (request.get_json(silent=True) or {}).get('token'):
+            _find_active.pop((target, finder), None)
     _geo_push_control(target, 'phone_find_stop', {'token': (request.get_json(silent=True) or {}).get('token')})
     return jsonify(ok=True)
 

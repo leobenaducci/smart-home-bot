@@ -90,6 +90,12 @@ try:
               search == {"target": MEMBER, "finder": MEMBER, "until": body["until"], "minor": extra["minor"]}
               and (finder.BEACON_UUID, finder.BEACON_MAJOR) == (A.FIND_BEACON_UUID, A.FIND_BEACON_MAJOR), search)
 
+    first_tok = extra["token"]
+    pushed.clear()
+    again = post(MEMBER, "/geo/api/find-phone", {"wait": False}).get_json()
+    check("asking again while it runs is the same search, and the phone is not told twice",
+          again["url"].endswith(first_tok + "#map") and not pushed, (again, pushed))
+
     pushed.clear()
     r = post(ADMIN, "/geo/api/find-phone", {"user": MEMBER, "wait": False})
     check("an admin can search anyone's", r.status_code == 200 and pushed[0][0] == MEMBER, r.get_json())
