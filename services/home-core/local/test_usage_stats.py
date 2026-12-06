@@ -472,6 +472,51 @@ r = db.execute('SELECT stop_reason, turn_id, latency_ms FROM token_usage '
 check("a report with no turn leaves latency unknown, not zero", r == ('', '', None), r)
 db.close()
 
+# --- What is priced, and what is free ----------------------------------------
+print("\nthe 2026-12 roles are priced, and the household's own card is free")
+import sqlite3  # noqa: E402
+
+
+def _stored(model, provider):
+    client.post('/chat/usage', headers=_h(), json={
+        'session_key': f'websocket:homeweb:{USER1}:{DAY}', 'model': model, 'provider': provider,
+        'usage': {'prompt_tokens': 1_000_000, 'cached_tokens': 900_000, 'completion_tokens': 10_000}})
+    con = sqlite3.connect(A.USAGE_DB_PATH)
+    v = con.execute('SELECT cost_usd FROM token_usage WHERE model = ? ORDER BY id DESC LIMIT 1',
+                    (model,)).fetchone()[0]
+    con.close()
+    return v
+
+
+for m in ('claude-haiku-5-5', 'gpt-6-luna', 'claude-sonnet-5-5', 'gpt-6-sol'):
+    check(f"{m} is priced (it was recorded unpriced for weeks)", (_stored(m, 'custom') or 0) > 0)
+check("Haiku: 100k uncached x 0.10 + 900k cached x 0.01 + 10k out x 0.50",
+      abs(_stored('claude-haiku-5-5', 'custom') - (0.01 + 0.009 + 0.005)) < 1e-9)
+check("a turn on the house's own card costs nothing, which is not 'unknown'",
+      _stored('gemma4:e4b', 'ollama_text') == 0.0)
+check("nor does a model reached by its path on disk",
+      _stored('/var/lib/home-stack/models/x.gguf', 'ollama_bolt') == 0.0)
+check("NanoGPT is a flat subscription: nothing per turn", _stored('z-ai/glm-5.3', 'nanogpt') == 0.0)
+check("an unknown paid model still says unknown", _stored('somebody/new-model', 'together') is None)
+
+con = sqlite3.connect(A.USAGE_DB_PATH)
+today = time.strftime('%Y-%m-%d')
+con.executemany(
+    "INSERT INTO token_usage (username, ts, day, scope, model, prompt_tokens, cached_tokens, "
+    "completion_tokens, provider, cost_usd) VALUES (?,?,?,?,?,?,?,?,?,NULL)",
+    [(USER1, 0, today, 'dsg', 'gpt-6-sol', 1_000_000, 0, 0, 'custom'),
+     (USER1, 0, '2020-01-01', 'dsg', 'gpt-6-sol', 1_000_000, 0, 0, 'custom'),
+     (USER1, 0, '2020-01-01', '', 'gemma4:e4b', 5, 0, 0, 'ollama_text'),
+     (USER1, 0, today, '', 'z-ai/glm-5.3', 5, 0, 0, '')])
+A._usage_backfill_unpriced(con)
+rows = con.execute("SELECT day, model, provider, cost_usd FROM token_usage WHERE ts = 0 "
+                   "ORDER BY id").fetchall()
+con.close()
+check("a recent turn recorded before its rate existed is priced now", rows[0][3] == 2.0, rows)
+check("an old one is left alone: today's rate is not that day's", rows[1][3] is None, rows)
+check("a free turn is free whenever it ran", rows[2][3] == 0.0, rows)
+check("a row that does not say its provider stays unknown", rows[3][3] is None, rows)
+
 shutil.rmtree(tmp, ignore_errors=True)
 print("\n%d checks failed" % len(failures) if failures else "\nall checks passed")
 raise SystemExit(1 if failures else 0)

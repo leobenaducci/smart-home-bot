@@ -28,10 +28,24 @@ def capture_message_deliveries() -> Generator[set[tuple[str, str]], None, None]:
     """Record successful MessageTool targets within one agent run."""
     sends: set[tuple[str, str]] = set()
     token = _CURRENT_MESSAGE_SENDS.set(sends)
+    sent_token = _SENT_THIS_RUN.set(set())  # household
     try:
         yield sends
     finally:
+        _SENT_THIS_RUN.reset(sent_token)
         _CURRENT_MESSAGE_SENDS.reset(token)
+
+
+# household: what this run already sent, word for word. A Designer turn sent the
+# same closing message about twenty times, with empty replies between, before
+# the repeat guard stopped it at eight identical calls -- and every one reached
+# the person (2026-12-05, review #34). A second identical send is refused here,
+# and the model is told why, which is what ends the loop.
+_SENT_THIS_RUN: ContextVar[set[tuple[str, str, str, tuple[str, ...]]] | None] = ContextVar(
+    "message_sent_this_run", default=None,
+)
+_ALREADY_SENT = ("Not sent: this exact message already went to this chat in this turn, so "
+                 "the person has it. If the task is done, stop and give your final answer.")
 
 
 @tool_parameters(
@@ -250,8 +264,14 @@ class MessageTool(Tool):
             logger.debug("MessageTool: delivery suppressed during internal check")
             return f"Message acknowledged for {channel}:{chat_id} (not delivered)"
 
+        sent_this_run = _SENT_THIS_RUN.get()  # household
+        key = (channel, str(chat_id), content.strip(), tuple(media or []))
+        if sent_this_run is not None and key in sent_this_run:
+            return _ALREADY_SENT
         try:
             await self._send_callback(msg)
+            if sent_this_run is not None:
+                sent_this_run.add(key)
             sends = _CURRENT_MESSAGE_SENDS.get()
             if sends is not None:
                 sends.add((channel, chat_id))

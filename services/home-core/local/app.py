@@ -20407,6 +20407,8 @@ USAGE_RATES = {
     'openai/gpt-oss-20b':                            (0.05, 0.2, 0.05),
     'glm-5.3-flash':                                 (0.075, 0.25, 0.015),
     'arize-ai/qwen-2-1.5b-instruct':                 (0.1, 0.1, 0.1),
+    'claude-haiku-5-5':                              (0.1, 0.5, 0.01),   # 2026-12-05, Zen
+    'gpt-6-luna':                                    (0.1, 0.5, 0.01),   # 2026-12-05, Zen
     'deepseek-ai/DeepSeek-V4-Flash-0731':            (0.14, 0.28, 0.03),
     'deepseek-v4-flash':                             (0.14, 0.28, 0.028),
     'Qwen/Qwen3.8-Flash':                            (0.15, 0.47, 0.15),
@@ -20474,6 +20476,12 @@ USAGE_RATES = {
     'gemini-3-pro':                                  (2, 12, 0.2),
     'gemini-3.1-pro':                                (2, 12, 0.2),
     'gpt-5.6-sol':                                   (2, 10, 0.2),
+    # 2026-12-05, models.dev's `opencode` entry: the roles moved to these and
+    # every turn on them was recorded unpriced. sol's calls past 272k tokens
+    # cost twice this; a record is a whole turn, so that tier is not seen here.
+    'gpt-6-sol':                                     (2, 10, 0.2),
+    'claude-sonnet-5-5':                             (2, 10, 0.1),
+    'gpt-6-astra':                                   (10, 50, 1),
     'grok-4.5':                                      (2, 6, 0.3),
     'grok-4.6':                                      (2, 6, 0.5),
     'Qwen/Qwen3.7-Max':                              (2.5, 7.5, 0.5),
@@ -20803,6 +20811,7 @@ def init_usage_db():
         CREATE INDEX IF NOT EXISTS idx_turn_events_day ON turn_events(day);
         CREATE INDEX IF NOT EXISTS idx_turn_events_turn ON turn_events(turn_id);
     ''')
+    _usage_backfill_unpriced(conn)
     conn.commit()
     conn.close()
 
@@ -20997,11 +21006,50 @@ def _usage_label(scope):
     return (scope or 'Alfred normal', '🤵')
 
 
-def _usage_cost(model, prompt, cached, completion):
+def _usage_free(provider, model):
+    """A record nothing bills per token: the household's own card (an Ollama or
+    llama.cpp server, the local model's providers, pi on it) or a flat
+    subscription (NanoGPT). Zero is the cost of the turn, not "unknown" --
+    which is what NULL says, and why 9,000 local turns used to read as
+    unpriced (2026-12-06)."""
+    p = str(provider or '').lower()
+    return (p.startswith(('ollama', 'llamacpp', 'everyday_local', 'programmer_local'))
+            or p == 'nanogpt' or str(model or '').startswith('/'))
+
+
+def _usage_backfill_unpriced(conn):
+    """Price the rows recorded unpriced that can be priced now: the free ones
+    (`_usage_free`), and the last 60 days of a model whose rate was added after
+    it started running -- the roles moved to Zen's 2026-12 models for weeks
+    before the table named them. Only NULLs are touched, so a stored price is
+    never re-valued, and every boot after the first finds nothing to do.
+    Needs the provider column, which a database older than it lacks."""
+    if 'provider' not in {r[1] for r in conn.execute('PRAGMA table_info(token_usage)')}:
+        return
+    rows = conn.execute(
+        "SELECT id, provider, model, prompt_tokens, cached_tokens, completion_tokens "
+        "FROM token_usage WHERE cost_usd IS NULL").fetchall()
+    cutoff = (datetime.now() - timedelta(days=60)).strftime('%Y-%m-%d')
+    recent = {r[0] for r in conn.execute(
+        'SELECT id FROM token_usage WHERE cost_usd IS NULL AND day >= ?', (cutoff,))}
+    for rid, provider, model, p, c, o in rows:
+        if _usage_free(provider, model):
+            cost = 0.0
+        elif rid in recent:
+            cost = _usage_cost(model, p or 0, c or 0, o or 0)
+        else:
+            continue
+        if cost is not None:
+            conn.execute('UPDATE token_usage SET cost_usd = ? WHERE id = ?', (cost, rid))
+
+
+def _usage_cost(model, prompt, cached, completion, provider=''):
     """Dollar-equivalent for one record. Uncached input is billed at `input`,
     the rest at `cache_read` — about three fifths of it, measured over 1,415
     real runs. Enough that a model has to be chosen on both numbers, and not
     so much that `cache_read` alone decides: notification triage caches 34%."""
+    if _usage_free(provider, model):
+        return 0.0
     rate = USAGE_RATES.get(model)
     if not rate:
         return None
@@ -21060,7 +21108,7 @@ def usage_ingest():
     # `unpriced` and reports on the page. It is unambiguous because the
     # migration backfilled every pre-existing row, so a NULL from here on
     # means "nobody could price this when it ran" and nothing else.
-    row = row + (_usage_cost(row[4], row[5], row[6], row[7]),)
+    row = row + (_usage_cost(row[4], row[5], row[6], row[7], data.get('provider') or ''),)
     route = data.get('route') if isinstance(data.get('route'), dict) else {}
     row = row + (str(route.get('tier') or '')[:16], str(route.get('label') or '')[:16],
                  str(route.get('source') or '')[:24])
