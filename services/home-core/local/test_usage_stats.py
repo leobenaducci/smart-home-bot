@@ -521,11 +521,11 @@ check("a row that does not say its provider stays unknown", rows[3][3] is None, 
 # --- What one person may spend in a month --------------------------------------
 print("\na monthly limit per person: a warning, a pause, an approval")
 import hashlib  # noqa: E402
+import json  # noqa: E402
 
 pushed = []
-A._notify_user = lambda who, msg, **kw: pushed.append(('user', who, msg)) or True
-A._notify_tasks_admins = lambda msg, **kw: pushed.append(
-    ('admins', None, msg(USER1) if callable(msg) else msg))
+A._notify_user = lambda who, msg, **kw: pushed.append(
+    ('admins' if who in A.ADVANCED_USERS else 'user', who, msg, kw)) or True
 
 
 def spend(user, dollars, provider='custom', model='claude-sonnet-5-5'):
@@ -546,9 +546,12 @@ spend(USER4, 5.2 - start)
 b = budget(USER4)
 check("past $5 they are warned, and may still write", b['state'] == 'warned' and 'message' not in b, b)
 check("the person is told once", [p for p in pushed if p[0] == 'user' and p[1] == USER4].__len__() == 1, pushed)
-check("and the admins once", [p for p in pushed if p[0] == 'admins'].__len__() == 1, pushed)
+ADMINS = len(A.ADVANCED_USERS)
+check("and each admin once", [p for p in pushed if p[0] == 'admins'].__len__() == ADMINS, pushed)
+check("the soft warning needs nothing from the admins: no button",
+      all(not p[3].get('actions') for p in pushed), pushed)
 spend(USER4, 1)
-check("more spending does not repeat the warning", len(pushed) == 2, pushed)
+check("more spending does not repeat the warning", len(pushed) == 1 + ADMINS, pushed)
 spend(USER4, 50, provider='opencode-go', model='opencode-go/kimi-k3')
 check("the flat Go plan is not counted", budget(USER4)['used'] < 15, budget(USER4))
 spend(USER4, 9)
@@ -556,21 +559,29 @@ b = budget(USER4)
 check("past $15 their messages are paused", b['state'] == 'blocked', b)
 check("with a message the assistant shows instead of answering",
       bool(b.get('message')), b)
-check("the pause is told to the person and to the admins, once each",
-      [p[0] for p in pushed[2:]] == ['user', 'admins'], pushed)
+hard = pushed[1 + ADMINS:]
+check("the pause is told to the person and to each admin, once",
+      [p[0] for p in hard] == ['user'] + ['admins'] * ADMINS, hard)
+btn = [a for p in hard if p[0] == 'admins' for a in (p[3].get('actions') or [])]
+check("the admins' push carries an Approve button for that person",
+      len(btn) == ADMINS and all(b['url'].endswith('/stats/api/spend/approve-native')
+                                 and json.loads(b['body']) == {'user': USER4} for b in btn), btn)
+check("every push opens the chat", all(p[3].get('click') for p in pushed), pushed)
 spend(USER4, 1)
-check("and not again while it lasts", len(pushed) == 4, pushed)
+check("and not again while it lasts", len(pushed) == 2 * (1 + ADMINS), pushed)
 
 r = client.post('/stats/api/spend/approve', headers=_h(USER4), json={'user': USER4})
 check("a person cannot approve themselves unless an admin", r.status_code == 403, r.status_code)
-r = client.post('/stats/api/spend/approve', headers=_h(USER1), json={'user': USER4})
+r = A.app.test_client().post('/stats/api/spend/approve-native', headers=_h(USER1),
+                             json={'user': USER4})
 b = budget(USER4)
 check("an admin's approval lets them write again, from zero",
       r.status_code == 200 and b['state'] == 'ok' and b['used'] == 0, b)
 check("and they are told", pushed[-1][0] == 'user' and pushed[-1][1] == USER4, pushed[-1])
 n = len(pushed)
 spend(USER4, 5.5)
-check("another $5 warns again", budget(USER4)['state'] == 'warned' and len(pushed) == n + 2, pushed[n:])
+check("another $5 warns again", budget(USER4)['state'] == 'warned' and len(pushed) == n + 1 + ADMINS,
+      pushed[n:])
 spend(USER4, 10)
 check("and another $15 pauses again", budget(USER4)['state'] == 'blocked', budget(USER4))
 

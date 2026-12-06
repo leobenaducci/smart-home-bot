@@ -21267,13 +21267,20 @@ def _spend_notify(kind, st):
     user = st['user']
     params = {'used': _spend_money(st['used']), 'soft': _spend_money(st['soft'] or 0),
               'hard': _spend_money(st['hard'] or 0)}
-    click = f'{HOMECORE_PUBLIC_URL}/stats#spend'
     if user != HOUSE_LOGIN:
         _notify_user(user, t_for(user, f'spend.{kind}_user', **params),
-                     title=t_for(user, f'spend.{kind}_title'), tags=['money_with_wings'])
-    _notify_tasks_admins(
-        lambda a: t_for(a, f'spend.{kind}_admin', name=_spend_name(user), **params),
-        title=lambda a: t_for(a, f'spend.{kind}_title'), tags=['money_with_wings'], click=click)
+                     title=t_for(user, f'spend.{kind}_title'), tags=['money_with_wings'],
+                     click=chat_link())
+    # The admins approve from the push itself: the app has no page for /stats,
+    # so a button that answers in place is the one that works on a phone.
+    for a in ADVANCED_USERS:
+        actions = ([{'action': 'http', 'label': t_for(a, 'spend.approve_btn'), 'method': 'POST',
+                     'url': f'{HOMECORE_PUBLIC_URL}/stats/api/spend/approve-native',
+                     'body': json.dumps({'user': user}), 'clear': True}]
+                   if kind == 'hard' else None)
+        _notify_user(a, t_for(a, f'spend.{kind}_admin', name=_spend_name(user), **params),
+                     title=t_for(a, f'spend.{kind}_title'), tags=['money_with_wings'],
+                     click=chat_link(), actions=actions)
 
 
 @app.route('/chat/budget')
@@ -21314,16 +21321,12 @@ def spend_overview():
                    people=sorted(rows, key=lambda r: -r['used']))
 
 
-@app.route('/stats/api/spend/approve', methods=['POST'])
-@api_login_required
-def spend_approve():
-    """An admin lets a person go on: both limits start again from now."""
-    admin = session['user']
+def _spend_approve(admin, who):
+    """Both limits start again from what *who* has spent by now. (state, error)."""
     if admin not in ADVANCED_USERS:
-        return jsonify(error='forbidden'), 403
-    who = str((request.get_json(silent=True) or {}).get('user') or '').strip()
+        return None, ('forbidden', 403)
     if not who or (who != HOUSE_LOGIN and not find_user(who)):
-        return jsonify(error='unknown person'), 400
+        return None, ('unknown person', 400)
     conn = _usage_conn()
     try:
         st = _spend_state(conn, who)
@@ -21338,8 +21341,28 @@ def spend_approve():
         _notify_user(who, t_for(who, 'spend.approved_user', admin=_tasks_display_name(admin),
                                 soft=_spend_money(st['soft'] or 0),
                                 hard=_spend_money(st['hard'] or 0)),
-                     title=t_for(who, 'spend.approved_title'), tags=['white_check_mark'])
-    return jsonify(st)
+                     title=t_for(who, 'spend.approved_title'), tags=['white_check_mark'],
+                     click=chat_link())
+    return st, None
+
+
+@app.route('/stats/api/spend/approve', methods=['POST'])
+@api_login_required
+def spend_approve():
+    """An admin lets a person go on, from /stats."""
+    who = str((request.get_json(silent=True) or {}).get('user') or '').strip()
+    st, err = _spend_approve(session['user'], who)
+    return (jsonify(error=err[0]), err[1]) if err else jsonify(st)
+
+
+@app.route('/stats/api/spend/approve-native', methods=['POST'])
+@_geo_native_auth
+def spend_approve_native():
+    """The same, from the button on the admins' push. Native-app path (session
+    cookie, CSRF-exempt), as the reminder and chore buttons."""
+    who = str((request.get_json(silent=True) or {}).get('user') or '').strip()
+    st, err = _spend_approve(session['user'], who)
+    return (jsonify(error=err[0]), err[1]) if err else jsonify(st)
 
 
 def _clean_local_name(name):
