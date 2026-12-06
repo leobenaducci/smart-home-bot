@@ -18488,10 +18488,10 @@ def geo_find_phone():
             minutes = max(1, round(ls['age_s'] / 60))
             out['note'] = (f"The phone has not placed itself yet (a locked phone hears little). Its last "
                            f"known place in the house: {ls['room']}, {minutes} min ago. Say that, and that "
-                           "the map keeps looking for five minutes.")
+                           "the meter card below keeps looking for five minutes.")
         else:
             out['note'] = ('The phone has not answered yet: it may be off, out of the house or '
-                           'without the app running. The map keeps looking for five minutes.')
+                           'without the app running. The meter card below keeps looking for five minutes.')
     return jsonify(out)
 
 
