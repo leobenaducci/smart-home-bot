@@ -50,14 +50,15 @@ opens both — `https://opencode.ai/zen/v1` is Zen, per token; `/zen/go/v1` is t
 flat $10/month Go subscription — and which one a caller may reach depends on
 what the caller *is*.
 
-`opencode serve` may use Go, and does: it is OpenCode's own binary, driven by a
-person sitting in the Programmer space, holding its own credential and
-identifying itself as the client Go is sold for. That is the shape the flat plan
-was built around, and the household pays for it. A person asking Alfred in the
-chat to fix himself counts as driving it: the `self-improve` skill starts *one*
-Programmer run for that request, at their pace, in a conversation they are
-watching (docs/self-improvement.md). A timer, a nightly job or an evaluator
-pass starting one does not, and runs on Zen.
+`opencode serve` may use Go, and does: it is OpenCode's own binary, holding its
+own credential and identifying itself as the client Go is sold for. **The rule
+is the binary, not who starts the run** (household decision, 2026-12-05): a
+person in the Programmer space, the `self-improve` skill asking for a fix, and
+the nightly review (`improve-review.timer`) all start Programmer runs in
+`opencode serve`, and all of them may use Go. Until that day a timer or nightly
+job starting one was refused and ran on Zen; the household changed it knowing
+the risk below -- unattended load on the flat plan is what Go's terms police --
+and chose it for the Programmer's own runs only.
 
 Nothing else in this stack may. Go's traffic is "monitored for abusive traffic
 that degrades the experience for other users" and expects a client that

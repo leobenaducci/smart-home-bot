@@ -6848,7 +6848,7 @@ def _compose_turn_content(username, content, images, docs, space, seed=None,
 
 
 def _turn_launch(username, day, conv, space, msg_content, api, nanobot_id,
-                 project=None):
+                 project=None, engine=None):
     """Hand one composed turn to a worker that owns it from here on.
 
     Nothing about whether it finishes depends on the request staying open (see
@@ -6857,6 +6857,9 @@ def _turn_launch(username, day, conv, space, msg_content, api, nanobot_id,
     """
     chat_id = _conv_chat_id(username, day, conv, space)
     turn = _turn_new(username, chat_id, day, conv, space, project=project)
+    # A Programmer run that must start on one engine whatever the local-first
+    # order says (the nightly review: Go, `_opencode_engine`).
+    turn['force_engine'] = engine
     threading.Thread(
         target=_turn_worker,
         # `powerful` is False even inside a profession: the profession's name
@@ -6868,6 +6871,7 @@ def _turn_launch(username, day, conv, space, msg_content, api, nanobot_id,
         args=(turn, api, nanobot_id, msg_content, False, space or None),
         daemon=True,
     ).start()
+    return turn
     return turn
 
 
@@ -7754,6 +7758,10 @@ def _opencode_engine(turn, msg_content=''):
         return 'go'
     if _go_is_out():
         return 'local'
+    # The nightly review asks for Go outright: nobody is there to press
+    # "Retry on Go", and Go is what the household chose it for (CLAUDE.md).
+    if turn.get('force_engine') == 'go':
+        return 'go'
     if not OPENCODE_LOCAL_FIRST:
         return 'go'
     if _opencode_asked_for_go(turn['user'], msg_content):
@@ -8852,6 +8860,46 @@ def _improve_start(username, rid, problem, context):
     finally:
         conn.close()
     return day, conv
+
+
+@app.route('/improve/api/review', methods=['POST'])
+@api_login_required
+def improve_review_start():
+    """The nightly review's write-up, as a Programmer run on Go (CLAUDE.md:
+    Go is for `opencode serve`, whoever starts the run). The timer's code
+    picked the evidence and wrote the prompt; this opens a conversation of the
+    reader's own in the Programmer space, titled as the review, and starts it.
+    `improve review` polls `GET .../review/<turn>` for the answer."""
+    username = session['user']
+    prompt = str((request.get_json(silent=True) or {}).get('prompt') or '').strip()
+    if not prompt:
+        return jsonify(error='no prompt'), 400
+    if not _opencode_url(username):
+        return jsonify(ok=False, error='the Programmer does not run on opencode for this member'), 409
+    api, nanobot_id = _nanobot_for(username)
+    if not api:
+        return jsonify(ok=False, error='no assistant for this member'), 409
+    day = _writing_day(None)
+    conv = int(time.time() * 1000)
+    append_user_history(username, {'role': 'user', 'text': prompt, 'ts': conv, 'conv': conv},
+                        day, OPENCODE_SPACE)
+    msg_content = _compose_turn_content(username, prompt, [], [], OPENCODE_SPACE,
+                                        project=IMPROVE_PROJECT)
+    turn = _turn_launch(username, day, conv, OPENCODE_SPACE, msg_content, api, nanobot_id,
+                        project=IMPROVE_PROJECT, engine='go')
+    return jsonify(ok=True, turn=turn['id'], day=day, conv=conv)
+
+
+@app.route('/improve/api/review/<turn_id>')
+@api_login_required
+def improve_review_poll(turn_id):
+    """Where the review's run is: `done` and, once done, the answer's text."""
+    with _turns_lock:
+        turn = _turns.get(turn_id)
+    if not turn or turn['user'] != session['user']:
+        return jsonify(ok=False, error='no such run (finished more than 20 minutes ago?)'), 404
+    return jsonify(ok=True, done=bool(turn['done']), text=turn['text'] if turn['done'] else '',
+                   error=turn.get('error'), engine=turn.get('engine'))
 
 
 def _improve_turn(username, day, conv, text, api, nanobot_id):

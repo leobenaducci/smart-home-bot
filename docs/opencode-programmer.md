@@ -323,9 +323,8 @@ it stopped. With Go available, the *Retry on OpenCode Go* button follows: the
 person decides. Go is told the local model went first and may have changed
 files. A local answer whose last step failed gets the same button.
 
-This is still a person driving opencode in a conversation they are watching,
-so Go is used as the flat plan intends (see CLAUDE.md): the hand-over happens
-inside their turn, never from a timer.
+This is opencode driving Go, which is what CLAUDE.md allows it for (the rule is
+the binary; since 2026-12-05 a run the nightly review starts may use it too).
 
 
 ### Local turns on omp

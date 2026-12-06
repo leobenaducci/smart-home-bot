@@ -178,12 +178,17 @@ def cmd_review(args) -> int:
     day = args.day or (datetime.now(tz).date() - timedelta(days=1)).isoformat()
     eps = collect_day(state, d, day, tz, 0.0, red, key)
     model = None
+    login = RV.recipient(cfg)
     if not args.no_model:
+        # The reader's Programmer writes it, on Go (CLAUDE.md). Nobody named to
+        # read it: nobody to run it as, and code only.
         import deploy  # noqa: PLC0415
-        model = RV.local_model(Path.home() / ".config" / "home-stack" / "opencode-providers.env",
-                               deploy.OPENCODE_FALLBACK_PORT, deploy.OMP_MODEL_ID)
-        if model is None:
-            print("  note: no key for the Programmer's local model; code only")
+        secret = _env_value(Path(deploy.SECRETS), "PROXY_SHARED_SECRET")
+        port = int(((cfg.get("services") or {}).get("home-core") or {}).get("port") or 0)
+        if login and secret and port:
+            model = RV.programmer(port, secret, login)
+        else:
+            print("  note: no reader, portal port or proxy secret for the Programmer; code only")
     lang = str((cfg.get("locale") or {}).get("default") or "en")
     rep = RV.review(eps, state, model, lang)
     if args.dry_run:
@@ -192,7 +197,6 @@ def cmd_review(args) -> int:
     path = RV.write(d, day, rep)
     print(f"review of {day}: {rep['flagged']} flagged, {len(rep['issues'])} issue(s), "
           f"{rep['source']} -> {path}")
-    login = RV.recipient(cfg)
     if not login:
         print("  not sent: assistant.improve.review.to names nobody")
         return 0

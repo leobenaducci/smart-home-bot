@@ -20,14 +20,13 @@ Alfred, asked in chat  ->    (a request becomes an issue the same way)        ->
           ^---------- did the issue come back in the next 7 days? -----------'
 ```
 
-**Where the models run, and why only there.** Every model step -- evaluating,
-fixing, judging a fix -- runs in `opencode serve` on OpenCode **Go**, Kimi K2
-code, started by a person in the Programmer space. `CLAUDE.md` allows Go only
-for that: opencode's own binary answering somebody at the keyboard. A nightly
-job that opened an opencode session with nobody there would be the unattended
-load Go's terms police, just routed through opencode, so **nothing scheduled
-runs on Go**. What runs on its own is local: collect, redact, and the nightly
-review on the Programmer's own model (next section).
+**Where the models run.** Every model step -- the nightly review, evaluating,
+fixing, judging a fix -- runs in `opencode serve` on OpenCode **Go**, as a
+Programmer run. `CLAUDE.md` allows Go for `opencode serve` and nothing else,
+whoever starts the run: since 2026-12-05 that includes the 2am timer (a
+household decision, taken knowing that unattended load is what Go's terms
+police). What runs outside opencode stays off Go: collect and redact are code,
+and no model call is made from the timer itself.
 (Measured alternative, 2026-09-29: GPT-6 Sol on Zen, per token, would have
 been about $10-20 a month for the same evaluation, unattended.)
 
@@ -54,13 +53,18 @@ Every night at 2am (`improve-review.timer`, installed with the Programmer):
    five tool calls or more (`many_calls_action`). The only slow signal before
    was 90 s, so a fan and a lamp switched in 32 s and nine calls -- it worked,
    nobody complained -- was invisible.
-3. **The local model writes it up.** The flagged turns, worst first (at most
-   20), and a day of counts go to the Programmer's local model on :11460,
-   which answers at most six issues in a fixed JSON shape: what happened, the
-   likely cause, where a fix goes, a fix idea. Anything off the shape is
-   dropped; turn ids it did not see are dropped. Asking it reserves the
-   Studio's card, and it stops itself when idle. No model, a taken card or a
-   prose answer: the review still goes out, code only, and says why.
+3. **The Programmer writes it up, on Go.** The flagged turns, worst first (at
+   most 20), and a day of counts go to the Programmer of the login in
+   `assistant.improve.review.to`, as one run in `opencode serve` forced onto Go
+   (`POST /improve/api/review`; the timer polls `GET .../review/<run>`). It may
+   read the code and the logs to find causes, changes nothing, and ends with at
+   most six issues in a fixed JSON shape: what happened, the likely cause, where
+   a fix goes, a fix idea. Anything off the shape is dropped; turn ids it did
+   not see are dropped. The run is a conversation of its own in that person's
+   Programmer space, so it can be read. No reader, Go out (then the local model
+   takes it, as for any Programmer turn), or a prose answer: the review still
+   goes out, code only, and says why. Until 2026-12-05 this step ran on the
+   Programmer's local model, because no timer was allowed Go.
 4. **Filed, not started.** Each issue is a fix request (`start: false`), so
    nothing runs in the Programmer at 2am. One message goes to the chat of the
    login in `assistant.improve.review.to`, with the summary and each request's

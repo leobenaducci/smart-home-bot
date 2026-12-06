@@ -322,6 +322,41 @@ check("and never sends it", "sendMessage" not in fill and "send(" not in fill an
 check("the requests are a login-keyed table",
       ("improve.db", "improve_requests", "username") in A.LOGIN_KEYED_TABLES)
 
+print("\nthe nightly review: a Programmer run on Go (CLAUDE.md: Go is for opencode serve)")
+A.append_user_history = _REAL_APPEND
+A._nanobot_for = lambda login: ("http://nanobot.invalid", 1)
+started = []
+A._turn_launch = lambda *a, **kw: started.append((a, kw)) or {"id": "rv1"}
+r = coder.post("/improve/api/review", headers=H, json={"prompt": "Revisá el día de ayer."})
+d = r.get_json()
+check("it starts one run, in the reader's Programmer, on Go",
+      r.status_code == 200 and d.get("turn") == "rv1" and len(started) == 1
+      and started[0][0][0] == CODER and started[0][0][3] == "programmer"
+      and started[0][1].get("engine") == "go", (d, started))
+check("an empty prompt starts nothing",
+      coder.post("/improve/api/review", headers=H, json={"prompt": " "}).status_code == 400
+      and len(started) == 1)
+check("somebody without an opencode Programmer is refused",
+      other.post("/improve/api/review", headers=H, json={"prompt": "x"}).status_code == 409)
+with A._turns_lock:
+    A._turns["rv1"] = {"id": "rv1", "user": CODER, "done": False, "text": "", "error": None, "engine": "go"}
+check("the poll says it is running", coder.get("/improve/api/review/rv1").get_json().get("done") is False)
+A._turns["rv1"].update(done=True, text='{"summary": "ok", "issues": []}')
+pl = coder.get("/improve/api/review/rv1").get_json()
+check("and, once done, gives the answer", pl.get("done") is True and pl.get("text", "").startswith("{"), pl)
+check("only to the person it ran for", other.get("/improve/api/review/rv1").status_code == 404)
+_saved = (A.OPENCODE_FALLBACK, A.OPENCODE_LOCAL_FIRST, A._opencode_local_model, A._go_is_out)
+A.OPENCODE_FALLBACK, A.OPENCODE_LOCAL_FIRST = True, True
+A._opencode_local_model = lambda: "coder"
+A._go_is_out = lambda: False
+check("a forced Go run skips the local-first order",
+      A._opencode_engine({"user": CODER, "force_engine": "go"}) == "go"
+      and A._opencode_engine({"user": CODER}) == "local")
+A._go_is_out = lambda: True
+check("  but not Go being out: then the local model, as for anybody",
+      A._opencode_engine({"user": CODER, "force_engine": "go"}) == "local")
+A.OPENCODE_FALLBACK, A.OPENCODE_LOCAL_FIRST, A._opencode_local_model, A._go_is_out = _saved
+
 shutil.rmtree(tmp, ignore_errors=True)
 print("\n%d checks failed" % len(failures) if failures else "\nall checks passed")
 raise SystemExit(1 if failures else 0)
