@@ -154,3 +154,13 @@ g.sketch .end { fill:var(--accent); cursor:grab; }
 .marker.person .label { display:block; font-weight:600; }
 .marker.person.medium { opacity:.85; }
 .marker.person.stale { opacity:.45; }
+
+/* Looking for a phone */
+.find { border:1px solid var(--accent); border-radius:12px; padding:12px 14px; margin-bottom:12px; }
+.find h2 { margin:0 0 4px; }
+.find progress { width:100%; height:22px; accent-color:var(--accent); }
+.find .meter-label { font-size:18px; font-weight:600; margin:4px 0 10px; }
+.find-bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.marker.lost { background:var(--accent); border-color:var(--card); font-size:18px; pointer-events:none; z-index:3; }
+.marker.lost .label { display:block; font-weight:700; }
+.marker.lost.rough { opacity:.75; }

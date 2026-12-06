@@ -205,6 +205,10 @@ services:
           MEMBER_LOCALES: "{derived.member_locales}"
           HOME_STACK_DEFAULT_LOCALE: "{locale.default}"
           HOME_STACK_LOCALES: "{derived.locales_available}"
+          # The devices service, for a phone search's first answer (the
+          # portal waits for the lost phone to say which room it is in). Both
+          # on the host's network; empty-safe: the search still starts.
+          HOME_DEVICES_LOCAL_URL: "http://127.0.0.1:{services.home-devices.port}"
           HOUSE_ONLY_APPS: "{derived.house_only_apps}"
           # Pages the household's plugins ask the portal to carry (`mounts:` in
           # their plugin.yml), with where each answers.
@@ -2038,6 +2042,9 @@ services:
           # Names and admins, for the phones on the plan: only an admin sees
           # where everyone else is (household decision, 2026-12-06).
           MEMBER_PEOPLE: "{derived.member_people}"
+          # The portal, for "make it ring" and "stop" in a phone search: both
+          # run on the host's network, so loopback reaches it.
+          HOME_DEVICES_PORTAL_URL: "http://127.0.0.1:{services.home-core.port}"
         state:
           # The registry: every device's name, room, status and place on the
           # plan. The household typed all of it and no scan regenerates it.

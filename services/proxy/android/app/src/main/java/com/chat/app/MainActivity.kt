@@ -357,9 +357,24 @@ class MainActivity : FragmentActivity() {
         com.chat.app.nearby.HomeRoomWorker.schedule(applicationContext)
     }
 
+    /** What a listen needs. */
     private fun nearbyPerms(): List<String> =
         if (Build.VERSION.SDK_INT >= 31) listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.ACCESS_FINE_LOCATION)
         else listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+
+    /** What is asked with it: the beacon a phone broadcasts while it is looked
+     *  for (PhoneFinder), asked here because nobody is at that phone's screen
+     *  then. Asked once -- a no is final and never blocks a listen. */
+    private fun nearbyAsk(): List<String> =
+        if (Build.VERSION.SDK_INT >= 31) nearbyPerms() + Manifest.permission.BLUETOOTH_ADVERTISE else nearbyPerms()
+
+    private fun advertiseToAsk(): Boolean {
+        if (Build.VERSION.SDK_INT < 31 || hasPermission(Manifest.permission.BLUETOOTH_ADVERTISE)) return false
+        val prefs = getSharedPreferences("nearby", MODE_PRIVATE)
+        if (prefs.getBoolean("asked_advertise", false)) return false
+        prefs.edit().putBoolean("asked_advertise", true).apply()
+        return true
+    }
 
     private fun runNearby(ms: Long, cb: String) {
         if (!nearbyPerms().all { hasPermission(it) }) {
@@ -1103,8 +1118,9 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun scan(ms: Int, cb: String) {
             runOnUiThread {
-                if (nearbyPerms().all { hasPermission(it) }) runNearby(ms.toLong(), cb)
-                else { pendingNearby = ms.toLong() to cb; nearbyPermLauncher.launch(nearbyPerms().toTypedArray()) }
+                val ready = nearbyPerms().all { hasPermission(it) }
+                if (ready && !advertiseToAsk()) runNearby(ms.toLong(), cb)
+                else { pendingNearby = ms.toLong() to cb; nearbyPermLauncher.launch(nearbyAsk().toTypedArray()) }
             }
         }
 

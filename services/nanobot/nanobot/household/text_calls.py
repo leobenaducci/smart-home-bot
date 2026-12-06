@@ -666,7 +666,7 @@ _ACTION_TO_SKILL: dict[str, str] = {
     "add_reminder": "geo", "list_reminders": "geo", "cancel_reminder": "geo",
     "get_location": "geo", "locate": "geo",
     "track": "geo", "stop_track": "geo", "track_status": "geo",
-    "ring_phone": "geo", "stop_ring": "geo",
+    "ring_phone": "geo", "stop_ring": "geo", "find_phone": "geo",
 }
 
 

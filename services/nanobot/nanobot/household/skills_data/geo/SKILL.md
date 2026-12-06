@@ -7,7 +7,7 @@ name: geo
 # model to follow) and enough trigger words to route a message here. The
 # interceptor only reads the name and the `SKILL.md` path off this line.
 # If this skill is ever demoted to on-demand, this needs to grow back.
-description: "Invoke with JSON: {\"skill\":\"geo\",\"action\":\"...\"}. Where the household is, saved places, reminders for arriving at or leaving a place, sharing my location, and ringing a lost phone. Use it as soon as a message asks where somebody is, talks about arriving at, leaving or saving a place, or asks to make a phone ring. Use when a message is about where somebody is, a saved place, or arriving at or leaving one."
+description: "Invoke with JSON: {\"skill\":\"geo\",\"action\":\"...\"}. Where the household is, saved places, reminders for arriving at or leaving a place, sharing my location, ringing a lost phone, and finding which room of the house a phone is in. Use it as soon as a message asks where somebody is, talks about arriving at, leaving or saving a place, or asks to make a phone ring. Use when a message is about where somebody is, a saved place, or arriving at or leaving one."
 metadata: {"nanobot":{"translatable":true,"always":true}}
 ---
 
@@ -90,6 +90,13 @@ admins only: `target_user` is who arrives, `notify_user` who gets told.
   am" use this, **never `track`**, which points at someone else's phone.
 - `ring_phone` -- make a phone ring even **on silent**, for "I can't find my
   phone". `stop_ring` quiets it.
+- `find_phone` -- **which room of the house** a phone is in, for "where is my
+  phone / Mora's phone in the house", "I lost my phone at home". The phone
+  listens and answers in ~10 s with `room`; say the room and give the `url`
+  as a link ("abrí el mapa para buscarlo"): it opens the floor plan with the
+  phone and the asker on it and a meter that rises as they walk toward it, and
+  it keeps looking for five minutes. No `room` means it has not answered yet:
+  say so and still give the link. Offer `ring_phone` alongside.
 
 ```json
 {"skill": "geo", "action": "get_location", "target_user": "user4"}
@@ -101,6 +108,7 @@ admins only: `target_user` is who arrives, `notify_user` who gets told.
 {"skill": "geo", "action": "stop_sharing"}
 {"skill": "geo", "action": "ring_phone", "target_user": "user1"}
 {"skill": "geo", "action": "stop_ring", "target_user": "user1"}
+{"skill": "geo", "action": "find_phone", "target_user": "user2"}
 ```
 
 A GPS answer carries `map_note` when there is a `map` field, and `age_note` when

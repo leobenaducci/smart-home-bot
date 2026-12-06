@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import secrets
 import hashlib
+import hmac
 import ipaddress
 import math
 import threading
@@ -18362,6 +18363,103 @@ def geo_ring_stop():
         return jsonify(error='Solo un administrador puede hacer sonar otro telefono'), 403
     _geo_push_control(target, 'ring_phone_stop')
     return jsonify(ok=True, user=target)
+
+
+# --- Finding a phone inside the house ---------------------------------------
+# "Where is Mora's phone?" The rule is locate's: the phone's owner (from another
+# device) or an admin. The portal signs a five-minute search and pushes it to
+# the phone, which then listens every few seconds and broadcasts a Bluetooth
+# beacon; home-devices places both phones on the plan, triangulates the beacon
+# from the finder's walk and draws the meter (home_devices/finder.py, which
+# reads the same token -- the two must agree on its shape).
+FIND_PHONE_S = 300
+FIND_PHONE_WAIT_S = 12
+FIND_BEACON_UUID = '6f2c1b9e-4d3a-4e8f-9b17-2a5c0d8e7f31'
+FIND_BEACON_MAJOR = 4701
+
+
+def _find_sig(payload):
+    return hmac.new(PROXY_SHARED_SECRET.encode(), f'find:{payload}'.encode(),
+                    hashlib.sha256).hexdigest()[:32]
+
+
+def _find_token(target, finder, until, minor):
+    payload = f'{target}|{finder}|{int(until)}|{int(minor)}'
+    return base64.urlsafe_b64encode(payload.encode()).decode().rstrip('=') + '.' + _find_sig(payload)
+
+
+def _find_read(tok):
+    """(target, finder, until, minor) of a valid search token, or None."""
+    try:
+        body, sig = str(tok).split('.', 1)
+        payload = base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)).decode()
+        target, finder, until, minor = payload.split('|')
+        if not PROXY_SHARED_SECRET or not hmac.compare_digest(sig, _find_sig(payload)):
+            return None
+        return target, finder, int(until), int(minor)
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _find_first_fix(tok, finder):
+    """Wait briefly for the phone's first placement, read from home-devices
+    as the finder (their own proxy token)."""
+    base = os.environ.get('HOME_DEVICES_LOCAL_URL', '').rstrip('/')
+    if not base:
+        return None
+    deadline = time.time() + FIND_PHONE_WAIT_S
+    while time.time() < deadline:
+        time.sleep(1.5)
+        try:
+            r = requests.get(f'{base}/api/find/{tok}', timeout=4, headers={
+                'X-Proxy-User': finder, 'X-Proxy-Secret': _proxy_user_token(finder)})
+            target = (r.json() or {}).get('target') or {}
+            if target.get('room'):
+                return target
+        except (requests.RequestException, ValueError):
+            pass
+    return None
+
+
+@app.route('/geo/api/find-phone', methods=['POST'])
+@api_login_required
+def geo_find_phone():
+    me = session['user']
+    data = request.get_json(silent=True) or {}
+    target = (_resolve_assignee(data.get('user')) if data.get('user') else me) or me
+    if target != me and not _tasks_is_admin(me):
+        return jsonify(error='Solo un administrador puede buscar el telefono de otra persona'), 403
+    if not _ntfy_topic(target):
+        return jsonify(error='Esa persona no tiene notificaciones configuradas'), 503
+    until = int(time.time()) + FIND_PHONE_S
+    minor = secrets.randbelow(65534) + 1
+    tok = _find_token(target, me, until, minor)
+    _geo_push_control(target, 'phone_find', {'token': tok, 'until': until, 'uuid': FIND_BEACON_UUID,
+                                             'major': FIND_BEACON_MAJOR, 'minor': minor})
+    _geo_notify_watched(me, target, 'locate')
+    fix = _find_first_fix(tok, me) if data.get('wait', True) else None
+    out = {'ok': True, 'user': target, 'name': _tasks_display_name(target), 'until': until,
+           'url': f'/home-devices/?find={tok}#map'}
+    if fix:
+        out.update(room=fix.get('room'), confidence=fix.get('confidence'), age_s=fix.get('age_s'))
+    else:
+        out['note'] = ('The phone has not answered yet: it may be off, out of the house or '
+                       'without the app running. The map keeps looking for five minutes.')
+    return jsonify(out)
+
+
+@app.route('/geo/api/find-phone/stop', methods=['POST'])
+@api_login_required
+def geo_find_phone_stop():
+    me = session['user']
+    found = _find_read((request.get_json(silent=True) or {}).get('token'))
+    if not found:
+        return jsonify(error='No such search'), 404
+    target, finder, _until, _minor = found
+    if me not in (target, finder) and not _tasks_is_admin(me):
+        return jsonify(error='Not your search'), 403
+    _geo_push_control(target, 'phone_find_stop', {'token': (request.get_json(silent=True) or {}).get('token')})
+    return jsonify(ok=True)
 
 
 @app.route('/geo/api/track', methods=['POST'])

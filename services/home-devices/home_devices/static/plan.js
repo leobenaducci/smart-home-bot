@@ -404,6 +404,7 @@ function placeMarkers() {
     return m;
   });
   marks.push(...peopleMarkers());
+  if (typeof findMarkers === 'function') marks.push(...findMarkers());
   const room = plan.follow && typeof hereRoom === 'function' && hereRoom();
   if (room) {
     const mid = roomMiddle(room), s = toScreen(mid.x, mid.y);
@@ -794,4 +795,5 @@ window.planStart = async () => {
   if (window.roomsStart) roomsStart();
   await loadPlans();
   peopleTick();
+  if (window.findStart) window.findStart();
 };

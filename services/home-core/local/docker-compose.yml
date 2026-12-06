@@ -42,6 +42,7 @@ services:
       - MEMBER_LOCALES=${MEMBER_LOCALES:-}
       - HOME_STACK_DEFAULT_LOCALE=${HOME_STACK_DEFAULT_LOCALE:-es}
       - HOME_STACK_LOCALES=${HOME_STACK_LOCALES:-es,en}
+      - HOME_DEVICES_LOCAL_URL=${HOME_DEVICES_LOCAL_URL:-}
       - CAMERAS_APP_URL=${CAMERAS_APP_URL:-http://127.0.0.1:21020}
       # The Studio (home-studio): empty unless it is switched on, which keeps
       # its page and its menu entry away.

@@ -25,6 +25,7 @@ services:
       HOME_STACK_DEFAULT_LOCALE: ${HOME_STACK_DEFAULT_LOCALE:-en}
       MEMBER_LOCALES: ${MEMBER_LOCALES:-}
       MEMBER_PEOPLE: ${MEMBER_PEOPLE:-}
+      HOME_DEVICES_PORTAL_URL: ${HOME_DEVICES_PORTAL_URL:-}
       TZ: ${TZ:-UTC}
     volumes:
       - ${HOME_DEVICES_DATA_DIR:?the devices state directory}:/data

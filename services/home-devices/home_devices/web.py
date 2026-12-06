@@ -17,10 +17,12 @@ import os
 import time
 from pathlib import Path
 
+import aiohttp
 from aiohttp import web
 
 from . import control
-from .locate import Locator
+from . import finder
+from .locate import Locator, signature
 from .cameras import Cameras
 from .floorplan import PlanError, PlanStore, room_at
 from .ha import HomeAssistant
@@ -76,6 +78,8 @@ class App:
         self.default_locale = default_locale
         self.locales = locales or {}
         self.people_info = people or {}          # login -> {name, admin}
+        self.searches = finder.Searches()        # a phone being looked for (finder.py)
+        self._anchors = (None, {})
         self.started = time.time()
         self.mcp = McpServer(self, mcp_token)
         # Which LAN bulb is which named light, from watching both (pairing.py).
@@ -255,6 +259,102 @@ class App:
                         "confidence": seen["confidence"], "age_s": round(time.time() - seen["at"])})
         out.sort(key=lambda p: (not p["me"], p["name"].lower()))
         return web.json_response({"people": out})
+
+    # --- finding a phone (finder.py) ---------------------------------------
+
+    def anchors(self) -> dict:
+        fps = self.locator.doc["fingerprints"]
+        stamp = (len(fps), fps[-1].get("at") if fps else None, tuple(p.get("updated") for p in self.plans.docs()))
+        if self._anchors[0] != stamp:
+            self._anchors = (stamp, finder.anchors(fps, self.plans.docs()))
+        return self._anchors[1]
+
+    def _search(self, request, who: str):
+        """The search in the URL, if this caller has the part `who` in it."""
+        try:
+            search = finder.read_token(self.secret, request.match_info["tok"])
+        except ValueError as exc:
+            raise web.HTTPGone(text=json.dumps({"error": str(exc)}), content_type="application/json")
+        me = request["user"]
+        if (who == "target" and me != search["target"]) or (who == "finder" and me != search["finder"]) \
+                or (who == "either" and me not in (search["target"], search["finder"])):
+            raise web.HTTPForbidden(text=json.dumps({"error": "not your search"}), content_type="application/json")
+        return self.searches.get(request.match_info["tok"], search)
+
+    def _fix(self, scan: dict, by: str) -> dict | None:
+        loc = self.locator.locate(scan, by=by)
+        if not loc.get("room"):
+            return None
+        at = finder.place(signature(scan), loc["room"], self.plans.docs(), self.anchors()) or {}
+        return {**at, "room": loc["room"], "confidence": loc["confidence"], "at": time.time()}
+
+    async def find_target(self, request):
+        run = self._search(request, "target")
+        body = await request.json()
+        fix = self._fix(body.get("scan") or {}, request["user"])
+        if fix:
+            run["target_fix"] = fix
+        return web.json_response({"ok": True, "placed": bool(fix)})
+
+    async def find_finder(self, request):
+        run = self._search(request, "finder")
+        body = await request.json()
+        fix = self._fix(body.get("scan") or {}, request["user"])
+        if fix:
+            run["finder_fix"] = fix
+        rssi = body.get("beacon_rssi")
+        if isinstance(rssi, (int, float)) and -110 < rssi < 0:
+            run["beacon"] = {"rssi": rssi, "at": time.time()}
+            if fix and "x" in fix:
+                self.searches.add_sample(run, fix, rssi)
+        return web.json_response(self._search_view(run, request["user"]))
+
+    async def _portal(self, user: str, path: str, body: dict) -> dict:
+        """The portal, as `user` (their own proxy token): it applies its own
+        rules to them -- ringing a phone is the owner's or an admin's."""
+        base = os.environ.get("HOME_DEVICES_PORTAL_URL", "").rstrip("/")
+        if not base:
+            raise web.HTTPServiceUnavailable(text='{"error": "no portal configured"}', content_type="application/json")
+        token = hashlib.sha256(f"{self.secret}:{user}".encode()).hexdigest()
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as http:
+            async with http.post(base + path, json=body,
+                                 headers={"X-Proxy-User": user, "X-Proxy-Secret": token}) as r:
+                out = await r.json(content_type=None)
+                if r.status >= 400:
+                    raise web.HTTPBadRequest(text=json.dumps({"error": (out or {}).get("error") or r.status}),
+                                             content_type="application/json")
+                return out or {}
+
+    async def find_ring(self, request):
+        run = self._search(request, "finder")
+        return web.json_response(await self._portal(request["user"], "/geo/api/ring", {"user": run["target"]}))
+
+    async def find_stop(self, request):
+        self._search(request, "either")
+        out = await self._portal(request["user"], "/geo/api/find-phone/stop", {"token": request.match_info["tok"]})
+        self.searches.runs.pop(request.match_info["tok"], None)
+        return web.json_response(out)
+
+    async def find_status(self, request):
+        return web.json_response(self._search_view(self._search(request, "either"), request["user"]))
+
+    def _search_view(self, run: dict, me: str) -> dict:
+        now = time.time()
+
+        def fix(f):
+            return {**{k: v for k, v in f.items() if k != "at"}, "age_s": round(now - f["at"])} if f else None
+        target = run["target_fix"]
+        estimate = None
+        if target and target.get("plan"):
+            plan = next((p for p in self.plans.docs() if p["id"] == target["plan"]), None)
+            if plan:
+                estimate = finder.triangulate(run["samples"], plan, target.get("room"), target)
+        who = self.people_info.get(run["target"]) or {}
+        return {"target": {"name": who.get("name") or run["target"], "me": run["target"] == me, **(fix(target) or {})},
+                "finder": fix(run["finder_fix"]), "estimate": estimate,
+                "beacon": {"uuid": finder.BEACON_UUID, "major": finder.BEACON_MAJOR, "minor": run["minor"],
+                           "tx_1m": finder.TX_1M, "last": run["beacon"]},
+                "samples": len(run["samples"]), "until": run["until"], "left_s": max(0, round(run["until"] - now))}
 
     async def locate_status(self, request):
         return web.json_response({"rooms": self._room_names(), "calibrated": self.locator.rooms(),
@@ -488,6 +588,11 @@ class App:
             web.get("/api/states", self.live_states),
             web.get("/api/locate", self.locate_status),
             web.get("/api/people", self.people),
+            web.get("/api/find/{tok}", self.find_status),
+            web.post("/api/find/{tok}/target", self.find_target),
+            web.post("/api/find/{tok}/finder", self.find_finder),
+            web.post("/api/find/{tok}/ring", self.find_ring),
+            web.post("/api/find/{tok}/stop", self.find_stop),
             web.post("/api/locate", self.locate),
             web.post("/api/locate/fingerprints", self.locate_learn),
             web.get("/api/locate/quality", self.locate_quality),

@@ -12,18 +12,18 @@ FAMILY = {"user3": "user3", "user1": "user1", "user2": "user2", "user4": "user4"
 def _uid(who):
     return FAMILY.get(str(who).strip().lower(), str(who).strip())
 
-def _curl(method, path, data=None, params=None):
+def _curl(method, path, data=None, params=None, max_time=10):
     if not USER_ID or not TOKEN:
         return {"error": "This account has no access to Places (HOMECORE_USER_ID/HOMECORE_PROXY_TOKEN missing)."}
     url = f"{BASE}/{path}"
     if params:
         url += "?" + urlencode({k: v for k, v in params.items() if v is not None})
-    cmd = ["curl", "-sk", "--max-time", "10", "-X", method,
+    cmd = ["curl", "-sk", "--max-time", str(max_time), "-X", method,
            "-H", f"X-Proxy-Secret: {TOKEN}", "-H", f"X-Proxy-User: {USER_ID}"]
     if data is not None:
         cmd += ["-H", "Content-Type: application/json", "-d", json.dumps(data)]
     cmd.append(url)
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=max_time + 5)
     try: return json.loads(r.stdout)
     except Exception: return r.stdout.strip() or r.stderr.strip()
 
@@ -156,6 +156,14 @@ def ring_phone(target_user=None, seconds=45):
 
 def stop_ring(target_user=None):
     return _curl("POST", "ring/stop", {"user": _uid(target_user)} if target_user else {})
+
+def find_phone(target_user=None):
+    # Which room of the house a phone is in: the phone listens (Bluetooth and
+    # Wi-Fi) and answers in ~10 s with {room, confidence, url}; `url` opens the
+    # floor plan with both phones on it and a meter to walk to it, for five
+    # minutes. Self (from another device), or another person (admin only).
+    # The portal waits up to 12 s for the phone's first answer.
+    return _curl("POST", "find-phone", {"user": _uid(target_user)} if target_user else {}, max_time=25)
 ```
 
 Call the function matching the `action` field. Print the result with `print(json.dumps(result, indent=2, ensure_ascii=False))`.

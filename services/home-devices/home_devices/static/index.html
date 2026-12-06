@@ -10,6 +10,7 @@
 <script src="static/plan.js" defer></script>
 <script src="static/rooms.js" defer></script>
 <script src="static/locate.js" defer></script>
+<script src="static/find.js" defer></script>
 </head>
 <body>
 <header>
@@ -51,6 +52,17 @@
   </details>
   </div>
   <div id="page-map" class="page" hidden>
+  <section id="find-panel" class="find" hidden aria-live="polite">
+    <h2 id="find-title"></h2>
+    <p id="find-where" class="hint"></p>
+    <progress id="find-meter" max="100" value="0"></progress>
+    <p id="find-meter-label" class="meter-label"></p>
+    <div class="find-bar">
+      <button id="find-ring" class="primary" data-i18n="devices.find_ring">Make it ring</button>
+      <button id="find-stop" data-i18n="devices.find_stop">Stop looking</button>
+      <span id="find-left" class="hint"></span>
+    </div>
+  </section>
   <section id="plan-section">
     <div class="toolbar">
       <h2 data-i18n="devices.plan_heading">Floor plan</h2>

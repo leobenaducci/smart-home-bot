@@ -1,0 +1,113 @@
+"""Finding a phone in the house: who may, what the phone is told, and the token.
+
+Run: python local/test_find_phone.py   (needs Flask; skips loudly without it)
+
+The rule is locate's -- the phone's owner, or an admin -- and the token the
+portal signs is read by home-devices (home_devices/finder.py), so this also
+checks that one side's token is the other side's search.
+"""
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+SRC = os.path.dirname(os.path.abspath(__file__))
+
+try:
+    import flask  # noqa: F401
+except ImportError:
+    print("SKIP: Flask is not installed here — run this where app.py can import.")
+    raise SystemExit(0)
+
+tmp = tempfile.mkdtemp(prefix="homecore-findphone-")
+dst = os.path.join(tmp, "local")
+shutil.copytree(SRC, dst, ignore=shutil.ignore_patterns("__pycache__", "backup_data", "history", "certs"))
+os.makedirs(os.path.join(dst, "backup_data"), exist_ok=True)
+os.chdir(dst)
+SECRET = "p" * 32
+os.environ.update(SECRET_KEY="t" * 32, PROXY_SHARED_SECRET=SECRET, DEBUG_API_KEY="d" * 32)
+os.environ.pop("HOME_DEVICES_LOCAL_URL", None)
+
+ADMIN, MEMBER, OTHER = "999000111", "999000222", "999000333"
+with open(os.path.join(dst, "users.json"), "w", encoding="utf-8") as f:
+    f.write('[{"username": "%s"}, {"username": "%s"}, {"username": "%s"}]' % (ADMIN, MEMBER, OTHER))
+
+sys.path.insert(0, dst)
+import app as A  # noqa: E402
+sys.path.insert(0, os.path.join(SRC, "..", "..", "home-devices"))
+try:
+    from home_devices import finder  # noqa: E402
+except ImportError:            # inside the portal's image: no home-devices beside it
+    finder = None
+    print("SKIP: the token cross-check with home-devices needs the whole checkout")
+
+A.ADVANCED_USERS.clear()
+A.ADVANCED_USERS.add(ADMIN)
+pushed = []
+A._geo_push_control = lambda user, tag, extra=None: pushed.append((user, tag, extra))
+A._ntfy_topic = lambda user: f"topic-{user}"
+A._geo_notify_watched = lambda *a, **k: None
+
+failures = []
+
+
+def check(label, cond, detail=""):
+    print(f"  {'PASS' if cond else 'FAIL'}  {label}{'' if cond else '  <- ' + str(detail)[:400]}")
+    if not cond:
+        failures.append(label)
+
+
+def client(user):
+    c = A.app.test_client()
+    with c.session_transaction() as s:
+        s["user"] = user
+        s["csrf_token"] = "x"
+    return c
+
+
+def post(user, path, body):
+    return client(user).post(path, json=body, headers={"X-CSRF-Token": "x"})
+
+
+try:
+    r = post(MEMBER, "/geo/api/find-phone", {"user": OTHER, "wait": False})
+    check("a member cannot search someone else's phone", r.status_code == 403, r.get_json())
+    check("and nothing is pushed", not pushed, pushed)
+
+    r = post(MEMBER, "/geo/api/find-phone", {"wait": False})
+    body = r.get_json()
+    check("a member can search their own phone (from another device)", r.status_code == 200, body)
+    (user, tag, extra), = pushed
+    check("the phone is told to look, with a beacon id", user == MEMBER and tag == "phone_find"
+          and extra["uuid"] == A.FIND_BEACON_UUID and 1 <= extra["minor"] <= 65535, extra)
+    check("the finder gets the map link", body["url"] == f"/home-devices/?find={extra['token']}#map", body)
+    check("and is told when the phone has not answered", "note" in body and "room" not in body, body)
+    check("it lasts five minutes", abs(body["until"] - time.time() - A.FIND_PHONE_S) < 5, body)
+    if finder:
+        search = finder.read_token(SECRET, extra["token"])
+        check("home-devices reads the portal's token as this search, with the same beacon",
+              search == {"target": MEMBER, "finder": MEMBER, "until": body["until"], "minor": extra["minor"]}
+              and (finder.BEACON_UUID, finder.BEACON_MAJOR) == (A.FIND_BEACON_UUID, A.FIND_BEACON_MAJOR), search)
+
+    pushed.clear()
+    r = post(ADMIN, "/geo/api/find-phone", {"user": MEMBER, "wait": False})
+    check("an admin can search anyone's", r.status_code == 200 and pushed[0][0] == MEMBER, r.get_json())
+    tok = pushed[0][2]["token"]
+
+    pushed.clear()
+    r = post(OTHER, "/geo/api/find-phone/stop", {"token": tok})
+    check("a stranger cannot stop a search", r.status_code == 403 and not pushed, r.get_json())
+    r = post(ADMIN, "/geo/api/find-phone/stop", {"token": tok})
+    check("the finder stops it, and the phone is told", r.status_code == 200
+          and pushed == [(MEMBER, "phone_find_stop", {"token": tok})], pushed)
+    r = post(ADMIN, "/geo/api/find-phone/stop", {"token": tok[:-2] + "00"})
+    check("a forged token is no search", r.status_code == 404, r.get_json())
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
+
+print()
+if failures:
+    print(f"{len(failures)} FAILED: " + ", ".join(failures))
+    raise SystemExit(1)
+print("all checks passed")
