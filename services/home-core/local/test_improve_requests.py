@@ -386,6 +386,23 @@ loose = conn.execute("SELECT conv FROM improve_requests WHERE id = ?", (d2["id"]
 conn.close()
 check("only the request's own prompt links it, not a message that mentions it", not loose, loose)
 
+print("\nclosing a request")
+d3 = coder.post("/improve/api/requests", headers=H, json={"problem": "cerrar", "start": False}).get_json()
+r = other.post(f"/improve/api/requests/{d3['id']}/close", headers=H, json={"status": "fixed", "note": "x"})
+check("only its owner closes it", r.status_code == 404, r.status_code)
+r = coder.post(f"/improve/api/requests/{d3['id']}/close", headers=H, json={"status": "gone", "note": "x"})
+check("a status that is not a closing one is refused", r.status_code == 400, r.status_code)
+r = coder.post(f"/improve/api/requests/{d3['id']}/close", headers=H, json={"status": "fixed", "note": " "})
+check("and so is one with no reason", r.status_code == 400, r.status_code)
+r = coder.post(f"/improve/api/requests/{d3['id']}/close", headers=H,
+               json={"status": "obsolete", "note": "from the\nold model"})
+d = r.get_json()
+check("the owner closes it, saying why", r.status_code == 200 and d["ok"] and d["was"] == "open"
+      and d["now"] == "obsolete", d)
+listed = next(q for q in coder.get("/improve/api/requests").get_json()["requests"] if q["id"] == d3["id"])
+check("and the list shows the status and why", listed["status"] == "obsolete"
+      and listed["note"] == "from the old model", listed)
+
 shutil.rmtree(tmp, ignore_errors=True)
 print("\n%d checks failed" % len(failures) if failures else "\nall checks passed")
 raise SystemExit(1 if failures else 0)

@@ -669,25 +669,29 @@ check("and the refusal says how to get one",
       "ask Alfred for it in the chat" in cli.NOT_FILED and "#{rid}" in cli.NOT_FILED)
 
 print("\nclosing a fix request")
-try:
-    cli.close(state, 2, "fixed", "done")
-    check("before the portal adds the note column, close refuses and says so", False)
-except ValueError as e:
-    check("before the portal adds the note column, close refuses and says so", "deploy home-core" in str(e), e)
-_c = _sq.connect(state / "home-core" / "data" / "improve.db")
-_c.execute("ALTER TABLE improve_requests ADD COLUMN note TEXT NOT NULL DEFAULT ''"); _c.commit(); _c.close()
-_out = cli.close(state, 2, "obsolete", "  from the old\nchat model;  not seen since ")
-_row = _sq.connect(state / "home-core" / "data" / "improve.db").execute(
-    "SELECT status, note FROM improve_requests WHERE id = 2").fetchone()
-check("then it sets the status and why, in one line", _out["was"] == "open"
-      and _row == ("obsolete", "from the old chat model; not seen since"), _row)
+_closed = []
+def _fake_post(login):
+    def post(path, body):
+        _closed.append((login, path, body))
+        return {"ok": True, "id": int(path.split("/")[-2]), "was": "open", "now": body["status"], "problem": "x"}
+    return post
+_out = cli.close(state, 2, "obsolete", "  from the old\nchat model;  not seen since ", post=_fake_post)
+check("it asks the portal, as the request's owner, with the status and why in one line",
+      _closed == [("999000222", "/improve/api/requests/2/close",
+                   {"status": "obsolete", "note": "from the old chat model; not seen since"})]
+      and _out["now"] == "obsolete", _closed)
 for _bad, _why in (((2, "deleted", "x"), "close as one of"), ((2, "fixed", "  "), "say why"),
                    ((99, "fixed", "x"), "no fix request #99")):
     try:
-        cli.close(state, *_bad)
+        cli.close(state, *_bad, post=_fake_post)
         check(f"and refuses {_bad}", False)
     except ValueError as e:
         check(f"and refuses {_bad}", _why in str(e), e)
+try:
+    cli.close(state, 3, "fixed", "x", post=lambda login: (lambda p, b: {"ok": False, "error": "nope"}))
+    check("a refusal from the portal is an error, not a success", False)
+except ValueError as e:
+    check("a refusal from the portal is an error, not a success", "nope" in str(e), e)
 
 print("\nwhen the checkout moved on while the fix was made")
 mv_wt = W.start(imp, [lrepo], "15", "luces2")

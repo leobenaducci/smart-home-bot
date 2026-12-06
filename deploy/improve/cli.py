@@ -333,39 +333,44 @@ def requests(state: Path, login: str | None = None, limit: int = 20) -> list[dic
 CLOSED_AS = ("fixed", "obsolete", "duplicate", "wontfix")
 
 
-def close(state: Path, rid: int, status: str, note: str) -> dict:
-    """Close one fix request: a status and why. The one write this side makes
-    to the portal's database -- the portal has no page that closes one, and
-    without it every request the reviews filed stayed `open` for good, the
-    fixed ones beside the real ones (27 on 2026-12-06). Two columns, the
-    shape the portal migrates in (`_improve_conn`), one short transaction."""
-    import sqlite3  # noqa: PLC0415
+def close(state: Path, rid: int, status: str, note: str, post=None) -> dict:
+    """Close one fix request: a status and why.
+
+    Through the portal, which owns improve.db (root's, in its container) and
+    is the one writer: as the request's owner, the way the nightly review
+    files them (`review.portal`). Nothing closed one before this -- every
+    request the reviews filed stayed `open`, the fixed beside the real ones
+    (27 on 2026-12-06). `post(login)` is injected by tests."""
     if status not in CLOSED_AS:
         raise ValueError(f"close as one of {', '.join(CLOSED_AS)}")
     note = " ".join(str(note or "").split())
     if not note:
         raise ValueError("say why (-m): the person reads it")
-    db = state / "home-core" / "data" / "improve.db"
-    con = sqlite3.connect(str(db), timeout=10)
+    owner = next((q["login"] for q in requests(state, limit=100000) if q["id"] == rid), None)
+    if owner is None:
+        raise ValueError(f"no fix request #{rid}")
+    if post is None:
+        import deploy  # noqa: PLC0415
+        cfg = live_config()
+        secret = _env_value(Path(deploy.SECRETS), "PROXY_SHARED_SECRET")
+        port = int(((cfg.get("services") or {}).get("home-core") or {}).get("port") or 0)
+        if not (secret and port):
+            raise ValueError("no portal port or proxy secret to close it with")
+        post = lambda login: RV.portal(port, secret, login)  # noqa: E731
     try:
-        cols = {r[1] for r in con.execute("PRAGMA table_info(improve_requests)")}
-        if "note" not in cols:
-            raise ValueError("the portal has not added the note column yet: deploy home-core first")
-        row = con.execute("SELECT status, problem FROM improve_requests WHERE id = ?", (rid,)).fetchone()
-        if not row:
-            raise ValueError(f"no fix request #{rid}")
-        with con:
-            con.execute("UPDATE improve_requests SET status = ?, note = ? WHERE id = ?", (status, note[:600], rid))
-    finally:
-        con.close()
-    return {"id": rid, "was": row[0], "now": status, "problem": row[1]}
+        out = post(owner)(f"/improve/api/requests/{rid}/close", {"status": status, "note": note})
+    except OSError as exc:
+        raise ValueError(f"the portal did not close #{rid}: {exc}") from exc
+    if not out.get("ok"):
+        raise ValueError(f"the portal did not close #{rid}: {out.get('error') or out}")
+    return out
 
 
 def cmd_close(args) -> int:
     try:
         for rid in args.id:
             out = close(_state(live_config()), int(str(rid).lstrip("#")), args.as_, args.message)
-            print(f"#{out['id']}  {out['was']} -> {out['now']}  {' '.join(out['problem'].split())[:90]}")
+            print(f"#{out['id']}  {out['was']} -> {out['now']}  {' '.join(str(out.get('problem') or '').split())[:90]}")
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

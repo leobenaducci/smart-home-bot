@@ -9033,6 +9033,35 @@ def improve_request_publish():
                    card=_improve_card(username, rid, (day, conv)))
 
 
+IMPROVE_CLOSED_AS = ('fixed', 'obsolete', 'duplicate', 'wontfix')
+
+
+@app.route('/improve/api/requests/<int:rid>/close', methods=['POST'])
+@api_login_required
+def improve_request_close(rid):
+    """Close one of the caller's fix requests, saying why
+    (`./home-stack improve close`). Nothing closed them before, so every
+    request a nightly review filed stayed open for good."""
+    body = request.get_json(silent=True) or {}
+    status = str(body.get('status') or '')
+    note = ' '.join(str(body.get('note') or '').split())[:600]
+    if status not in IMPROVE_CLOSED_AS:
+        return jsonify(ok=False, error=f"close as one of {', '.join(IMPROVE_CLOSED_AS)}"), 400
+    if not note:
+        return jsonify(ok=False, error='say why: note is empty'), 400
+    conn = _improve_conn()
+    try:
+        row = conn.execute('SELECT status, problem FROM improve_requests WHERE id = ? AND username = ?',
+                           (rid, session['user'])).fetchone()
+        if not row:
+            return jsonify(ok=False, error=f'no fix request #{rid} of yours'), 404
+        with conn:
+            conn.execute('UPDATE improve_requests SET status = ?, note = ? WHERE id = ?', (status, note, rid))
+    finally:
+        conn.close()
+    return jsonify(ok=True, id=rid, was=row[0], now=status, problem=row[1])
+
+
 @app.route('/improve/api/requests', methods=['GET'])
 @api_login_required
 def improve_request_list():
