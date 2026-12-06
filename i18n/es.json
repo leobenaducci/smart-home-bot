@@ -2378,6 +2378,7 @@
   "devices.find_stop": "Dejar de buscar",
   "devices.find_over": "La búsqueda terminó",
   "devices.find_left": "quedan {n} min",
+  "devices.find_last_seen": "Todavía no se ubicó (bloqueado oye poco). Último lugar: {room}, {ago}",
   "devices.here_you": "Vos",
   "devices.here_off": "Mostrar dónde estoy (necesita habitaciones calibradas en Ubicación)",
   "devices.here_looking": "Buscando dónde estás...",

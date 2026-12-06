@@ -101,6 +101,16 @@ try:
     check("an admin can search anyone's", r.status_code == 200 and pushed[0][0] == MEMBER, r.get_json())
     tok = pushed[0][2]["token"]
 
+    # The phone never placed itself: Alfred is still told where it was last.
+    A._find_first_fix = lambda tok, finder: {"last_seen": {"room": "Oficina", "confidence": "medium",
+                                                           "age_s": 4200}}
+    A._find_active.clear()
+    pushed_before = len(pushed)
+    body = post(ADMIN, "/geo/api/find-phone", {"user": OTHER}).get_json()
+    check("a phone that has not placed itself still gets its last known room in the answer",
+          body.get("last_seen", {}).get("room") == "Oficina" and "Oficina, 70 min ago" in body["note"]
+          and "room" not in body, body)
+
     pushed.clear()
     r = post(OTHER, "/geo/api/find-phone/stop", {"token": tok})
     check("a stranger cannot stop a search", r.status_code == 403 and not pushed, r.get_json())

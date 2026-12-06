@@ -111,3 +111,22 @@ def test_a_map_on_an_older_search_follows_the_phone_and_its_current_beacon(tmp_p
             assert view["target"]["room"] == "Living"
             assert view["beacon"]["minor"] == 45620
     asyncio.run(go())
+
+
+def test_a_phone_that_cannot_place_itself_still_says_where_it_was_last(tmp_path):
+    """2026-12-06: A locked phone answered every listen with almost
+    nothing; Alfred told the person looking only that it "does not answer", though the house
+    had placed it in the office an hour earlier."""
+    app = house(tmp_path)
+    app.locator.doc["people"]["999000222"] = {"room": "Living", "confidence": "high", "at": time.time() - 3600}
+    tok = finder.token(SECRET, "999000222", "999000111", time.time() + 60, 9)
+
+    async def go():
+        async with TestClient(TestServer(app.build())) as c:
+            r = await c.post(f"/api/find/{tok}/target", json={"scan": {"ble": [], "wifi": [], "bt": "on"}},
+                             headers=headers("999000222"))
+            assert not (await r.json())["placed"]
+            view = await (await c.get(f"/api/find/{tok}", headers=headers("999000111"))).json()
+            assert "room" not in view["target"]
+            assert view["target"]["last_seen"]["room"] == "Living" and view["target"]["last_seen"]["age_s"] >= 3600
+    asyncio.run(go())

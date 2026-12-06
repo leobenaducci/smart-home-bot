@@ -18430,6 +18430,7 @@ def _find_first_fix(tok, finder):
     if not base:
         return None
     deadline = time.time() + FIND_PHONE_WAIT_S
+    last_seen = None
     while time.time() < deadline:
         time.sleep(1.5)
         try:
@@ -18438,9 +18439,10 @@ def _find_first_fix(tok, finder):
             target = (r.json() or {}).get('target') or {}
             if target.get('room'):
                 return target
+            last_seen = target.get('last_seen') or last_seen
         except (requests.RequestException, ValueError):
             pass
-    return None
+    return {'last_seen': last_seen} if last_seen else None
 
 
 @app.route('/geo/api/find-phone', methods=['POST'])
@@ -18473,11 +18475,19 @@ def geo_find_phone():
     fix = _find_first_fix(tok, me) if data.get('wait', True) else None
     out = {'ok': True, 'user': target, 'name': _tasks_display_name(target), 'until': until,
            'url': f'/home-devices/?find={tok}#map'}
-    if fix:
+    if fix and fix.get('room'):
         out.update(room=fix.get('room'), confidence=fix.get('confidence'), age_s=fix.get('age_s'))
     else:
-        out['note'] = ('The phone has not answered yet: it may be off, out of the house or '
-                       'without the app running. The map keeps looking for five minutes.')
+        if fix and fix.get('last_seen'):
+            ls = fix['last_seen']
+            out['last_seen'] = ls
+            minutes = max(1, round(ls['age_s'] / 60))
+            out['note'] = (f"The phone has not placed itself yet (a locked phone hears little). Its last "
+                           f"known place in the house: {ls['room']}, {minutes} min ago. Say that, and that "
+                           "the map keeps looking for five minutes.")
+        else:
+            out['note'] = ('The phone has not answered yet: it may be off, out of the house or '
+                           'without the app running. The map keeps looking for five minutes.')
     return jsonify(out)
 
 

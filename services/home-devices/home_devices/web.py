@@ -291,7 +291,13 @@ class App:
     async def find_target(self, request):
         run = self._search(request, "target")
         body = await request.json()
-        fix = self._fix(body.get("scan") or {}, request["user"])
+        scan = body.get("scan") or {}
+        fix = self._fix(scan, request["user"])
+        # What a lost phone heard, for the next "why was it not found": a
+        # locked phone hears no Bluetooth and only stale Wi-Fi (2026-12-06).
+        log.info("find: target listen heard %d ble, %d wifi (%d usable), bt %s -> %s",
+                 len(scan.get("ble") or []), len(scan.get("wifi") or []), len(signature(scan)),
+                 scan.get("bt", "?"), f"{fix['room']} ({fix['confidence']})" if fix else "no room")
         if fix:
             self.searches.phone_fix(run["target"], fix)
         return web.json_response({"ok": True, "placed": bool(fix)})
@@ -353,7 +359,13 @@ class App:
             if plan:
                 estimate = finder.triangulate(run["samples"], plan, target.get("room"), target)
         who = self.people_info.get(run["target"]) or {}
-        return {"target": {"name": who.get("name") or run["target"], "me": run["target"] == me, **(fix(target) or {})},
+        # Where the phone was last placed, by any listen, for when this search
+        # has not placed it: "not answering" alone told the person looking nothing (2026-12-06).
+        last = self.locator.doc["people"].get(run["target"])
+        last_seen = ({"room": last["room"], "confidence": last["confidence"], "age_s": round(now - last["at"])}
+                     if last and not target else None)
+        return {"target": {"name": who.get("name") or run["target"], "me": run["target"] == me, **(fix(target) or {}),
+                           **({"last_seen": last_seen} if last_seen else {})},
                 "finder": fix(run["finder_fix"]), "estimate": estimate,
                 "beacon": {"uuid": finder.BEACON_UUID, "major": finder.BEACON_MAJOR,
                            "minor": self.searches.minor_of(run),

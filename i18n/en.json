@@ -2376,6 +2376,7 @@
   "devices.find_stop": "Stop looking",
   "devices.find_over": "The search is over",
   "devices.find_left": "{n} min left",
+  "devices.find_last_seen": "Not placed yet (a locked phone hears little). Last seen in {room}, {ago}",
   "devices.here_you": "You",
   "devices.here_off": "Show where I am (needs rooms calibrated in Location)",
   "devices.here_looking": "Looking for where you are...",

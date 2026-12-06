@@ -95,8 +95,10 @@ admins only: `target_user` is who arrives, `notify_user` who gets told.
   listens and answers in ~10 s with `room`; say the room and give the `url`
   as a link ("abrí el mapa para buscarlo"): it opens the floor plan with the
   phone and the asker on it and a meter that rises as they walk toward it, and
-  it keeps looking for five minutes. No `room` means it has not answered yet:
-  say so and still give the link. Offer `ring_phone` alongside.
+  it keeps looking for five minutes. No `room` but `last_seen`: give its last
+  known room and how long ago ("la última vez estaba en la Oficina, hace 70
+  min") -- never just "it does not answer". Neither: say it has not answered
+  yet. Always give the link, and offer `ring_phone` alongside.
 
 ```json
 {"skill": "geo", "action": "get_location", "target_user": "user4"}
