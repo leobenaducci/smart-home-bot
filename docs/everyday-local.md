@@ -22,6 +22,14 @@ cloud:
 
 Deploy `nanobot` (and `nanobot-house`) after changing it.
 
+Measured before turning it on (house benchmark, 64k x 2 on a 3060, 2026-12-05):
+Qwen4-35B-A3B Compact passed 16 of 28 -- everyday 6/6, tools 4/7, long tasks
+6/10, planner **0/5** -- and Strata Coder (Qwen3.8-Flash-Next) 1 of 4 planner
+cases; both called `plan` over and over until the five-minute limit. A cloud
+planner on Claude Haiku costs about $0.35 a month at that household's volume
+(180 calls, 79% of the prompt cached), so the section is left unset there until
+a model plans as well as it answers.
+
 ## Who has the card
 
 The card is the Studio's, and everything else that wants it reserves it there
