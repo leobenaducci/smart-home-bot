@@ -64,3 +64,14 @@ def test_only_text_for_the_current_chat_counts():
     assert not nudges.is_progress_note("message", {"content": "x", "media": ["a.png"]})
     assert not nudges.is_progress_note("message", {"content": "x", "buttons": [["Sí"]]})
     assert not nudges.is_progress_note("exec", {"command": "ls"})
+
+
+@pytest.mark.asyncio
+async def test_the_same_closing_message_reaches_the_person_once():
+    """2026-12-05: a design turn sent its closing message about twenty times."""
+    done = "Every step is done: the files are in your folder."
+    with_file = [("message", {"content": done, "media": ["/tmp/a.step"]})] * 3
+    result, sent = await _run(with_file + [("message", {"content": "  every step is DONE: the files are in your folder. "})] * 2)
+    assert len(sent) == 2                       # once with the file, once without
+    _, sent = await _run([("message", {"content": "aviso", "chat_id": c}) for c in ("a", "b", "a")])
+    assert len(sent) == 2                       # another chat is another message; the repeat is not

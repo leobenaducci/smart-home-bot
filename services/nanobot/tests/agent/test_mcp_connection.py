@@ -818,3 +818,20 @@ async def test_shared_proxy_snapshot_survives_reconnect_and_reloads_only_opted_i
         assert closed == ["proxied"] * 4
     finally:
         await provider.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_tool_error_from_the_server_reaches_the_model_with_its_text():
+    """household: the model saw only "McpError" and repeated a wrong call."""
+    class _Session:
+        async def call_tool(self, *_a, **_k):
+            raise McpError(ErrorData(code=-32602, message="unknown command 'list' for notes: use list_tools, not call"))
+
+        async def send_ping(self):
+            return None
+
+    tool = MCPToolWrapper(_Session(), "notes", SimpleNamespace(
+        name="call", description="d", inputSchema={"type": "object", "properties": {}}), tool_timeout=5)
+    out = await tool.execute()
+    text = str(getattr(out, "content", out))
+    assert "unknown command 'list'" in text and "-32602" in text
