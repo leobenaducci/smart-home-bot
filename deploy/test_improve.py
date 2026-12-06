@@ -668,6 +668,27 @@ check("a worktree starts only for a request the portal filed",
 check("and the refusal says how to get one",
       "ask Alfred for it in the chat" in cli.NOT_FILED and "#{rid}" in cli.NOT_FILED)
 
+print("\nclosing a fix request")
+try:
+    cli.close(state, 2, "fixed", "done")
+    check("before the portal adds the note column, close refuses and says so", False)
+except ValueError as e:
+    check("before the portal adds the note column, close refuses and says so", "deploy home-core" in str(e), e)
+_c = _sq.connect(state / "home-core" / "data" / "improve.db")
+_c.execute("ALTER TABLE improve_requests ADD COLUMN note TEXT NOT NULL DEFAULT ''"); _c.commit(); _c.close()
+_out = cli.close(state, 2, "obsolete", "  from the old\nchat model;  not seen since ")
+_row = _sq.connect(state / "home-core" / "data" / "improve.db").execute(
+    "SELECT status, note FROM improve_requests WHERE id = 2").fetchone()
+check("then it sets the status and why, in one line", _out["was"] == "open"
+      and _row == ("obsolete", "from the old chat model; not seen since"), _row)
+for _bad, _why in (((2, "deleted", "x"), "close as one of"), ((2, "fixed", "  "), "say why"),
+                   ((99, "fixed", "x"), "no fix request #99")):
+    try:
+        cli.close(state, *_bad)
+        check(f"and refuses {_bad}", False)
+    except ValueError as e:
+        check(f"and refuses {_bad}", _why in str(e), e)
+
 print("\nwhen the checkout moved on while the fix was made")
 mv_wt = W.start(imp, [lrepo], "15", "luces2")
 (mv_wt / "nuevo.py").write_text("y = 1\n", encoding="utf-8")

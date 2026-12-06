@@ -11,6 +11,7 @@
     ./home-stack improve start <id> <repo>       a worktree on improve/<id> for request <id>
     ./home-stack improve commit <id> <repo> -m   commit the fix there, after the checks
     ./home-stack improve list [--login L]        fix requests, their worktrees, committed or published
+    ./home-stack improve close <id>... --as fixed|obsolete|duplicate|wontfix -m WHY
     ./home-stack improve status <id>             the request's worktrees and commits
     ./home-stack improve publish <id> <repo>     fast-forward the repository to the fix (and push a plugin's)
     ./home-stack improve deploy <id> <repo>      deploy what the published fix changed
@@ -329,6 +330,48 @@ def requests(state: Path, login: str | None = None, limit: int = 20) -> list[dic
             for r in rows]
 
 
+CLOSED_AS = ("fixed", "obsolete", "duplicate", "wontfix")
+
+
+def close(state: Path, rid: int, status: str, note: str) -> dict:
+    """Close one fix request: a status and why. The one write this side makes
+    to the portal's database -- the portal has no page that closes one, and
+    without it every request the reviews filed stayed `open` for good, the
+    fixed ones beside the real ones (27 on 2026-12-06). Two columns, the
+    shape the portal migrates in (`_improve_conn`), one short transaction."""
+    import sqlite3  # noqa: PLC0415
+    if status not in CLOSED_AS:
+        raise ValueError(f"close as one of {', '.join(CLOSED_AS)}")
+    note = " ".join(str(note or "").split())
+    if not note:
+        raise ValueError("say why (-m): the person reads it")
+    db = state / "home-core" / "data" / "improve.db"
+    con = sqlite3.connect(str(db), timeout=10)
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(improve_requests)")}
+        if "note" not in cols:
+            raise ValueError("the portal has not added the note column yet: deploy home-core first")
+        row = con.execute("SELECT status, problem FROM improve_requests WHERE id = ?", (rid,)).fetchone()
+        if not row:
+            raise ValueError(f"no fix request #{rid}")
+        with con:
+            con.execute("UPDATE improve_requests SET status = ?, note = ? WHERE id = ?", (status, note[:600], rid))
+    finally:
+        con.close()
+    return {"id": rid, "was": row[0], "now": status, "problem": row[1]}
+
+
+def cmd_close(args) -> int:
+    try:
+        for rid in args.id:
+            out = close(_state(live_config()), int(str(rid).lstrip("#")), args.as_, args.message)
+            print(f"#{out['id']}  {out['was']} -> {out['now']}  {' '.join(out['problem'].split())[:90]}")
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def fix_state(live: str | None, fix: str, rid: str) -> str:
     """What `improve list` says about one fix: published, commits to publish,
     or nothing committed.
@@ -492,6 +535,11 @@ def main(argv: list[str] | None = None) -> int:
     ls = sub.add_parser("list", help="fix requests and where each stands")
     ls.add_argument("--login", help="only this person's")
     ls.set_defaults(func=cmd_list)
+    cl = sub.add_parser("close", help="close fix requests: fixed, obsolete, duplicate or wontfix, and why")
+    cl.add_argument("id", nargs="+")
+    cl.add_argument("--as", dest="as_", required=True, choices=CLOSED_AS)
+    cl.add_argument("-m", "--message", required=True, help="why, in a sentence the person reads")
+    cl.set_defaults(func=cmd_close)
     ms = sub.add_parser("measure", help="numbers from usage.db")
     ms.add_argument("what", choices=sorted(M.KINDS))
     ms.add_argument("--days", type=int, default=7)

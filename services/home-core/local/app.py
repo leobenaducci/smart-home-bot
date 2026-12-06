@@ -8681,8 +8681,10 @@ def _improve_conn():
         status TEXT NOT NULL DEFAULT 'open'
     )''')
     cols = {r[1] for r in conn.execute('PRAGMA table_info(improve_requests)')}
+    # `note`: why a request was closed (`./home-stack improve close`) --
+    # fixed, obsolete or a duplicate, in a sentence the person can read.
     for col, decl in (('day', "TEXT NOT NULL DEFAULT ''"), ('conv', 'INTEGER NOT NULL DEFAULT 0'),
-                      ('origin', "TEXT NOT NULL DEFAULT ''")):
+                      ('origin', "TEXT NOT NULL DEFAULT ''"), ('note', "TEXT NOT NULL DEFAULT ''")):
         if col not in cols:
             conn.execute(f'ALTER TABLE improve_requests ADD COLUMN {col} {decl}')
     return conn
@@ -9036,13 +9038,13 @@ def improve_request_publish():
 def improve_request_list():
     conn = _improve_conn()
     try:
-        rows = conn.execute('SELECT id, created_at, problem, status FROM improve_requests '
+        rows = conn.execute('SELECT id, created_at, problem, status, note FROM improve_requests '
                             'WHERE username = ? ORDER BY id DESC LIMIT 20',
                             (session['user'],)).fetchall()
     finally:
         conn.close()
     return jsonify(requests=[{'id': r[0], 'created_at': r[1], 'problem': r[2][:300],
-                              'status': r[3]} for r in rows])
+                              'status': r[3], **({'note': r[4]} if r[4] else {})} for r in rows])
 
 
 @app.route('/improve/api/requests/<int:rid>/prompt')
