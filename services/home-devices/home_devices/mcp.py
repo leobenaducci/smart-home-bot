@@ -30,6 +30,7 @@ from aiohttp import web
 
 from . import control
 from .places import Places
+from .registry import Registry
 
 log = logging.getLogger("home-devices.mcp")
 
@@ -119,7 +120,8 @@ TOOLS = [
             "(added to the ones it has), or `ignore` it so it leaves every list (`ignore: false` brings an ignored one back). Only with what a "
             "person told you -- never a guess from a backend's label. What is set here wins over "
             "every backend's name and room for good. To tell which lamp is which before asking, "
-            "`set` it with action `identify`."),
+            "`set` it with action `identify`. A bare LAN bulb that `find` with `unresolved` says is "
+            "`likely` the same as a named light: ask the person, then pass `same_as`."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -129,6 +131,9 @@ TOOLS = [
                 "room": {"type": "string"},
                 "aliases": {"type": "array", "items": {"type": "string"}},
                 "ignore": {"type": "boolean"},
+                "same_as": {"type": "string", "description": "Another device that is the same "
+                            "physical one (a `likely.same_as` from `find`, once the person agreed): "
+                            "the two records become one"},
             },
             "required": ["device"],
             "additionalProperties": False,
@@ -244,7 +249,8 @@ class McpServer:
             return self.find(**{k: args.get(k) for k in ("query", "room", "kind", "floor", "near",
                                                             "unresolved")})
         if name == "label":
-            return self.label(**{k: args.get(k) for k in ("device", "name", "room", "aliases", "ignore")})
+            return self.label(**{k: args.get(k) for k in ("device", "name", "room", "aliases", "ignore",
+                                                          "same_as")})
         if name == "rooms":
             return self.rooms(room=args.get("room"), floor=args.get("floor"))
         if name == "set":
@@ -272,10 +278,29 @@ class McpServer:
             why.append("no room")
         return why
 
-    def label(self, device=None, name=None, room=None, aliases=None, ignore=None) -> dict:
+    def _likely(self, dev_id: str, proposals: dict) -> dict | None:
+        """What watching it switch says this LAN bulb is (pairing.py)."""
+        p = proposals.get(dev_id)
+        if not p:
+            return None
+        devs = self.app.registry.devices
+        name = lambda i: Registry.display(devs[i])["name"] if i in devs else i  # noqa: E731
+        if "same_as" in p:
+            return {"same_as": name(p["same_as"]),
+                    "why": f"switched together with it {p['together']} times"
+                           + (", out of step once" if p["apart"] else ", never out of step"),
+                    "confirm": "ask the person, then `label` with `same_as`"}
+        out = {"one_of": [name(i) for i in p["one_of"]]}
+        if p.get("room"):
+            out["room"] = p["room"]
+        return out
+
+    def label(self, device=None, name=None, room=None, aliases=None, ignore=None, same_as=None) -> dict:
         # Ignored devices too: un-ignoring one has to be able to find it.
-        view = control.resolve_in([d for d in self._views() if d.get("status") in ("active", "ignored")],
-                                  device or "")
+        views = [d for d in self._views() if d.get("status") in ("active", "ignored")]
+        view = control.resolve_in(views, device or "")
+        if same_as:
+            return self._merge(view, control.resolve_in(views, same_as))
         changes: dict = {}
         if name is not None and str(name).strip():
             changes["name"] = str(name).strip()
@@ -300,16 +325,35 @@ class McpServer:
         after = self.app.device_view(self.app.registry.devices[view["id"]])
         return {"device": {**self._brief(after, self._places()), "status": after["status"]}}
 
+    def _merge(self, a: dict, b: dict) -> dict:
+        """Two records of one bulb become one: the LAN-only record goes into
+        the named one, whichever way round they were given."""
+        devs = self.app.registry.devices
+        lan_only = lambda v: {r["backend"] for r in devs[v["id"]].get("routes", [])} == {"wiz"}  # noqa: E731
+        src, dst = (b, a) if lan_only(b) and not lan_only(a) else (a, b)
+        try:
+            merged = self.app.registry.merge(src["id"], dst["id"])
+        except (KeyError, ValueError) as exc:
+            raise control.ActionError(str(exc)) from exc
+        self.app.pairing.forget(src["id"])
+        after = self.app.device_view(merged)
+        return {"merged": src["name"], "into": {**self._brief(after, self._places()), "status": after["status"]}}
+
     def find(self, query=None, room=None, kind=None, floor=None, near=None, unresolved=None) -> dict:
         views = self._views()
         if unresolved:
+            proposals = self.app.pairing_proposals()
             out = []
             for d in views:
                 if d["status"] != "active" or d.get("missing"):
                     continue
                 why = self.unresolved(d)
                 if why:
-                    out.append({**self._brief(d), "unresolved": why})
+                    item = {**self._brief(d), "unresolved": why}
+                    guess = self._likely(d["id"], proposals)
+                    if guess:
+                        item["likely"] = guess
+                    out.append(item)
             return {"devices": out}
         places = self._places()
         active = [d for d in views if d["status"] == "active"]

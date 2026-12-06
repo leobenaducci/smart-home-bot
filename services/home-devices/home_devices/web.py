@@ -25,6 +25,7 @@ from .cameras import Cameras
 from .floorplan import PlanError, PlanStore, room_at
 from .ha import HomeAssistant
 from .mcp import McpServer
+from .pairing import Pairing
 from .wiz import Wiz
 from .registry import KINDS, STATUSES, Registry
 
@@ -65,6 +66,8 @@ class App:
         self.locales = locales or {}
         self.started = time.time()
         self.mcp = McpServer(self, mcp_token)
+        # Which LAN bulb is which named light, from watching both (pairing.py).
+        self.pairing = Pairing(registry.path.parent / "pairing.json")
 
     # --- helpers ----------------------------------------------------------
 
@@ -94,6 +97,41 @@ class App:
         view["via"] = preferred["backend"] if preferred else None
         view["actions"] = control.capabilities(view)
         return view
+
+    # --- pairing: a LAN bulb and the named light it is -------------------
+
+    def pairing_sides(self) -> tuple[dict, dict]:
+        """(LAN-only bulbs, named lights with no LAN route): id -> view."""
+        lan, named = {}, {}
+        for dev in self.registry.devices.values():
+            if dev.get("status") != "active" or dev.get("kind") != "light":
+                continue
+            backends = {r["backend"] for r in dev.get("routes", [])}
+            if backends == {"wiz"}:
+                lan[dev["id"]] = dev
+            elif "ha" in backends and "wiz" not in backends:
+                named[dev["id"]] = dev
+        return lan, named
+
+    def pairing_sample(self, now: float | None = None):
+        lan, named = self.pairing_sides()
+        state = lambda d: self.device_view(d).get("primary_state")  # noqa: E731
+        self.pairing.observe({i: state(d) for i, d in lan.items()},
+                             {i: state(d) for i, d in named.items()}, now)
+
+    def pairing_proposals(self) -> dict[str, dict]:
+        lan, named = self.pairing_sides()
+        return self.pairing.proposals(lan, named, lambda i: named[i].get("room") if i in named else None)
+
+    async def pairing_loop(self):
+        while True:
+            try:
+                self.pairing_sample()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - a bad sample must not stop the watching
+                log.warning("pairing: %s", exc)
+            await asyncio.sleep(5)
 
     async def act(self, view: dict, action: str, value=None, rgb=None) -> dict:
         """Do one action on one device and answer with the state it ended in."""
@@ -288,6 +326,7 @@ class App:
         try:
             body = await request.json()
             dev = self.registry.merge(request.match_info["dev_id"], str(body.get("into") or ""))
+            self.pairing.forget(request.match_info["dev_id"])
         except KeyError:
             return web.json_response({"error": "no such device"}, status=404)
         except (ValueError, AttributeError) as exc:
@@ -463,11 +502,14 @@ def main():
         _app["ha_task"] = asyncio.create_task(ha.run())
         _app["wiz_task"] = asyncio.create_task(wiz.run())
         _app["cam_task"] = asyncio.create_task(cameras.run())
+        _app["pair_task"] = asyncio.create_task(app.pairing_loop())
 
     async def stop_backends(_app):
         _app["ha_task"].cancel()
         _app["wiz_task"].cancel()
         _app["cam_task"].cancel()
+        _app["pair_task"].cancel()
+        app.pairing.save()
 
     webapp = app.build()
     webapp.on_startup.append(start_backends)
