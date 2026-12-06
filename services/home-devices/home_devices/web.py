@@ -42,6 +42,17 @@ def proxy_user(request: web.Request, secret: str) -> str | None:
     return user if hmac.compare_digest(want, given) else None
 
 
+def member_people(raw: str) -> dict[str, dict]:
+    """`login:a|m:name,...` (the deployer's member_people) -> login -> who."""
+    out = {}
+    for item in raw.split(","):
+        login, _, rest = item.partition(":")
+        role, _, name = rest.partition(":")
+        if login.strip() and role in ("a", "m"):
+            out[login.strip()] = {"name": name.strip() or login.strip(), "admin": role == "a"}
+    return out
+
+
 def member_locales(raw: str) -> dict[str, str]:
     out = {}
     for pair in raw.split(","):
@@ -54,7 +65,7 @@ def member_locales(raw: str) -> dict[str, str]:
 class App:
     def __init__(self, registry: Registry, ha: HomeAssistant | None, secret: str,
                  default_locale: str = "en", locales: dict | None = None, mcp_token: str = "",
-                 wiz: Wiz | None = None, plans: PlanStore | None = None):
+                 wiz: Wiz | None = None, plans: PlanStore | None = None, people: dict | None = None):
         self.registry = registry
         self.plans = plans or PlanStore(registry.path.parent / "plans")
         # Rooms from what a phone hears, and the household's tags (locate.py).
@@ -64,6 +75,7 @@ class App:
         self.secret = secret
         self.default_locale = default_locale
         self.locales = locales or {}
+        self.people_info = people or {}          # login -> {name, admin}
         self.started = time.time()
         self.mcp = McpServer(self, mcp_token)
         # Which LAN bulb is which named light, from watching both (pairing.py).
@@ -226,6 +238,23 @@ class App:
             if d.get("status") == "active" and d.get("room") and d["room"] not in names:
                 names.append(d["room"])
         return names
+
+    async def people(self, request):
+        """Whose phone is in which room. An admin sees everyone; anyone else
+        only themselves (the portal's rule for locating a person)."""
+        me = request["user"]
+        admin = (self.people_info.get(me) or {}).get("admin", False)
+        out = []
+        for login, seen in self.locator.people().items():
+            if login != me and not admin:
+                continue
+            who = self.people_info.get(login) or {}
+            if login != me and not who:
+                continue                     # not (or no longer) a member
+            out.append({"name": who.get("name") or login, "me": login == me, "room": seen["room"],
+                        "confidence": seen["confidence"], "age_s": round(time.time() - seen["at"])})
+        out.sort(key=lambda p: (not p["me"], p["name"].lower()))
+        return web.json_response({"people": out})
 
     async def locate_status(self, request):
         return web.json_response({"rooms": self._room_names(), "calibrated": self.locator.rooms(),
@@ -458,6 +487,7 @@ class App:
             web.get("/api/devices", self.list_devices),
             web.get("/api/states", self.live_states),
             web.get("/api/locate", self.locate_status),
+            web.get("/api/people", self.people),
             web.post("/api/locate", self.locate),
             web.post("/api/locate/fingerprints", self.locate_learn),
             web.get("/api/locate/quality", self.locate_quality),
@@ -496,7 +526,8 @@ def main():
     app = App(registry, ha, os.environ.get("PROXY_SHARED_SECRET", ""),
               os.environ.get("HOME_STACK_DEFAULT_LOCALE", "en"),
               member_locales(os.environ.get("MEMBER_LOCALES", "")),
-              os.environ.get("HOME_DEVICES_MCP_TOKEN", ""), wiz)
+              os.environ.get("HOME_DEVICES_MCP_TOKEN", ""), wiz,
+              people=member_people(os.environ.get("MEMBER_PEOPLE", "")))
 
     async def start_backends(_app):
         _app["ha_task"] = asyncio.create_task(ha.run())

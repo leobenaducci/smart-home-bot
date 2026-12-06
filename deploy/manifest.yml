@@ -2035,6 +2035,9 @@ services:
           HOME_DEVICES_CAMERAS_URL: "http://{dns.cameras}:{services.home-cameras.web_port}"
           HOME_STACK_DEFAULT_LOCALE: "{locale.default}"
           MEMBER_LOCALES: "{derived.member_locales}"
+          # Names and admins, for the phones on the plan: only an admin sees
+          # where everyone else is (household decision, 2026-12-06).
+          MEMBER_PEOPLE: "{derived.member_people}"
         state:
           # The registry: every device's name, room, status and place on the
           # plan. The household typed all of it and no scan regenerates it.

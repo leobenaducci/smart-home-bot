@@ -222,3 +222,38 @@ def test_a_patio_listen_with_little_bluetooth_still_counts_when_the_fix_is_good(
     loc = Locator(tmp_path / "locate.json")
     loc.add_fingerprint("Patio", {"ble": [], "gps": {"lat": -33.4, "lon": -70.6, "acc": 5.0, "age_ms": 100}})
     assert loc.rooms() == {"Patio": 1}
+
+
+# --- the household's phones on the plan --------------------------------------------
+
+def test_a_placed_phone_is_kept_per_person_and_only_an_admin_sees_everyone(tmp_path):
+    from home_devices.web import member_people
+    reg = Registry(tmp_path / "devices.json")
+    reg.observe("ha", [Candidate(key="ha:device:a1", backend="ha", name="Oficina Tomi", kind="light")])
+    reg.update("oficina-tomi", {"status": "active", "room": "Oficina"})
+    people = member_people("999000111:a:Tomi,999000222:m:Mora,999000333:m:Pili")
+    assert people["999000111"] == {"name": "Tomi", "admin": True}
+    app = App(reg, None, SECRET, "es", {}, people=people)
+    for _ in range(3):
+        app.locator.add_fingerprint("Oficina", scan(-85, -45))
+        app.locator.add_fingerprint("Living", scan(-45, -85))
+    app.locator.locate(scan(-84, -47), by="999000222")                    # Mora, in the office
+    app.locator.locate(scan(-46, -84), by="999000111")                    # Tomi, in the living
+    app.locator.locate(scan(-46, -84), by="999000333", record=False)      # a calibration check: not kept
+
+    async def go():
+        async with TestClient(TestServer(app.build())) as c:
+            admin = await (await c.get("/api/people", headers=headers("999000111"))).json()
+            assert [(p["name"], p["room"], p["me"]) for p in admin["people"]] == \
+                [("Tomi", "Living", True), ("Mora", "Oficina", False)]
+            member = await (await c.get("/api/people", headers=headers("999000222"))).json()
+            assert [(p["name"], p["room"]) for p in member["people"]] == [("Mora", "Oficina")]
+            nobody = await (await c.get("/api/people", headers=headers("999000333"))).json()
+            assert nobody["people"] == []
+    asyncio.run(go())
+
+
+def test_an_old_placement_is_not_shown(tmp_path):
+    loc = Locator(tmp_path / "locate.json")
+    loc.doc["people"] = {"999000111": {"room": "Living", "confidence": "high", "at": 0}}
+    assert loc.people() == {}

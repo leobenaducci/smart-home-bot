@@ -147,3 +147,9 @@ g.sketch .end { fill:var(--accent); cursor:grab; }
 .marker.you { background:var(--card); border-color:var(--accent); pointer-events:none; }
 .marker.you .label { display:block; color:var(--accent); font-weight:600; }
 .marker.you.low { opacity:.6; }
+/* The household's phones */
+.marker.person { background:var(--accent); color:var(--card); border-color:var(--card); font-weight:700;
+  font-size:15px; pointer-events:auto; cursor:default; }
+.marker.person .label { display:block; font-weight:600; }
+.marker.person.medium { opacity:.85; }
+.marker.person.stale { opacity:.45; }

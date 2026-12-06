@@ -947,6 +947,26 @@ def member_locales(cfg: dict) -> str:
     return ",".join(pairs)
 
 
+def member_people(cfg: dict) -> str:
+    """`"<login id>:<a|m>:<name>,..."` -- who each login is, for a service that
+    shows people (home-devices puts the phones on the floor plan) and must
+    show only an admin everyone. `a` is an admin, `m` a member. Keyed on the
+    login for the same reason as member_locales(); an inactive member is left
+    out, and so is anyone without a login. `,` and `:` in a name become
+    spaces, so the value always splits.
+    """
+    logins = portal_logins(cfg)
+    pairs = []
+    for member in (cfg.get("members") or []):
+        mid = str(member.get("id") or "").strip()
+        login = logins.get(mid)
+        if not login or member.get("active") is False:
+            continue
+        name = re.sub(r"[,:]", " ", str(member.get("display_name") or mid)).strip() or mid
+        pairs.append(f"{login}:{'a' if member.get('admin') else 'm'}:{name}")
+    return ",".join(pairs)
+
+
 # Tesseract's name for each locale this stack ships -- only for the ones the
 # paperless-ngx image carries, which bundles deu, eng, fra, ita and spa. zh and
 # ja are left out rather than named: a language the image lacks fails every
@@ -2295,6 +2315,8 @@ def derive(cfg: dict, secrets: dict) -> dict:
         "member_logins": member_logins(cfg),
         # Which language each person reads the portal in. See member_locales().
         "member_locales": member_locales(cfg),
+        # Who each login is and whether they are an admin. See member_people().
+        "member_people": member_people(cfg),
         # What Paperless reads a scan as. See ocr_language().
         "ocr_language": ocr_language(cfg),
         # The languages this house ships, as the portal's own env expects them:

@@ -326,6 +326,56 @@ function wireHere() {
   b.addEventListener('click', () => setFollow(!plan.follow));
 }
 
+// --- the household's phones: whose is in which room ---------------------------
+// From each phone's last placement (the app listens in the background at home,
+// and whenever someone talks to Alfred). An admin sees everyone, anyone else
+// only themselves -- the service decides, this only draws. A person goes in
+// the middle of their room's label; several in one room stand side by side.
+plan.people = [];
+const PEOPLE_EVERY_MS = 60000;
+
+async function peopleTick() {
+  if (!document.hidden) {
+    try { plan.people = (await api('api/people')).people || []; placeMarkers(); }
+    catch (e) { /* the next tick will do */ }
+  }
+  setTimeout(peopleTick, PEOPLE_EVERY_MS);
+}
+
+function ago(s) {
+  const m = Math.round(s / 60);
+  return m < 1 ? t('devices.person_now') : m < 60 ? t('devices.person_minutes', { n: m })
+    : t('devices.person_hours', { n: Math.round(m / 60) });
+}
+
+function peopleMarkers() {
+  const rooms = (plan.doc && plan.doc.rooms) || [];
+  const byRoom = {};
+  for (const p of plan.people) {
+    if (p.me && plan.follow) continue;               // the live "you" marker says it better
+    const r = rooms.find(r => r.name === p.room);
+    if (r) (byRoom[r.name] = byRoom[r.name] || { r, ps: [] }).ps.push(p);
+  }
+  const out = [];
+  for (const { r, ps } of Object.values(byRoom)) {
+    const s = toScreen(r.x, r.y);
+    if (!s) continue;
+    ps.forEach((p, i) => {
+      const m = document.createElement('div');
+      m.className = 'marker person ' + p.confidence + (p.age_s > 1800 ? ' stale' : '');
+      m.textContent = (p.name.trim()[0] || '?').toUpperCase();
+      m.title = t('devices.person_seen', { name: p.me ? t('devices.here_you') : p.name, room: p.room, ago: ago(p.age_s) });
+      const label = document.createElement('span');
+      label.className = 'label'; label.textContent = p.me ? t('devices.here_you') : p.name;
+      m.append(label);
+      m.style.left = `${s.left + (i - (ps.length - 1) / 2) * 40}px`;
+      m.style.top = `${s.top - 28}px`;
+      out.push(m);
+    });
+  }
+  return out;
+}
+
 // --- device markers ------------------------------------------------------------
 
 function isOn(d) { return ON_STATES.includes((d.primary_state || {}).state); }
@@ -353,6 +403,7 @@ function placeMarkers() {
     if (s) { m.style.left = `${s.left}px`; m.style.top = `${s.top}px`; }
     return m;
   });
+  marks.push(...peopleMarkers());
   const room = plan.follow && typeof hereRoom === 'function' && hereRoom();
   if (room) {
     const mid = roomMiddle(room), s = toScreen(mid.x, mid.y);
@@ -740,4 +791,5 @@ window.planStart = async () => {
   wireHere();
   if (window.roomsStart) roomsStart();
   await loadPlans();
+  peopleTick();
 };

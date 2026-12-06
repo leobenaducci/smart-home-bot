@@ -30,6 +30,9 @@ FLOOR = -95               # weaker than this is noise, not evidence
 MAX_SAMPLES_PER_ROOM = 80  # a walk is about ten; this keeps the last several walks
 K = 3                     # nearest fingerprints that vote
 TAG_KINDS = ("pet", "person", "thing")
+# A phone placed longer ago than this is not shown: its owner may have left
+# (the app only listens at home), and an old dot says something false.
+PEOPLE_MAX_AGE_S = 2 * 3600
 
 _MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -291,12 +294,13 @@ class Locator:
         self.path = Path(path)
         self._lock = threading.Lock()
         self._quality = None     # (fingerprint count, last change) -> the evaluation
-        self.doc = {"fingerprints": [], "tags": [], "sightings": {}}
+        self.doc = {"fingerprints": [], "tags": [], "sightings": {}, "people": {}}
         if self.path.exists():
             try:
                 self.doc.update(json.loads(self.path.read_text(encoding="utf-8")))
             except (OSError, ValueError):
                 pass
+        self.doc.setdefault("people", {})
 
     def _save(self):
         tmp = self.path.with_suffix(".tmp")
@@ -352,6 +356,13 @@ class Locator:
             if ranked:
                 out.update(room=ranked[0][0], confidence=conf, method=method,
                            candidates=[{"room": r, "share": round(v, 2)} for r, v in ranked])
+        # Where this person's phone was last placed: what the plan shows an
+        # admin. Only a placement worth showing, and only a real scan (not a
+        # calibration's check).
+        placed = record and by and out["room"] and out["confidence"] in ("high", "medium")
+        if placed:
+            self.doc["people"][by] = {"room": out["room"], "confidence": out["confidence"],
+                                      "at": time.time()}
         # Tags heard in this scan, with the room this phone is in (when known).
         heard = []
         for t in self.doc["tags"]:
@@ -361,11 +372,16 @@ class Locator:
                 heard.append({"id": t["id"], "name": t["name"], **seen})
                 if record:
                     self.doc["sightings"][t["id"]] = seen
-        if heard and record:
+        if (heard or placed) and record:
             with self._lock:
                 self._save()
         out["tags"] = heard
         return out
+
+    def people(self, max_age_s: float = PEOPLE_MAX_AGE_S) -> dict[str, dict]:
+        """Login -> the room their phone was last placed in, when recent."""
+        now = time.time()
+        return {k: v for k, v in self.doc["people"].items() if now - v.get("at", 0) <= max_age_s}
 
     # --- how well the rooms are told apart -----------------------------------
     def quality(self) -> dict:
