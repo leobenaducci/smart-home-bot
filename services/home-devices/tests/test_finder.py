@@ -130,3 +130,106 @@ def test_a_phone_that_cannot_place_itself_still_says_where_it_was_last(tmp_path)
             assert "room" not in view["target"]
             assert view["target"]["last_seen"]["room"] == "Living" and view["target"]["last_seen"]["age_s"] >= 3600
     asyncio.run(go())
+
+
+# --- direction ----------------------------------------------------------------
+
+def _walk(target_xy, legs, value, t0=1000.0):
+    """A finder walking legs of (heading, steps) from the origin, one reading a
+    step; `value(x, y)` is what it reads there."""
+    import math
+    x = y = 0.0
+    out, t = [], t0
+    for heading, steps in legs:
+        for _ in range(steps):
+            h = math.radians(heading)
+            x, y = x + math.sin(h), y + math.cos(h)
+            t += 3
+            out.append({"at": t, "heading": heading, **value(x, y)})
+    return out, t
+
+
+def _bearing_error(a, b):
+    d = abs(a - b) % 360
+    return min(d, 360 - d)
+
+
+def test_likeness_is_high_side_by_side_and_low_apart():
+    here = {"ble:a": -50, "ble:b": -70, "wifi:c": -60, "ble:d": -85}
+    beside = {"ble:a": -53, "ble:b": -68, "wifi:c": -62}
+    across = {"ble:x": -50, "ble:y": -60, "wifi:c": -88}
+    near = finder.likeness(here, beside)["score"]
+    far = finder.likeness(here, across)["score"]
+    assert near > 0.6 > 0.2 > far
+    # The lost phone's own beacon is not evidence of where the finder is.
+    assert finder.likeness({"ibeacon:u:1:2": -40}, {}, ignore="ibeacon:u") is None
+
+
+def test_an_l_shaped_walk_points_at_the_beacon():
+    import math
+    tx, ty = 6.0, 8.0                                   # north-north-east of the start
+    def beacon(x, y):
+        d = max(0.5, math.hypot(tx - x, ty - y))
+        return {"rssi": -59 - 23 * math.log10(d)}
+    trail, now = _walk((tx, ty), [(90, 4), (0, 4)], beacon)        # east, then north
+    got = finder.walk_direction(trail, now)
+    assert got and got["source"] == "beacon"
+    here_x, here_y = 4.0, 4.0
+    want = math.degrees(math.atan2(tx - here_x, ty - here_y)) % 360
+    assert _bearing_error(got["bearing"], want) < 35, (got, want)
+
+
+def test_likeness_alone_points_the_way_when_the_beacon_is_out_of_range():
+    import math
+    tx, ty = -10.0, 5.0                                  # west-north-west
+    def like(x, y):
+        return {"like": max(0.0, 1 - math.hypot(tx - x, ty - y) / 25)}
+    trail, now = _walk((tx, ty), [(0, 3), (270, 3)], like)
+    got = finder.walk_direction(trail, now)
+    assert got and got["source"] == "likeness"
+    want = math.degrees(math.atan2(tx - (-3.0), ty - 3.0)) % 360
+    assert _bearing_error(got["bearing"], want) < 35, (got, want)
+
+
+def test_a_straight_walk_away_says_turn_around():
+    import math
+    trail, now = _walk(None, [(0, 6)], lambda x, y: {"rssi": -60 - 23 * math.log10(1 + math.hypot(x, y + 3))})
+    got = finder.walk_direction(trail, now)
+    assert got and got.get("line") and _bearing_error(got["bearing"], 180) < 5
+
+
+def test_no_arrow_from_standing_still_or_too_few_readings():
+    flat, now = _walk(None, [(90, 3), (0, 3)], lambda x, y: {"rssi": -70})
+    assert finder.walk_direction(flat, now) is None
+    few, now = _walk(None, [(0, 3)], lambda x, y: {"rssi": -60 - y})
+    assert finder.walk_direction(few, now) is None
+
+
+def test_away_from_home_the_finder_still_gets_likeness_and_an_arrow(tmp_path):
+    """Nothing here is on the plan (a crowded street): no room, no pin -- but
+    the two phones' listens compare, and walking with a heading points the way."""
+    app = house(tmp_path)
+    tok = finder.token(SECRET, "999000222", "999000111", time.time() + 120, 7)
+    street = [f"aa:bb:cc:00:00:{i:02x}" for i in range(8)]
+    lost = {"ble": [{"addr": a, "rssi": -55 - 3 * i} for i, a in enumerate(street)]}
+
+    def finder_scan(east):
+        # The lost phone is east: the further east, the more alike the two listens.
+        return {"ble": [{"addr": a, "rssi": -55 - 3 * i - max(0, 6 - east) * 4} for i, a in enumerate(street)]}
+
+    async def go():
+        async with TestClient(TestServer(app.build())) as c:
+            r = await c.post(f"/api/find/{tok}/target", json={"scan": lost}, headers=headers("999000222"))
+            assert r.status == 200
+            view = None
+            east = 0
+            for heading in [90, 90, 90, 0, 0, 90]:
+                east += heading == 90
+                r = await c.post(f"/api/find/{tok}/finder", headers=headers("999000111"),
+                                 json={"scan": finder_scan(east), "heading": heading})
+                view = await r.json()
+            assert view["likeness"]["shared"] == 8 and view["likeness"]["score"] > 0.6
+            d = view["direction"]
+            assert d and d["source"] == "likeness"
+            assert min(abs(d["bearing"] - 90), 360 - abs(d["bearing"] - 90)) < 50, d
+    asyncio.run(go())

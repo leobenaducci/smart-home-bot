@@ -300,19 +300,35 @@ class App:
                  scan.get("bt", "?"), f"{fix['room']} ({fix['confidence']})" if fix else "no room")
         if fix:
             self.searches.phone_fix(run["target"], fix)
+        # What it heard, placed or not: the finder's phone compares its own
+        # listens with this one (finder.likeness) -- outside the house too.
+        sig = signature(scan)
+        if sig:
+            self.searches.phone_sig(run["target"], sig)
         return web.json_response({"ok": True, "placed": bool(fix)})
 
     async def find_finder(self, request):
         run = self._search(request, "finder")
         body = await request.json()
-        fix = self._fix(body.get("scan") or {}, request["user"])
+        scan = body.get("scan") or {}
+        fix = self._fix(scan, request["user"])
         if fix:
             run["finder_fix"] = fix
         rssi = body.get("beacon_rssi")
-        if isinstance(rssi, (int, float)) and -110 < rssi < 0:
+        heard = isinstance(rssi, (int, float)) and -110 < rssi < 0
+        if heard:
             run["beacon"] = {"rssi": rssi, "at": time.time()}
             if fix and "x" in fix:
                 self.searches.add_sample(run, fix, rssi)
+        like = None
+        theirs = self.searches.sig_of(run["target"])
+        if theirs:
+            like = finder.likeness(signature(scan), theirs, ignore=f"ibeacon:{finder.BEACON_UUID}")
+        heading = body.get("heading")
+        if isinstance(heading, (int, float)) and 0 <= heading <= 360:
+            self.searches.add_trail(run, heading, rssi if heard else None,
+                                    like["score"] if like and like["keys"] >= 3 else None)
+        run["like"] = like
         return web.json_response(self._search_view(run, request["user"]))
 
     async def _portal(self, user: str, path: str, body: dict) -> dict:
@@ -370,7 +386,8 @@ class App:
                 "beacon": {"uuid": finder.BEACON_UUID, "major": finder.BEACON_MAJOR,
                            "minor": self.searches.minor_of(run),
                            "tx_1m": finder.TX_1M, "last": run["beacon"]},
-                "samples": len(run["samples"]), "until": run["until"], "left_s": max(0, round(run["until"] - now))}
+                "samples": len(run["samples"]), "until": run["until"], "left_s": max(0, round(run["until"] - now)),
+                "likeness": run.get("like"), "direction": finder.walk_direction(run.get("trail") or [], now)}
 
     async def locate_status(self, request):
         return web.json_response({"rooms": self._room_names(), "calibrated": self.locator.rooms(),

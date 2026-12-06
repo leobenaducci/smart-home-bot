@@ -6,6 +6,10 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
@@ -46,6 +50,22 @@ class BeaconWatch(private val ctx: Context, private val target: Triple<String, I
     private var cb: ScanCallback? = null
     private var startedAt = 0L
 
+    // The compass, for the card's arrow: which way the top of the phone points,
+    // degrees from north. The rotation vector fuses the magnetometer with the
+    // gyroscope, so it does not swing every time the phone is moved.
+    @Volatile private var heading: Double? = null
+    private val sensors = ctx.getSystemService(SensorManager::class.java)
+    private val compass = object : SensorEventListener {
+        private val rot = FloatArray(9)
+        private val ori = FloatArray(3)
+        override fun onSensorChanged(e: SensorEvent) {
+            SensorManager.getRotationMatrixFromVector(rot, e.values)
+            SensorManager.getOrientation(rot, ori)
+            heading = (Math.toDegrees(ori[0].toDouble()) + 360.0) % 360.0
+        }
+        override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+    }
+
     private val tick = object : Runnable {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
@@ -59,6 +79,7 @@ class BeaconWatch(private val ctx: Context, private val target: Triple<String, I
             }
             if (!out.has("rssi")) out.put("rssi", JSONObject.NULL)
             out.put("since_ms", if (lastBeaconAt == 0L) -1 else now - lastBeaconAt)
+            heading?.let { out.put("heading", Math.round(it).toInt()) }
             deliver(out)
             main.postDelayed(this, TICK_MS)
         }
@@ -82,6 +103,9 @@ class BeaconWatch(private val ctx: Context, private val target: Triple<String, I
         if (!ok) return false
         cb = c
         startedAt = SystemClock.elapsedRealtime()
+        sensors?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let {
+            sensors.registerListener(compass, it, SensorManager.SENSOR_DELAY_UI)
+        }
         main.postDelayed(tick, TICK_MS)
         return true
     }
@@ -89,6 +113,8 @@ class BeaconWatch(private val ctx: Context, private val target: Triple<String, I
     @SuppressLint("MissingPermission")
     fun stop() {
         main.removeCallbacks(tick)
+        try { sensors?.unregisterListener(compass) } catch (_: Exception) {}
+        heading = null
         val c = cb ?: return
         cb = null
         try {

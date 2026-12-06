@@ -1141,6 +1141,9 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     .find-card .fc-meter { font-size:1.15em; font-weight:600; margin:4px 0 10px; }
     .find-card .fc-bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
     .find-card .fc-left { font-size:.85em; opacity:.7; }
+    .find-card .fc-dir { display:flex; align-items:center; gap:12px; margin:0 0 10px; }
+    .find-card .fc-arrow { font-size:2.4em; line-height:1; display:inline-block; transition:transform .25s linear; }
+    .find-card .fc-dir-text { font-size:.92em; opacity:.85; }
     .goto-card { display:block; margin:10px 0; padding:11px 13px; border:1px solid var(--honey-lt);
       border-radius:12px; background:rgba(198,137,43,.09); text-decoration:none; color:inherit; }
     .goto-card:hover { background:rgba(198,137,43,.16); }
@@ -3620,6 +3623,10 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     far: {{ t('devices.find_far') | tojson }}, vfar: {{ t('devices.find_very_far') | tojson }},
     about: {{ t('devices.find_about', m='{m}') | tojson }},
     closer: {{ t('devices.find_closer') | tojson }}, farther: {{ t('devices.find_farther') | tojson }},
+    turn: {{ t('devices.find_turn') | tojson }}, turning: {{ t('devices.find_turning', n='{n}') | tojson }},
+    turnNone: {{ t('devices.find_turn_none') | tojson }}, dirTurn: {{ t('devices.find_dir_turn') | tojson }},
+    dirWalk: {{ t('devices.find_dir_walk') | tojson }}, dirLine: {{ t('devices.find_dir_line') | tojson }},
+    dirHint: {{ t('devices.find_dir_hint') | tojson }},
     ring: {{ t('devices.find_ring') | tojson }}, stop: {{ t('devices.find_phone_stop') | tojson }},
     over: {{ t('devices.find_over') | tojson }}, left: {{ t('devices.find_left', n='{n}') | tojson }},
     now: {{ t('devices.person_now') | tojson }}, min: {{ t('devices.person_minutes', n='{n}') | tojson }},
@@ -3644,9 +3651,18 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     var ring = document.createElement('button'); ring.className = 'dl-btn'; ring.textContent = FIND_T.ring;
     var stop = document.createElement('button'); stop.className = 'dl-btn'; stop.textContent = FIND_T.stop;
     var left = document.createElement('span'); left.className = 'fc-left';
-    row.appendChild(ring); row.appendChild(stop); row.appendChild(left);
-    [title, where, bar, meter, row].forEach(function (el) { card.appendChild(el); });
-    var run = { tok: tok, view: null, smooth: null, missed: 0, done: false, live: '', trail: [], heardAt: 0 };
+    // Which way: an arrow that turns as the phone turns (it points at a
+    // compass bearing), from a walk (the server's fit) or a turn in place.
+    var dir = document.createElement('div'); dir.className = 'fc-dir';
+    var arrow = document.createElement('span'); arrow.className = 'fc-arrow'; arrow.textContent = '⬆';
+    var dirText = document.createElement('span'); dirText.className = 'fc-dir-text';
+    var turnBtn = document.createElement('button'); turnBtn.className = 'dl-btn'; turnBtn.textContent = FIND_T.turn;
+    dir.appendChild(arrow); dir.appendChild(dirText); dir.style.display = 'none';
+    row.appendChild(ring); row.appendChild(turnBtn); row.appendChild(stop); row.appendChild(left);
+    turnBtn.style.display = 'none';
+    [title, where, bar, meter, dir, row].forEach(function (el) { card.appendChild(el); });
+    var run = { tok: tok, view: null, smooth: null, missed: 0, done: false, live: '', trail: [], heardAt: 0,
+                heading: null, sweep: null, turned: null };
     var listening = !!window.AndroidNearby;
     // The live meter (app 2026-12-07 on): one scan kept open in the app and
     // the beacon's strength four times a second. An older app has only scan(),
@@ -3659,6 +3675,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     }
     function unwatch() {
       if (run.live) { run.live = ''; try { window.AndroidNearby.unwatch(); } catch (e) {} }
+      run.heading = null; run.sweep = null; renderDir();
     }
     function over() { run.done = true; unwatch(); left.textContent = FIND_T.over; ring.disabled = stop.disabled = true; }
     ring.addEventListener('click', function () { post('/ring').catch(function () {}); });
@@ -3678,6 +3695,59 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       else if (then !== null && then - s >= 3) text += ' · ↓ ' + FIND_T.farther;
       meter.textContent = text;
     }
+    function angleGap(a, b) { var d = Math.abs(a - b) % 360; return Math.min(d, 360 - d); }
+    function renderDir() {
+      if (!run.live || run.heading === null) { dir.style.display = 'none'; turnBtn.style.display = 'none'; return; }
+      turnBtn.style.display = '';
+      if (run.sweep) {
+        var got = 0; for (var i = 0; i < 12; i++) if (run.sweep.bins[i].length) got++;
+        dir.style.display = ''; arrow.style.visibility = 'hidden';
+        dirText.textContent = fillT(FIND_T.turning, { n: Math.round(got / 12 * 100) });
+        return;
+      }
+      var pick = null, now = Date.now(), w = run.view && run.view.direction;
+      if (run.turned && now - run.turned.at < 60000) pick = { bearing: run.turned.bearing, text: FIND_T.dirTurn };
+      else if (w && w.confidence >= 0.3) pick = { bearing: w.bearing, text: w.line ? FIND_T.dirLine : FIND_T.dirWalk };
+      dir.style.display = '';
+      if (!pick) { arrow.style.visibility = 'hidden'; dirText.textContent = FIND_T.dirHint; return; }
+      arrow.style.visibility = 'visible';
+      arrow.style.transform = 'rotate(' + Math.round(pick.bearing - run.heading) + 'deg)';
+      dirText.textContent = pick.text;
+    }
+    // Turn in place: the person holds the phone flat in front of their chest
+    // and turns once, slowly. Their body sits between phone and beacon when
+    // they face away, so the beacon is loudest facing it -- 2.4 GHz goes
+    // through people badly, by 5 to 15 dB. The bins are 30 degrees wide.
+    function sweepAdd(rssi, heading) {
+      var sw = run.sweep; if (!sw) return;
+      if (typeof rssi === 'number' && heading !== null) sw.bins[Math.floor(heading / 30) % 12].push(rssi);
+      var got = 0; for (var i = 0; i < 12; i++) if (sw.bins[i].length) got++;
+      if (got >= 11 || Date.now() - sw.start > 25000) sweepEnd();
+    }
+    function sweepEnd() {
+      var sw = run.sweep; run.sweep = null; if (!sw) return;
+      var best = null, x = 0, y = 0, heard = 0;
+      var means = sw.bins.map(function (b) {
+        if (!b.length) return null;
+        heard++;
+        var top = b.slice().sort(function (a, c) { return c - a; }).slice(0, Math.max(1, Math.ceil(b.length / 2)));
+        return top.reduce(function (a, c) { return a + c; }, 0) / top.length;
+      });
+      means.forEach(function (m, i) { if (m !== null && (best === null || m > best)) best = m; });
+      if (best === null || heard < 6) { run.turned = null; dirText.textContent = FIND_T.turnNone; return; }
+      // The loudest bins, weighted by how close to the loudest they are.
+      means.forEach(function (m, i) {
+        if (m === null || best - m > 4) return;
+        var wgt = 1 - (best - m) / 5, a = (i * 30 + 15) * Math.PI / 180;
+        x += wgt * Math.sin(a); y += wgt * Math.cos(a);
+      });
+      run.turned = { bearing: (Math.atan2(x, y) * 180 / Math.PI + 360) % 360, at: Date.now() };
+      renderDir();
+    }
+    turnBtn.addEventListener('click', function () {
+      run.sweep = { start: Date.now(), bins: [[], [], [], [], [], [], [], [], [], [], [], []] };
+      run.turned = null; renderDir();
+    });
     function show(v) {
       run.view = v;
       var tg = v.target || {};
@@ -3686,11 +3756,13 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         : tg.last_seen ? fillT(FIND_T.last, { room: tg.last_seen.room, ago: findAgo(tg.last_seen.age_s) })
         : FIND_T.waiting;
       left.textContent = v.left_s > 0 ? fillT(FIND_T.left, { n: Math.max(1, Math.round(v.left_s / 60)) }) : FIND_T.over;
-      renderMeter();
+      renderMeter(); renderDir();
     }
     run.onLive = function (raw) {
       var r; try { r = JSON.parse(raw); } catch (e) { return; }
       var now = Date.now();
+      run.heading = typeof r.heading === 'number' ? r.heading : null;
+      sweepAdd(r.rssi, run.heading);
       if (typeof r.rssi === 'number') {
         // Light smoothing: at four readings a second this follows a step in
         // about a second, and one bounce off a wall does not throw the bar.
@@ -3703,7 +3775,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         run.trail.push([now, run.smooth]);
         while (run.trail.length && now - run.trail[0][0] > 4000) run.trail.shift();
       }
-      renderMeter();
+      renderMeter(); renderDir();
     };
     function watchKey(b) { return b ? b.uuid + '|' + b.major + '|' + b.minor : ''; }
     function ensureWatch() {
@@ -3729,7 +3801,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
             // The app stopped the watch (it went to the background): watch again next tick.
             if (!raw) run.live = '';
             if (Date.now() - run.heardAt > 3000) { run.smooth = null; run.trail = []; renderMeter(); }
-            return { scan: snap, r: run.smooth === null ? null : Math.round(run.smooth) };
+            return { scan: snap, r: run.smooth === null ? null : Math.round(run.smooth), heading: run.heading };
           }
           return nearbyScanOnce(1500).then(function (scan) {
             var r = rssiOf(scan, run.view.beacon);
@@ -3740,7 +3812,8 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         }).then(function (got) {
           return fetch(base + '/finder', { method: 'POST', credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN },
-            body: JSON.stringify({ scan: got.scan || {}, beacon_rssi: got.r }) });
+            body: JSON.stringify({ scan: got.scan || {}, beacon_rssi: got.r,
+                                   heading: got.heading == null ? null : Math.round(got.heading) }) });
         });
       } else {
         if (document.hidden) unwatch();

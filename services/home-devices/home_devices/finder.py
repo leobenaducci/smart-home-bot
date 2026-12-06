@@ -222,7 +222,169 @@ class Searches:
         """The beacon the phone is sending now: the newest search's."""
         return (self.phones.get(run["target"]) or {}).get("minor") or run["minor"]
 
+    def phone_sig(self, target: str, sig: dict):
+        self.phones.setdefault(target, {"minor": None, "until": 0})["sig"] = (sig, time.time())
+
+    def sig_of(self, target: str, max_age: float = 30) -> dict | None:
+        """The lost phone's latest listen, while it still says where it is."""
+        got = (self.phones.get(target) or {}).get("sig")
+        return got[0] if got and time.time() - got[1] <= max_age else None
+
+    @staticmethod
+    def add_trail(run: dict, heading: float, rssi: float | None, like: float | None):
+        trail = run.setdefault("trail", [])
+        trail.append({"at": time.time(), "heading": float(heading), "rssi": rssi, "like": like})
+        del trail[:-TRAIL_MAX]
+
     @staticmethod
     def add_sample(run: dict, fix: dict, rssi: float):
         run["samples"].append({**{k: fix[k] for k in ("plan", "x", "y")}, "rssi": float(rssi), "at": time.time()})
         del run["samples"][:-MAX_SAMPLES]
+
+
+# --- direction: which way to walk ---------------------------------------------
+#
+# The plan says where; outside the house there is no plan, and inside it a
+# couple of metres is the best it does. Direction needs neither. Two readings
+# say "warmer" as the finder walks:
+#
+# * the lost phone's beacon, louder as you near it -- when it is in range;
+# * *likeness*: how alike what the finder hears is to what the lost phone
+#   heard. Two phones side by side hear the same earbuds, cars, TVs and access
+#   points at about the same strength; far apart they hear different ones. In
+#   a crowded place there is more to compare, not less, and it works before
+#   the beacon is in range at all (household idea, 2026-12-06).
+#
+# Neither says which way on its own. The finder's compass does: each reading
+# carries the heading the person walked, a dead-reckoned path is built from
+# those (a step of one unit per reading -- only the shape matters), and a
+# plane fitted to "reading against where on the path" points uphill. Walking a
+# straight line only says forward or back; a turn or two pins the side.
+
+LIKE_DB = 12.0          # a strength difference this big halves the agreement
+TRAIL_S = 45            # readings older than this say nothing about here
+TRAIL_MAX = 40
+DIR_MIN = 5             # readings needed for an arrow
+
+
+def likeness(mine: dict[str, float], theirs: dict[str, float], ignore: str = "") -> dict | None:
+    """How alike two listens are: 0 (nothing in common) to 1 (side by side).
+
+    Every transmitter either heard counts; one heard by only one of the two
+    pulls the score down by how loud it was there -- a loud thing the other
+    phone cannot hear at all is strong evidence they are apart."""
+    keys = [k for k in set(mine) | set(theirs) if not (ignore and k.startswith(ignore))]
+    if not keys:
+        return None
+    agree = weight = 0.0
+    shared = 0
+    for k in keys:
+        a, b = mine.get(k), theirs.get(k)
+        loud = max(a if a is not None else -100, b if b is not None else -100)
+        w = max(0.05, (loud + 100) / 40)            # a loud transmitter tells more
+        if a is not None and b is not None:
+            shared += 1
+            agree += w * 0.5 ** (abs(a - b) / LIKE_DB)
+        weight += w
+    return {"score": round(agree / weight, 3), "shared": shared, "keys": len(keys)}
+
+
+def _solve3(m, v):
+    """3x3 linear system by Cramer's rule; None when it is singular."""
+    def det(a):
+        return (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+                - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+                + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
+    d = det(m)
+    if abs(d) < 1e-9:
+        return None
+    out = []
+    for i in range(3):
+        mi = [row[:] for row in m]
+        for r in range(3):
+            mi[r][i] = v[r]
+        out.append(det(mi) / d)
+    return out
+
+
+def _collinear(rows) -> bool:
+    """All points on (nearly) one line through the path: headings within ~20 degrees."""
+    if len(rows) < 2:
+        return True
+    x0, y0 = rows[0][0], rows[0][1]
+    x1, y1 = rows[-1][0], rows[-1][1]
+    L = math.hypot(x1 - x0, y1 - y0)
+    if L < 1e-6:
+        return True
+    off = max(abs((r[0] - x0) * (y1 - y0) - (r[1] - y0) * (x1 - x0)) / L for r in rows)
+    return off < 0.35 * max(1.0, L / 3)
+
+
+def _line_slope(rows):
+    """Slope of the reading along the path's overall direction, its unit vector and fit."""
+    x0, y0, x1, y1 = rows[0][0], rows[0][1], rows[-1][0], rows[-1][1]
+    L = math.hypot(x1 - x0, y1 - y0)
+    if L < 1e-6:
+        return None
+    ux, uy = (x1 - x0) / L, (y1 - y0) / L
+    s = [(r[0] - x0) * ux + (r[1] - y0) * uy for r in rows]
+    z = [r[2] for r in rows]
+    n = len(rows); ms, mz = sum(s) / n, sum(z) / n
+    vs = sum((a - ms) ** 2 for a in s)
+    if vs < 1e-9:
+        return None
+    slope = sum((a - ms) * (b - mz) for a, b in zip(s, z)) / vs
+    tot = sum((b - mz) ** 2 for b in z)
+    res = sum((b - (mz + slope * (a - ms))) ** 2 for a, b in zip(s, z))
+    return slope, (ux, uy), (0.0 if tot <= 1e-9 else max(0.0, 1 - res / tot))
+
+
+def walk_direction(trail: list[dict], now: float | None = None) -> dict | None:
+    """Compass bearing (degrees, 0 = north) toward the lost phone, from the
+    finder's recent readings [{at, heading, rssi?, like?}], or None.
+
+    The beacon is used when enough readings heard it -- it is the direct
+    measure -- and likeness otherwise. `confidence` is how much of the change
+    along the path the fitted slope explains, 0 to 1."""
+    now = time.time() if now is None else now
+    pts = [t for t in trail if now - t["at"] <= TRAIL_S and t.get("heading") is not None]
+    for field, scale, source in (("rssi", 1.0, "beacon"), ("like", 40.0, "likeness")):
+        use = [t for t in pts if t.get(field) is not None]
+        if len(use) < DIR_MIN:
+            continue
+        # The path: one unit along each reading's heading.
+        x = y = 0.0
+        rows = []
+        for t in use:
+            h = math.radians(t["heading"])
+            x, y = x + math.sin(h), y + math.cos(h)      # east, north
+            rows.append((x, y, t[field] * scale))
+        n = len(rows)
+        sx = sum(r[0] for r in rows); sy = sum(r[1] for r in rows); sz = sum(r[2] for r in rows)
+        sxx = sum(r[0] ** 2 for r in rows); syy = sum(r[1] ** 2 for r in rows)
+        sxy = sum(r[0] * r[1] for r in rows)
+        sxz = sum(r[0] * r[2] for r in rows); syz = sum(r[1] * r[2] for r in rows)
+        sol = _solve3([[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]], [sxz, syz, sz])
+        if sol is None or _collinear(rows):
+            # One straight line: the slope along it is all there is -- ahead
+            # or behind, never which side.
+            ln = _line_slope(rows)
+            if ln is None:
+                continue
+            slope, (ux, uy), fit = ln
+            if abs(slope) < 0.3:
+                continue
+            bearing = (math.degrees(math.atan2(ux, uy)) + (0 if slope > 0 else 180) + 360) % 360
+            return {"bearing": round(bearing), "confidence": round(fit * 0.5, 2), "source": source,
+                    "readings": n, "slope": round(abs(slope), 2), "line": True}
+        gx, gy, c = sol
+        mean = sz / n
+        total = sum((r[2] - mean) ** 2 for r in rows)
+        resid = sum((r[2] - (gx * r[0] + gy * r[1] + c)) ** 2 for r in rows)
+        fit = 0.0 if total <= 1e-9 else max(0.0, 1 - resid / total)
+        if math.hypot(gx, gy) < 0.3:                      # flat: no way is warmer
+            continue
+        bearing = (math.degrees(math.atan2(gx, gy)) + 360) % 360
+        return {"bearing": round(bearing), "confidence": round(fit, 2), "source": source,
+                "readings": n, "slope": round(math.hypot(gx, gy), 2)}
+    return None
