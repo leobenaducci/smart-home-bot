@@ -116,17 +116,23 @@ WEB = {"skill": "web", "actions": ["search", "fetch"],
 def _web(action: str, args: dict) -> tuple[int, str]:
     import asyncio
     from nanobot.agent.tools.web import WebFetchTool, WebSearchTool
+    proxy = None
     try:
-        from nanobot.config.loader import load_config
-        web = load_config().tools.web
+        from nanobot.config.loader import load_config, resolve_config_env_vars
+        cfg = resolve_config_env_vars(load_config())
+        web = cfg.tools.web
+        # Upstream moved the proxy out of the web section: `use_proxy` says
+        # whether, the shared network section says which. Reading the old
+        # `web.proxy` broke every search and fetch the pi harness made.
+        proxy = cfg.network.resolve_proxy(web.use_proxy)
     except Exception:                                      # noqa: BLE001
         from nanobot.config.schema import WebToolsConfig
         web = WebToolsConfig()
     if action == "search" and args.get("query"):
-        tool = WebSearchTool(config=web.search, proxy=web.proxy)
+        tool = WebSearchTool(config=web.search, proxy=proxy, user_agent=web.user_agent)
         call = tool.execute(query=str(args["query"]), count=args.get("count"))
     elif action == "fetch" and args.get("url"):
-        tool = WebFetchTool(proxy=web.proxy)
+        tool = WebFetchTool(config=web.fetch, proxy=proxy, user_agent=web.user_agent)
         call = tool.execute(url=str(args["url"]), max_chars=args.get("maxChars") or 20000)
     else:
         return 2, json.dumps({"error": "web: search needs {\"query\"}, fetch needs {\"url\"}"})
