@@ -181,3 +181,16 @@ def test_a_branch_base_reaches_the_broker(authed, monkeypatch):
     server.create_branch(authed, "fracciones", "otro")
     assert sent == [("/v1/projects/fracciones/branch", {"name": "arreglo", "base": "staging"}),
                     ("/v1/projects/fracciones/branch", {"name": "otro"})]
+
+
+def test_the_everyday_alfred_can_be_asked(authed, monkeypatch):
+    """The Programmer said it could not reach "normal Alfred" (2026-12-06):
+    the tool exists and asks the portal for `alfred`, with the request as is."""
+    names = {t.name for t in asyncio.run(server.mcp.list_tools())}
+    assert {"delegate_to_alfred", "delegate_to_designer"} <= names
+    seen = {}
+    monkeypatch.setattr(server._delegate, "to",
+                        lambda to, brief: seen.update(to=to, brief=brief) or {"ok": True, "answer": "done"})
+    out = server.delegate_to_alfred(None, "the contents of pinout.svg in familia/")
+    assert out == {"ok": True, "answer": "done"}
+    assert seen == {"to": "alfred", "brief": "the contents of pinout.svg in familia/"}

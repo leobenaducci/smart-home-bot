@@ -26,6 +26,9 @@ from nanobot.execution.files import NotRegularFileError, ReadableFile, Workspace
 from nanobot.utils.file_edit_events import FileDiff, FileEditResult, display_file_edit_path
 from nanobot.utils.helpers import build_image_content_blocks, detect_image_mime
 
+# household: the image types a model accepts as an image (see read_file).
+_VISION_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+
 
 def _plugin_skill_roots(workspace: Path, target: Path) -> tuple[Path, ...]:
     from nanobot.agent.plugins import enabled_agent_plugin_skill_dirs
@@ -312,7 +315,12 @@ class ReadFileTool(_FsTool):
                         return self._file_too_large(len(first))
 
                     mime = detect_image_mime(first) or mimetypes.guess_type(path)[0]
-                    if mime and mime.startswith("image/"):
+                    # household: only what a vision model takes is sent as an
+                    # image. An SVG is `image/svg+xml` by name and text by
+                    # nature; sent as an image every provider refused it, the
+                    # Designer could not read its own drawing, and the refusals
+                    # opened outage windows on healthy models (2026-12-06).
+                    if mime in _VISION_MIMES:
                         chunks = [first]
                         bytes_read = len(first)
                         # Bound each read without preallocating from a size that

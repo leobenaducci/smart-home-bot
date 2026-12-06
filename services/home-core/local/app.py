@@ -6027,8 +6027,8 @@ def _delegate_chat_id(username, space):
     being filed into the target profession's history, which the person never
     opened and would not expect to find it in.
     """
-    return (f'homeweb:{username}:{_tasks_today().isoformat()}'
-            f':{DELEGATE_SCOPE}-{CHAT_SPACES[space]["scope"]}')
+    scope = CHAT_SPACES[space]["scope"] if space else 'alfred'
+    return f'homeweb:{username}:{_tasks_today().isoformat()}:{DELEGATE_SCOPE}-{scope}'
 
 
 def _run_nanobot_turn(username, chat_id, text, timeout, profile=None, images=None):
@@ -6081,10 +6081,15 @@ def chat_api_delegate():
     """
     username = session['user']
     body = request.get_json(silent=True) or {}
-    space = _valid_space(body.get('to'))
-    if not space:
+    # `alfred`: the person's everyday Alfred, with every household skill --
+    # the share, the lights, the lists. The Programmer has a shell and the code
+    # broker and none of those, and said so instead of doing the job: "I can't
+    # reach normal Alfred from this session" (2026-12-06).
+    to_alfred = (body.get('to') or '').strip().lower() in ('alfred', 'assistant')
+    space = None if to_alfred else _valid_space(body.get('to'))
+    if not space and not to_alfred:
         return jsonify(error=f'unknown profession: {body.get("to")!r}. '
-                             f'Son: {", ".join(CHAT_SPACES)}'), 400
+                             f'Son: alfred, {", ".join(CHAT_SPACES)}'), 400
     brief = (body.get('brief') or '').strip()
     if not brief:
         return jsonify(error='`brief` is missing: what you are asking them for'), 400
@@ -6100,20 +6105,32 @@ def chat_api_delegate():
                                  'contesta con lo que tengas y no la repitas'), 409
         _delegations_inflight[username] = now
 
-    meta = CHAT_SPACES[space]
+    meta = CHAT_SPACES[space] if space else {'title': 'Alfred', 'scope': 'alfred'}
     caller = _valid_space(body.get('from'))
     asked_by = CHAT_SPACES[caller]['title'] if caller else 'Alfred'
-    prompt = (
-        f'{_standing(_space_block(space, username))}\n\n'
-        f'[Commission from {asked_by}]\n'
-        'Another Alfred in this same house is asking you for this so they can '
-        'give it to the person they are talking to. Work as you always do and '
-        '**deliver the piece**: produce the file with the `document` skill and '
-        'answer with the download link exactly as the script printed it, plus '
-        "one line on what you did. Don't greet anybody, don't ask anything back "
-        '— what reads you is another Alfred, not the person — and do not '
-        'delegate to anybody else.\n\n'
-        f'{brief}')
+    if to_alfred:
+        prompt = (
+            f'[Request from {asked_by}]\n'
+            f'The {asked_by}, another Alfred in this same house working for the same person, '
+            'cannot do this from where it is and is asking you. Do it with your own tools and '
+            'skills, as if the person had asked you, and answer with the result itself: what you '
+            'found or did, the contents asked for, any link exactly as the tool printed it. '
+            "Don't greet anybody and don't ask anything back -- what reads you is another "
+            'Alfred, not the person -- and do not delegate to anybody else. If you cannot do it, '
+            'say exactly why in one line.\n\n'
+            f'{brief}')
+    else:
+        prompt = (
+            f'{_standing(_space_block(space, username))}\n\n'
+            f'[Commission from {asked_by}]\n'
+            'Another Alfred in this same house is asking you for this so they can '
+            'give it to the person they are talking to. Work as you always do and '
+            '**deliver the piece**: produce the file with the `document` skill and '
+            'answer with the download link exactly as the script printed it, plus '
+            "one line on what you did. Don't greet anybody, don't ask anything back "
+            '— what reads you is another Alfred, not the person — and do not '
+            'delegate to anybody else.\n\n'
+            f'{brief}')
     chat_id = _delegate_chat_id(username, space)
 
     def _finish(answer):

@@ -96,10 +96,28 @@ def mark_down(gateway: str, model: str, seconds: float = MODEL_OUTAGE_COOLDOWN_S
     logger.warning("outage: {} at {} presumed down for {:.0f} s", model, gateway, seconds)
 
 
+# Errors about the *request*, whatever status a gateway wraps them in. Zen
+# answers a request every model would refuse -- an image no model reads -- as
+# "upstream request failed: [invalid_request_error] ...", which looks like the
+# gateway failing. A local model then "rescued" it by ignoring the image, and
+# that rescue opened hour-long windows on gpt-6-sol and gpt-6-luna for the
+# whole house (2026-12-06). The fallback is still taken; no window opens.
+REQUEST_SHAPED_ERROR_MARKERS = (
+    "invalid_request_error", "invalid image", "unsupported image", "image_url",
+)
+
+
+def request_shaped(response: LLMResponse) -> bool:
+    text = " ".join(str(v or "") for v in (response.content, response.error_code,
+                                           response.error_type)).lower()
+    return any(marker in text for marker in REQUEST_SHAPED_ERROR_MARKERS)
+
+
 def outage_shaped(response: LLMResponse) -> bool:
     """An error that says the model is unavailable, not that the request was wrong."""
     return (response.finish_reason == "error" and FallbackProvider._should_fallback(response)
-            and response.error_kind not in ("authentication", "oauth_auth_required"))
+            and response.error_kind not in ("authentication", "oauth_auth_required")
+            and not request_shaped(response))
 
 
 def record(gateway: str, model: str, response: LLMResponse) -> None:

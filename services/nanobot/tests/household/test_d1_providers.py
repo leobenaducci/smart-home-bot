@@ -297,3 +297,23 @@ async def test_when_nothing_rescues_no_window_opens():
         assert (await wrapper.chat(messages=[])).finish_reason == "error"
     assert outages.remaining("http://host.docker.internal:11437/v1", "main-model") == 0
     assert outages.remaining("https://ollama.com/v1", "qwen") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_request_every_model_refuses_takes_the_fallback_but_opens_no_window():
+    """2026-12-06: an SVG sent as an image. Zen wrapped the refusal as a 502
+    "upstream request failed", a local model answered by ignoring the image,
+    and that "rescue" marked gpt-6-sol and gpt-6-luna down for the whole house
+    for an hour. The request was the problem, not the models."""
+    class _BadImage(_Down):
+        async def chat(self, **kwargs):
+            self.calls += 1
+            return LLMResponse(
+                content="upstream request failed: [invalid_request_error] input_image image_url "
+                        "unsupported image format: unk", finish_reason="error", error_status_code=502)
+
+    primary = _BadImage("opencode", "https://opencode.ai/zen/v1", fail=True)
+    wrapper = outages.HouseholdFallbackProvider(primary, [ModelPresetConfig(model="qwen")],
+                                                lambda _: _Down("x", "http://x", fail=False))
+    assert (await wrapper.chat(messages=[])).content == "rescued"
+    assert outages.remaining("https://opencode.ai/zen/v1", "main-model") == 0
