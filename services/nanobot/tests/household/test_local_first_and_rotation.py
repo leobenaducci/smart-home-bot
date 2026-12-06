@@ -234,3 +234,157 @@ def test_the_usage_report_carries_the_arm():
     route = TurnClass("action", "everyday", "", "model", arm="haiku")
     assert telemetry.route_dict(route)["arm"] == "haiku"
     assert telemetry.route_dict(route)["source"] == "model"
+
+
+# Sub-agents (2026-12-05: "Qwen4 for planner and subagent"). Background work:
+# nobody waits on the first read, so the house's model takes it while it answers.
+
+def _parent() -> LLMRuntime:
+    return LLMRuntime.capture(make_provider(default_model="cheap"), "cheap", context_window_tokens=1000)
+
+
+@pytest.mark.asyncio
+async def test_a_sub_agent_runs_on_the_local_model_when_listed_and_up(monkeypatch):
+    from nanobot.household.subagents import local_subagent_runtime, subagent_runtime
+
+    cfg = _config(localFirst={**_LOCAL, "roles": ["planner", "subagent"]})
+    RUNTIME.config = cfg
+    _probe(monkeypatch, [True])
+    cloud = subagent_runtime(_parent(), config=cfg)
+    local = await local_subagent_runtime(_Loop(), cloud, config=cfg)
+    assert local is not None and local.model == "qwen4-35b-a3b-compact"
+    assert local.generation.reasoning_effort == "none"
+    # its first fallback is the sub-agent's own cloud model
+    assert local.provider._fallback_presets[0].model == "worker"
+
+
+@pytest.mark.asyncio
+async def test_a_sub_agent_stays_in_the_cloud_when_down_or_not_listed(monkeypatch):
+    from nanobot.household.subagents import local_subagent_runtime, subagent_runtime
+
+    cfg = _config(localFirst={**_LOCAL, "roles": ["planner", "subagent"]})
+    _probe(monkeypatch, [False])
+    assert await local_subagent_runtime(_Loop(), subagent_runtime(_parent(), config=cfg), config=cfg) is None
+    cfg = _config(localFirst=_LOCAL)           # everyday + planner only
+    _probe(monkeypatch, [True])
+    assert await local_subagent_runtime(_Loop(), subagent_runtime(_parent(), config=cfg), config=cfg) is None
+
+
+def _household_loop(tmp_path):
+    from nanobot.bus.queue import MessageBus
+    from nanobot.household.loop import HouseholdAgentLoop
+
+    provider = make_provider(default_model="cheap")
+    provider.provider_name = "custom"
+    return HouseholdAgentLoop(bus=MessageBus(), provider=provider, workspace=tmp_path,
+                              model="cheap", context_window_tokens=128_000)
+
+
+@pytest.mark.asyncio
+async def test_spawn_gives_pi_the_local_model_and_a_rescue_never_goes_local(monkeypatch, tmp_path):
+    from nanobot.agent.subagent import SubagentManager
+    from nanobot.household import subagents
+
+    cfg = _config(localFirst={**_LOCAL, "roles": ["subagent"]})
+    RUNTIME.config = cfg
+    _probe(monkeypatch, [True])
+    loop = _household_loop(tmp_path)
+    seen = []
+
+    async def fake_spawn(self, task, *args, runtime=None, **kw):
+        seen.append((runtime.model, subagents._HARNESS_OK.get()))
+        return "started"
+
+    monkeypatch.setattr(SubagentManager, "spawn", fake_spawn)
+    await loop.subagents.spawn("resumí el informe", runtime=_parent(),
+                               session_key="websocket:homeweb:999000111:2026-12-05")
+    await loop.subagents.spawn("resumí el informe otra vez", runtime=_parent(), rescue=True,
+                               session_key="websocket:homeweb:999000111:2026-12-05")
+    assert seen[0] == ("qwen4-35b-a3b-compact", True)       # pi may take it
+    assert seen[1][0] != "qwen4-35b-a3b-compact"
+
+
+def _record(runtime):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(runtime=runtime, announce=True,
+                           session=SimpleNamespace(messages=[{"role": "user", "content": "resumí"}]),
+                           status=SimpleNamespace(task_id="t1", label="resumen"),
+                           origin={"channel": "websocket", "chat_id": "homeweb:999000111:2026-12-05",
+                                   "session_key": "websocket:homeweb:999000111:2026-12-05"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local_result", ["error", "done"])
+async def test_a_pi_run_on_the_local_model_that_fails_runs_again_on_pi_with_haiku(
+        monkeypatch, tmp_path, local_result):
+    from nanobot.agent.subagent import _SubagentOutcome
+    from nanobot.household import subagents
+    from nanobot.household.harness import pi_runner
+
+    cfg = _config(localFirst={**_LOCAL, "roles": ["subagent"]}, subagentModel="claude-haiku-5-5",
+                  harness={"enabled": True, "engine": "pi"})
+    RUNTIME.config = cfg
+    _probe(monkeypatch, [True])
+    loop = _household_loop(tmp_path)
+    monkeypatch.setattr(pi_runner, "available", lambda: True)
+    ran = []
+
+    async def fake_harness(self, record, endpoint):
+        ran.append(endpoint.model)
+        if endpoint.model == "qwen4-35b-a3b-compact":
+            return _SubagentOutcome(local_result, "x", "completed" if local_result == "done" else "error")
+        return _SubagentOutcome("done", "listo", "completed")
+
+    monkeypatch.setattr(subagents.HouseholdSubagentManager, "_run_on_harness", fake_harness)
+    monkeypatch.setattr(subagents, "cloud_endpoint",
+                        lambda config=None: pi_runner.Endpoint(base_url="https://opencode.ai/zen/v1",
+                                                               model="claude-haiku-5-5"))
+    local = await subagents.local_subagent_runtime(loop, subagents.subagent_runtime(_parent(), config=cfg),
+                                                   config=cfg)
+    token = subagents._HARNESS_OK.set(True)
+    try:
+        outcome = await loop.subagents._household_run_admitted(_record(local))
+    finally:
+        subagents._HARNESS_OK.reset(token)
+    assert outcome.state == "done"
+    if local_result == "done":
+        assert ran == ["qwen4-35b-a3b-compact"]
+    else:
+        assert ran == ["qwen4-35b-a3b-compact", "claude-haiku-5-5"]
+
+
+def test_the_powerful_role_rotates_per_conversation():
+    cfg = _config(modelRotation={"powerful": [{"model": "claude-sonnet-5-5", "provider": "custom"},
+                                              {"model": "gpt-6-sol", "provider": "custom"}]})
+    d = cfg.agents.defaults
+    keys = [f"websocket:homeweb:999000111:2026-12-05:{i}" for i in range(12)]
+    picked = {routing.role_route(d, powerful=True, session_key=k)[0] for k in keys}
+    assert picked == {"claude-sonnet-5-5", "gpt-6-sol"}
+    k = keys[0]
+    assert routing.role_route(d, powerful=True, session_key=k) == routing.role_route(d, powerful=True, session_key=k)
+
+
+def test_a_rescue_takes_the_powerful_arm_of_its_conversation():
+    from nanobot.household.subagents import subagent_runtime
+
+    cfg = _config(modelRotation={"powerful": [{"model": "claude-sonnet-5-5", "provider": "custom"},
+                                              {"model": "gpt-6-sol", "provider": "custom"}]})
+    d = cfg.agents.defaults
+    for i in range(6):
+        k = f"websocket:homeweb:999000111:2026-12-05:{i}"
+        assert (subagent_runtime(_parent(), rescue=True, config=cfg, session_key=k).model
+                == routing.role_route(d, powerful=True, session_key=k)[0])
+
+
+def test_pi_reaches_haiku_on_zen_through_the_bare_provider():
+    """The loop's provider is wrapped in the outage chain, which pi cannot speak to;
+    the retry on Haiku is built from the bare one."""
+    from nanobot.household.subagents import cloud_endpoint
+
+    cfg = Config.model_validate({"agents": {"defaults": {
+        "model": "claude-haiku-5-5", "provider": "custom", "subagentModel": "claude-haiku-5-5",
+        "subagentProvider": "custom"}},
+        "providers": {"custom": {"apiBase": "https://opencode.ai/zen/v1", "apiKey": "k"}}})
+    ep = cloud_endpoint(cfg)
+    assert ep is not None and ep.model == "claude-haiku-5-5" and ep.base_url.startswith("https://opencode.ai/zen")

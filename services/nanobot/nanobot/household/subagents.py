@@ -57,7 +57,7 @@ def _norm(task: str) -> str:
     return " ".join((task or "").lower().split())[:500]
 
 
-def _rescue(cfg: Any) -> tuple[str | None, str | None]:
+def _rescue(cfg: Any, session_key: str | None = None) -> tuple[str | None, str | None]:
     """The model (and provider) that takes over work a cheaper one failed at.
 
     The powerful sub-agent tier when one is set; otherwise the powerful
@@ -71,7 +71,12 @@ def _rescue(cfg: Any) -> tuple[str | None, str | None]:
     d = cfg.agents.defaults
     if d.subagent_model_powerful:
         return d.subagent_model_powerful, d.subagent_provider_powerful
-    return d.model_powerful, d.provider_powerful
+    from nanobot.household.routing import rotation_arm
+
+    # The powerful role's arm for the conversation the work came from, when it
+    # rotates: a rescue is that role's work, and the month's comparison counts it.
+    return (rotation_arm(d, "powerful", session_key)
+            or (d.model_powerful, d.provider_powerful))
 
 
 def _rescue_model(config: Any = None) -> str | None:
@@ -80,7 +85,7 @@ def _rescue_model(config: Any = None) -> str | None:
 
 
 def subagent_runtime(parent: Any, *, complex: bool = False, rescue: bool = False,  # noqa: A002
-                     config: Any = None) -> Any:
+                     config: Any = None, session_key: str | None = None) -> Any:
     """The runtime a household sub-agent runs on, or *parent* when none is set.
 
     *rescue*: the task is one a cheaper model already failed at -- run it on
@@ -92,8 +97,8 @@ def subagent_runtime(parent: Any, *, complex: bool = False, rescue: bool = False
     if cfg is None or parent is None:
         return parent
     d = cfg.agents.defaults
-    if rescue and _rescue(cfg)[0]:
-        model, provider_name = _rescue(cfg)
+    if rescue and _rescue(cfg, session_key)[0]:
+        model, provider_name = _rescue(cfg, session_key)
     else:
         model = (d.subagent_model_powerful if complex else None) or d.subagent_model
         provider_name = (d.subagent_provider_powerful if complex and d.subagent_model_powerful
@@ -107,6 +112,95 @@ def subagent_runtime(parent: Any, *, complex: bool = False, rescue: bool = False
         logger.warning("sub-agent model {}/{} unavailable ({}); using the parent's", provider_name, model, exc)
         return parent
     return LLMRuntime.capture(provider, model, context_window_tokens=parent.context_window_tokens)
+
+
+async def local_subagent_runtime(loop: Any, cloud_runtime: Any, config: Any = None) -> Any:
+    """The house's own model for a sub-agent (``localFirst.roles`` lists
+    ``subagent``) while it answers, else None. Its first fallback is the model
+    the task would otherwise run on -- the sub-agent model -- so a server that
+    goes away mid-task hands the task to it; a task that fails there still
+    moves to the rescue model (``should_escalate``). Never for a rescue: that
+    is work a cheaper model already failed at."""
+    cfg = config or RUNTIME.config
+    lf = cfg.agents.defaults.local_first if cfg is not None else None
+    if not lf or "subagent" not in (lf.roles or []) or cloud_runtime is None:
+        return None
+    from nanobot.household.routing import local_first_runtime
+
+    d = cfg.agents.defaults
+    model = getattr(cloud_runtime, "model", None) or d.subagent_model or d.model
+    provider = d.subagent_provider if model == d.subagent_model else None
+    return await local_first_runtime(loop, "subagent", config=cfg,
+                                     cloud=(model, provider, d.reasoning_effort_default))
+
+
+def _on_local_model(runtime: Any, config: Any = None) -> bool:
+    cfg = config or RUNTIME.config
+    lf = cfg.agents.defaults.local_first if cfg is not None else None
+    return bool(lf and lf.model and getattr(runtime, "model", None) == lf.model)
+
+
+def local_endpoint(config: Any = None) -> Any:
+    """pi's endpoint for the house's own model: its server, its key, its
+    window, thinking off (Strata takes ``reasoning_effort: "none"``)."""
+    cfg = config or RUNTIME.config
+    lf = cfg.agents.defaults.local_first if cfg is not None else None
+    if not lf:
+        return None
+    from nanobot.household.harness import pi_runner
+    from nanobot.household.routing import _provider_block
+
+    block = _provider_block(cfg, lf.provider)
+    base = str(getattr(block, "api_base", "") or "").rstrip("/")
+    if not base:
+        return None
+    return pi_runner.Endpoint(base_url=base, model=lf.model, api_key=str(getattr(block, "api_key", "") or "local"),
+                              context_window=lf.context_window_tokens or 65536, reasoning=True)
+
+
+def cloud_endpoint(config: Any = None) -> Any:
+    """pi's endpoint for the sub-agent's cloud model, from the bare provider
+    (pi speaks to one OpenAI-compatible server; the loop's provider is wrapped
+    in the outage chain, which pi cannot use). None when pi cannot reach it."""
+    cfg = config or RUNTIME.config
+    if cfg is None:
+        return None
+    from nanobot.config.schema import ModelPresetConfig
+    from nanobot.household.harness import pi_runner
+    from nanobot.providers.factory import _make_provider_core
+
+    d = cfg.agents.defaults
+    model = d.subagent_model or d.model
+    name = (d.subagent_provider if d.subagent_model else None) or d.provider
+    try:
+        provider = _make_provider_core(cfg, preset=ModelPresetConfig(model=model, provider=name))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("sub-agent cloud model {} unavailable for pi ({})", model, exc)
+        return None
+    ep = pi_runner.endpoint_for_provider(provider, model, context_window=d.harness.context_window)
+    if ep is None or (why := ep.check()):
+        logger.info("harness: pi cannot reach {}{}", model, f" ({why})" if ep else "")
+        return None
+    return ep
+
+
+def cloud_subagent_runtime(loop: Any, config: Any = None) -> Any:
+    """The sub-agent's own cloud model, alone (no local model in front of it)."""
+    from nanobot.household.routing import _provider_for
+    from nanobot.utils.llm_runtime import LLMRuntime
+
+    cfg = config or RUNTIME.config
+    if cfg is None or loop is None:
+        return None
+    d = cfg.agents.defaults
+    model = d.subagent_model or d.model
+    name = d.subagent_provider if d.subagent_model else None
+    try:
+        provider = (_provider_for(cfg, name, model, None) if name and name != d.provider else loop.provider)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("sub-agent cloud model {} unavailable ({})", model, exc)
+        return None
+    return LLMRuntime.capture(provider, model, context_window_tokens=d.context_window_tokens)
 
 
 # Set around ``spawn`` so the task's own asyncio context (copied when upstream
@@ -297,7 +391,14 @@ class HouseholdSubagentManager(SubagentManager):
                     + " (read as needed):\n" + "\n".join(f"- {path}" for path in media))
         if not complex and not rescue:
             complex = await classify_complex(self.household_loop, task)  # noqa: A001
-        runtime = subagent_runtime(runtime, complex=complex, rescue=rescue)
+        runtime = subagent_runtime(runtime, complex=complex, rescue=rescue, session_key=session_key)
+        if not rescue:
+            local = await local_subagent_runtime(self.household_loop, runtime)
+            if local is not None:
+                # pi takes it (the harness the local model is for), straight to
+                # the server; a pi run that fails starts again in this loop on the
+                # sub-agent's cloud model (_household_run_admitted).
+                runtime = local
         token = _HARNESS_OK.set(harness and not third_party and not media)
         try:
             return await super().spawn(task, *args, runtime=runtime, **kwargs)
@@ -345,6 +446,16 @@ class HouseholdSubagentManager(SubagentManager):
 
             hooks.append(TurnBudgetHook(budget, exact=True))
         return hooks
+
+    async def _pi(self, record: Any, endpoint: Any) -> Any:
+        """One pi run under the time limit; a crash is an error outcome."""
+        try:
+            return await _capped(record, self._run_on_harness(record, endpoint))
+        except Exception as exc:  # noqa: BLE001 -- the fork announced the error
+            from nanobot.agent.subagent import _SubagentOutcome
+
+            logger.error("sub-agent {} failed on the harness: {}", record.status.task_id, exc)
+            return _SubagentOutcome("error", f"Error: {exc}", "error", str(exc))
 
     async def _run_on_harness(self, record: Any, endpoint: Any) -> Any:
         """The task on pi; the outcome upstream's lifecycle settles and announces."""
@@ -431,20 +542,31 @@ class HouseholdSubagentManager(SubagentManager):
                         record.status.label, powerful=getattr(record.runtime, "model", None)
                         in {_powerful_model(), _rescue_model()} - {None})
         if _HARNESS_OK.get() and record.announce:
-            endpoint = harness_endpoint(record.runtime)
+            local = _on_local_model(record.runtime)
+            endpoint = local_endpoint() if local else harness_endpoint(record.runtime)
             if endpoint is not None:
-                try:
-                    return await _capped(record, self._run_on_harness(record, endpoint))
-                except Exception as exc:  # noqa: BLE001 -- the fork announced the error
-                    from nanobot.agent.subagent import _SubagentOutcome
-
-                    logger.error("sub-agent {} failed on the harness: {}", record.status.task_id, exc)
-                    return _SubagentOutcome("error", f"Error: {exc}", "error", str(exc))
+                outcome = await self._pi(record, endpoint)
+                if not local or outcome.state == "done":
+                    return outcome
+                # pi on the house's model did not finish it (the card was taken,
+                # the window ran out, it gave up): the whole task again on the
+                # sub-agent's cloud model -- on pi when pi can reach it, as Zen's
+                # Haiku is, else in this loop, with the rescue below past that.
+                cloud = cloud_subagent_runtime(self.household_loop)
+                if cloud is None:
+                    return outcome
+                logger.warning("sub-agent {} on pi with {} ended {}; again on {}", record.status.task_id,
+                               record.runtime.model, outcome.stop_reason, cloud.model)
+                record.runtime = cloud
+                endpoint = cloud_endpoint()
+                if endpoint is not None:
+                    return await self._pi(record, endpoint)
         outcome = await _capped(record, super()._run_admitted_subagent(record))
         model = getattr(record.runtime, "model", None)
         if not should_escalate(outcome.stop_reason, model):
             return outcome
-        strong = subagent_runtime(record.runtime, rescue=True)
+        strong = subagent_runtime(record.runtime, rescue=True,
+                                  session_key=(record.origin or {}).get("session_key"))
         if strong is None or strong.model == model:
             return outcome
         from nanobot.household.classify import continuation_messages

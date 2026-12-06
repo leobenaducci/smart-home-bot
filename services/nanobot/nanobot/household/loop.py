@@ -351,7 +351,7 @@ class HouseholdAgentLoop(AgentLoop):
             return
         if not turn_router.should_escalate(route, ctx.stop_reason):
             return
-        strong = turn_router.escalation_runtime(self)
+        strong = turn_router.escalation_runtime(self, session_key=ctx.session_key)
         if strong is None or ctx.transcript_input is None:
             return
         tools_ran = any(m.get("role") == "tool" for m in ctx.all_messages)

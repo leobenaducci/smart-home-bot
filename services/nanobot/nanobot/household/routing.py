@@ -90,8 +90,10 @@ def role_route(defaults: Any, *, powerful: bool = False, profile: str | None = N
         model, provider = (rotation_arm(defaults, profile, session_key)
                            or (defaults.model_profiles[profile], defaults.provider_profiles.get(profile)))
         return model, provider, defaults.reasoning_effort_profiles.get(profile)
-    if powerful and defaults.model_powerful:
-        return defaults.model_powerful, defaults.provider_powerful, defaults.reasoning_effort_powerful
+    if powerful and (defaults.model_powerful or rotation_arm(defaults, "powerful", session_key)):
+        model, provider = (rotation_arm(defaults, "powerful", session_key)
+                           or (defaults.model_powerful, defaults.provider_powerful))
+        return model, provider, defaults.reasoning_effort_powerful
     arm = rotation_arm(defaults, "everyday", session_key)
     if arm:
         return arm[0], arm[1], defaults.reasoning_effort_default
@@ -243,8 +245,9 @@ def _local_provider(config: Any, lf: Any, cloud_model: str, cloud_provider: str 
 
 
 async def local_first_runtime(loop: Any, role: str, *, session_key: str | None = None,
-                              config: Any = None) -> Any:
-    """The local runtime for *role* (``everyday`` or ``planner``) when it is
+                              config: Any = None,
+                              cloud: tuple[str, str | None, str | None] | None = None) -> Any:
+    """The local runtime for *role* (``everyday``, ``planner`` or ``subagent``) when it is
     listed and its server is up, else None. Its first fallback is the model
     the role would otherwise have run on: its rotation arm for this
     conversation, or its configured model."""
@@ -257,8 +260,11 @@ async def local_first_runtime(loop: Any, role: str, *, session_key: str | None =
     if not await local_up(cfg):
         return None
     d = cfg.agents.defaults
-    route = role_route(d, plan=role == "planner", session_key=session_key)
-    cloud_model, cloud_provider, cloud_effort = route or (d.model, None, d.reasoning_effort_default)
+    if cloud is not None:   # the caller knows its cloud model (a sub-agent's is its own)
+        cloud_model, cloud_provider, cloud_effort = cloud
+    else:
+        route = role_route(d, plan=role == "planner", session_key=session_key)
+        cloud_model, cloud_provider, cloud_effort = route or (d.model, None, d.reasoning_effort_default)
     try:
         provider = _local_provider(cfg, lf, cloud_model, cloud_provider, cloud_effort)
     except Exception as exc:  # a misconfigured local model must not take the turn down

@@ -144,10 +144,10 @@ def should_escalate(route: TurnClass | None, stop_reason: str, config: Any = Non
     return dead_end(route, stop_reason, cfg) and bool(cfg.agents.defaults.model_powerful)
 
 
-def escalation_runtime(loop: Any, config: Any = None) -> Any:
+def escalation_runtime(loop: Any, config: Any = None, session_key: str | None = None) -> Any:
     from nanobot.household.routing import resolve_runtime
 
-    runtime = resolve_runtime(loop, powerful=True, config=config)
+    runtime = resolve_runtime(loop, powerful=True, config=config, session_key=session_key)
     if runtime is None:
         logger.warning("routing: escalation wanted but no powerful model resolves")
     return runtime

@@ -2,8 +2,8 @@
 
 `cloud.everyday_local` runs a Strata pack (Qwen4-35B-A3B Compact, measured
 2026-12-05) on the Studio's card **whenever nobody else wants the card**, and
-the assistants send their everyday and planner turns to it while it answers.
-The rest of the time they use their cloud model. Nobody waits for it: it is
+the assistants send the roles it lists to it while it answers -- `everyday`,
+`planner`, `subagent` -- and use their cloud model the rest of the time. Nobody waits for it: it is
 the card's lowest tenant.
 
 ```yaml
@@ -14,9 +14,10 @@ cloud:
     served: qwen4-35b-a3b-compact  # the id its /v1/models answers with
     family: qwen4-35b-a3b
     gpu: 1                         # the Studio's card
-    context: 32768                 # per slot
+    context: 65536                 # per slot: Alfred's own prompt is ~34k tokens in Qwen4's tokenizer, so 32k refuses every turn
     parallel: 2                    # two people at once
-    roles: [everyday, planner]
+    roles: [planner, subagent]     # 2026-12-05: everyday stays on the cloud (a cold first
+                                   # message took ~26 s on the 3060)
 ```
 
 Deploy `nanobot` (and `nanobot-house`) after changing it.
@@ -51,6 +52,16 @@ away mid-turn hands the turn to that cloud model, not to the fallback chain.
 Vision, plan steps, professions, the powerful model, escalations and
 sub-agents never go local.
 
+## Sub-agents
+
+A background task starts on the local model while it answers, **on pi** (the
+harness), straight to the server. A pi run there that does not finish -- the
+card was taken, the window ran out, it gave up -- runs again from the start on
+the sub-agent's cloud model, on pi too when pi can reach it (Zen's Haiku is
+reached with the bare provider: the loop's own is wrapped in the outage chain,
+which pi cannot speak to), else in the assistant's loop; past that, the rescue
+model takes it as for any task. A rescue never goes local.
+
 ## Two models side by side
 
 `assistant.rotation` gives a role two or more models for a trial; every
@@ -63,6 +74,7 @@ assistant:
   rotation:
     everyday: [claude-haiku-5-5, gpt-6-luna]
     designer: [gpt-6-sol, claude-sonnet-5-5]
+    powerful: [claude-sonnet-5-5, gpt-6-sol]   # a rescue takes its conversation's arm
 ```
 
 `assistant.models` still names each role's single model -- the one a turn

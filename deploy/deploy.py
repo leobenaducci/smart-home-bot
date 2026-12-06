@@ -1423,7 +1423,7 @@ EVERYDAY_LOCAL_IMAGE = "ghcr.io/niko1221/strata:0.2.28-cuda13"
 EVERYDAY_LOCAL_CONTAINER = "everyday-local"
 EVERYDAY_LOCAL_PORT = 8080
 EVERYDAY_LOCAL_PROVIDER = "everyday_local"
-EVERYDAY_LOCAL_ROLES = ("everyday", "planner")
+EVERYDAY_LOCAL_ROLES = ("everyday", "planner", "subagent")
 # Files a .strata pack reads beside it, mounted when present: the PLE table
 # (Q8 first, as measured) and the tokenizer folder.
 EVERYDAY_LOCAL_EXTRA_FILES = ("Qwen4-35B-A3B-PLE-Q8_0.gguf", "tokenizer")
@@ -1447,13 +1447,13 @@ def everyday_local(cfg: dict) -> dict:
                          "/var/lib/home-stack/models")
     try:
         gpu = int(conf.get("gpu", 1))
-        context = int(conf.get("context", 32768))
+        context = int(conf.get("context", 65536))
         parallel = int(conf.get("parallel", 2))
     except (TypeError, ValueError):
         raise SystemExit("cloud.everyday_local.gpu, .context and .parallel are numbers")
     if not 0 <= gpu <= 15 or not 4096 <= context <= 262144 or not 1 <= parallel <= 8:
         raise SystemExit("cloud.everyday_local: gpu 0-15, context 4096-262144, parallel 1-8")
-    roles = conf.get("roles", list(EVERYDAY_LOCAL_ROLES))
+    roles = conf.get("roles", ["everyday", "planner"])
     if not isinstance(roles, list) or not roles or any(r not in EVERYDAY_LOCAL_ROLES for r in roles):
         raise SystemExit("cloud.everyday_local.roles is a list of " + ", ".join(EVERYDAY_LOCAL_ROLES))
     build = str(conf.get("build") or "").strip()
@@ -5340,7 +5340,7 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
     return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
 
 
-ROTATION_ROLES = ("everyday", "planner")
+ROTATION_ROLES = ("everyday", "planner", "powerful")
 # The professions home-core has personas for (home-core/local/personas/).
 KNOWN_PROFESSIONS = ("programmer", "teacher", "designer", "doctor", "legal")
 

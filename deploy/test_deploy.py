@@ -5208,7 +5208,7 @@ check("  and the role keeps its single model for turns with no conversation",
       _rot["agents"]["defaults"].get("model") == "claude-haiku-5-5")
 for _badrot, _why in (({"everyday": ["claude-haiku-5-5"]}, "one arm"),
                       ({"everyday": ["a", "a"]}, "the same arm twice"),
-                      ({"powerful": ["a", "b"]}, "a role that does not rotate")):
+                      ({"vision": ["a", "b"]}, "a role that does not rotate")):
     try:
         D.apply_model_choices(_base, {"assistant": {"models": {"everyday": "a"}, "rotation": _badrot}}); _ok = False
     except SystemExit:
