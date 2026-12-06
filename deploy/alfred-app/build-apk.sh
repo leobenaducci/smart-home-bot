@@ -184,6 +184,14 @@ fi
 echo "    alfred-app/${APK_NAME}"
 echo "    alfred-app/${MANIFEST}"
 
+# A beta stops here. It is for whoever opted in, through the in-app updater
+# (latest-beta.json); the family folder is "the app" for everyone else, and a
+# beta there replaced the release people install by hand (2026-12-06).
+if [ "$CHANNEL" = "beta" ]; then
+    echo "==> done. ${APK_NAME} is in alfred-app/ (beta: the family folder keeps the release)."
+    exit 0
+fi
+
 # The family copy. Newest only: this folder is where somebody looks for "the
 # app", and a list of thirty builds is a worse answer than one file. The old
 # ones stay in alfred-app/, which is the archive.
