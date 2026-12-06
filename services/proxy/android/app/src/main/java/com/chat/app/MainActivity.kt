@@ -349,6 +349,7 @@ class MainActivity : FragmentActivity() {
     // never open the Ubicación section, and a Bluetooth prompt on first launch
     // would be one more thing to say no to.
     private var pendingNearby: Pair<Long, String>? = null
+    @Volatile private var beaconWatch: com.chat.app.nearby.BeaconWatch? = null
     private val nearbyPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ ->
@@ -1127,6 +1128,37 @@ class MainActivity : FragmentActivity() {
         /** "ok", or "permission" when a scan would first ask for it. */
         @JavascriptInterface
         fun status(): String = if (nearbyPerms().all { hasPermission(it) }) "ok" else "permission"
+
+        /**
+         * The find card's live meter (BeaconWatch): one scan kept open, and
+         * `cb` called four times a second with {rssi, n, since_ms} for this
+         * beacon. "ok", "permission" (use scan() once, which asks) or "off".
+         */
+        @JavascriptInterface
+        fun watch(uuid: String, major: Int, minor: Int, cb: String): String {
+            if (!nearbyPerms().all { hasPermission(it) }) return "permission"
+            val name = cb.filter { it.isLetterOrDigit() || it == '_' }.take(64)
+            if (name.isEmpty()) return "off"
+            val done = java.util.concurrent.CountDownLatch(1)
+            var ok = false
+            runOnUiThread {
+                beaconWatch?.stop()
+                val w = com.chat.app.nearby.BeaconWatch(this@MainActivity,
+                    Triple(uuid.lowercase(), major, minor)) { json -> deliverNearby(name, json.toString()) }
+                ok = w.start()
+                beaconWatch = if (ok) w else null
+                done.countDown()
+            }
+            done.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            return if (ok) "ok" else "off"
+        }
+
+        @JavascriptInterface
+        fun unwatch() = runOnUiThread { beaconWatch?.stop(); beaconWatch = null }
+
+        /** What the open watch heard lately, as a scan() result; "" with none open. */
+        @JavascriptInterface
+        fun snapshot(): String = beaconWatch?.snapshot()?.toString() ?: ""
     }
 
     inner class LocationBridge {
@@ -1562,6 +1594,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         super.onPause()
+        // The live meter listens only while the chat is in front; the page
+        // asks again when it is visible.
+        beaconWatch?.stop(); beaconWatch = null
         CookieManager.getInstance().flush() // persist session cookie to disk
     }
 

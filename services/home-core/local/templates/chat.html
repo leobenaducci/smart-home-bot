@@ -3613,13 +3613,14 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     mine: {{ t('devices.find_mine') | tojson }},
     where: {{ t('devices.find_where', room='{room}', ago='{ago}') | tojson }},
     last: {{ t('devices.find_last_seen', room='{room}', ago='{ago}') | tojson }},
-    waiting: {{ t('devices.find_waiting') | tojson }},
+    waiting: {{ t('devices.find_phone_waiting') | tojson }},
     none: {{ t('devices.find_meter_none') | tojson }},
     noApp: {{ t('devices.find_no_app') | tojson }},
     vclose: {{ t('devices.find_very_close') | tojson }}, close: {{ t('devices.find_close') | tojson }},
     far: {{ t('devices.find_far') | tojson }}, vfar: {{ t('devices.find_very_far') | tojson }},
     about: {{ t('devices.find_about', m='{m}') | tojson }},
-    ring: {{ t('devices.find_ring') | tojson }}, stop: {{ t('devices.find_stop') | tojson }},
+    closer: {{ t('devices.find_closer') | tojson }}, farther: {{ t('devices.find_farther') | tojson }},
+    ring: {{ t('devices.find_ring') | tojson }}, stop: {{ t('devices.find_phone_stop') | tojson }},
     over: {{ t('devices.find_over') | tojson }}, left: {{ t('devices.find_left', n='{n}') | tojson }},
     now: {{ t('devices.person_now') | tojson }}, min: {{ t('devices.person_minutes', n='{n}') | tojson }},
     hours: {{ t('devices.person_hours', n='{n}') | tojson }}
@@ -3645,16 +3646,38 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     var left = document.createElement('span'); left.className = 'fc-left';
     row.appendChild(ring); row.appendChild(stop); row.appendChild(left);
     [title, where, bar, meter, row].forEach(function (el) { card.appendChild(el); });
-    var run = { tok: tok, view: null, smooth: null, missed: 0, done: false };
+    var run = { tok: tok, view: null, smooth: null, missed: 0, done: false, live: '', trail: [], heardAt: 0 };
     var listening = !!window.AndroidNearby;
+    // The live meter (app 2026-12-07 on): one scan kept open in the app and
+    // the beacon's strength four times a second. An older app has only scan(),
+    // and the card falls back to a listen every few seconds.
+    var canWatch = listening && typeof window.AndroidNearby.watch === 'function';
     meter.textContent = listening ? FIND_T.none : FIND_T.noApp;
     function post(path) {
       return fetch(base + path, { method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN }, body: '{}' });
     }
-    function over() { run.done = true; left.textContent = FIND_T.over; ring.disabled = stop.disabled = true; }
+    function unwatch() {
+      if (run.live) { run.live = ''; try { window.AndroidNearby.unwatch(); } catch (e) {} }
+    }
+    function over() { run.done = true; unwatch(); left.textContent = FIND_T.over; ring.disabled = stop.disabled = true; }
     ring.addEventListener('click', function () { post('/ring').catch(function () {}); });
     stop.addEventListener('click', function () { post('/stop').catch(function () {}); over(); });
+    function renderMeter() {
+      var v = run.view || {};
+      if (run.smooth === null) { bar.value = 0; meter.textContent = listening ? FIND_T.none : FIND_T.noApp; return; }
+      var s = run.smooth, tx = (v.beacon && v.beacon.tx_1m) || -59;
+      bar.value = Math.max(0, Math.min(100, Math.round((s + 95) * 2)));
+      var word = s > -60 ? FIND_T.vclose : s > -72 ? FIND_T.close : s > -85 ? FIND_T.far : FIND_T.vfar;
+      var metres = Math.pow(10, (tx - s) / 23);
+      var text = word + ' · ' + fillT(FIND_T.about, { m: metres < 10 ? metres.toFixed(1) : Math.round(metres) });
+      // Warmer or colder: now against two seconds ago, past the noise.
+      var now = Date.now(), then = null;
+      for (var i = 0; i < run.trail.length; i++) if (now - run.trail[i][0] >= 2000) then = run.trail[i][1];
+      if (then !== null && s - then >= 3) text += ' · ↑ ' + FIND_T.closer;
+      else if (then !== null && then - s >= 3) text += ' · ↓ ' + FIND_T.farther;
+      meter.textContent = text;
+    }
     function show(v) {
       run.view = v;
       var tg = v.target || {};
@@ -3663,35 +3686,64 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         : tg.last_seen ? fillT(FIND_T.last, { room: tg.last_seen.room, ago: findAgo(tg.last_seen.age_s) })
         : FIND_T.waiting;
       left.textContent = v.left_s > 0 ? fillT(FIND_T.left, { n: Math.max(1, Math.round(v.left_s / 60)) }) : FIND_T.over;
-      if (run.smooth === null) { bar.value = 0; meter.textContent = listening ? FIND_T.none : FIND_T.noApp; return; }
-      var s = run.smooth, tx = (v.beacon && v.beacon.tx_1m) || -59;
-      bar.value = Math.max(0, Math.min(100, Math.round((s + 95) * 2)));
-      var word = s > -60 ? FIND_T.vclose : s > -72 ? FIND_T.close : s > -85 ? FIND_T.far : FIND_T.vfar;
-      var metres = Math.pow(10, (tx - s) / 23);
-      meter.textContent = word + ' · ' + fillT(FIND_T.about, { m: metres < 10 ? metres.toFixed(1) : Math.round(metres) });
+      renderMeter();
     }
-    function rssiOf(scan, b) {
-      var best = null;
-      ((scan && scan.ble) || []).forEach(function (e) {
-        var ib = e.ibeacon;
-        if (ib && b && ib.uuid === b.uuid && ib.major === b.major && ib.minor === b.minor)
-          best = best === null ? e.rssi : Math.max(best, e.rssi);
-      });
-      return best;
+    run.onLive = function (raw) {
+      var r; try { r = JSON.parse(raw); } catch (e) { return; }
+      var now = Date.now();
+      if (typeof r.rssi === 'number') {
+        // Light smoothing: at four readings a second this follows a step in
+        // about a second, and one bounce off a wall does not throw the bar.
+        run.smooth = run.smooth === null ? r.rssi : 0.7 * run.smooth + 0.3 * r.rssi;
+        run.heardAt = now;
+      } else if (run.smooth !== null && now - run.heardAt > 3000) {
+        run.smooth = null; run.trail = [];
+      }
+      if (run.smooth !== null) {
+        run.trail.push([now, run.smooth]);
+        while (run.trail.length && now - run.trail[0][0] > 4000) run.trail.shift();
+      }
+      renderMeter();
+    };
+    function watchKey(b) { return b ? b.uuid + '|' + b.major + '|' + b.minor : ''; }
+    function ensureWatch() {
+      var b = run.view && run.view.beacon, key = watchKey(b);
+      if (!canWatch || !key || document.hidden) { unwatch(); return Promise.resolve(); }
+      if (run.live === key) return Promise.resolve();
+      var res = 'off';
+      try { res = window.AndroidNearby.watch(b.uuid, b.major, b.minor, '__findLive'); } catch (e) {}
+      if (res === 'ok') { run.live = key; run.smooth = null; run.trail = []; return Promise.resolve(); }
+      // Permission: one ordinary listen asks for it; the next tick watches.
+      if (res === 'permission') return nearbyScanOnce(500).then(function () {});
+      canWatch = false;                    // Bluetooth off or refused: the old way
+      return Promise.resolve();
     }
     function tick() {
-      if (run.done || findRun !== run) return;
+      if (run.done || findRun !== run) { if (findRun !== run) unwatch(); return; }
       var step;
       if (listening && !document.hidden && run.view) {
-        step = nearbyScanOnce(1500).then(function (scan) {
-          var r = rssiOf(scan, run.view.beacon);
-          if (r === null) { if (++run.missed >= 3) run.smooth = null; }
-          else { run.missed = 0; run.smooth = run.smooth === null ? r : 0.6 * run.smooth + 0.4 * r; }
+        step = ensureWatch().then(function () {
+          if (run.live) {
+            var raw = '', snap = null;
+            try { raw = window.AndroidNearby.snapshot() || ''; snap = JSON.parse(raw || 'null'); } catch (e) {}
+            // The app stopped the watch (it went to the background): watch again next tick.
+            if (!raw) run.live = '';
+            if (Date.now() - run.heardAt > 3000) { run.smooth = null; run.trail = []; renderMeter(); }
+            return { scan: snap, r: run.smooth === null ? null : Math.round(run.smooth) };
+          }
+          return nearbyScanOnce(1500).then(function (scan) {
+            var r = rssiOf(scan, run.view.beacon);
+            if (r === null) { if (++run.missed >= 3) run.smooth = null; }
+            else { run.missed = 0; run.smooth = run.smooth === null ? r : 0.6 * run.smooth + 0.4 * r; }
+            return { scan: scan, r: r };
+          });
+        }).then(function (got) {
           return fetch(base + '/finder', { method: 'POST', credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN },
-            body: JSON.stringify({ scan: scan || {}, beacon_rssi: r }) });
+            body: JSON.stringify({ scan: got.scan || {}, beacon_rssi: got.r }) });
         });
       } else {
+        if (document.hidden) unwatch();
         step = fetch(base, { credentials: 'same-origin' });
       }
       step.then(function (res) {
@@ -3703,9 +3755,19 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         if (!run.done && findRun === run) setTimeout(tick, 3000);
       });
     }
+    function rssiOf(scan, b) {
+      var best = null;
+      ((scan && scan.ble) || []).forEach(function (e) {
+        var ib = e.ibeacon;
+        if (ib && b && ib.uuid === b.uuid && ib.major === b.major && ib.minor === b.minor)
+          best = best === null ? e.rssi : Math.max(best, e.rssi);
+      });
+      return best;
+    }
     // Only the newest card listens: an old answer scrolled back into view is a
     // search that is over, and two cards would scan over each other.
     findRun = run;
+    window.__findLive = function (raw) { if (findRun && findRun.onLive) findRun.onLive(raw); };
     setTimeout(tick, 0);
     return card;
   }

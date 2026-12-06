@@ -75,6 +75,17 @@ class NearbyScanner(private val ctx: Context) {
 
         fun freshest(vararg fixes: Location?): Location? =
             fixes.filterNotNull().maxByOrNull { it.elapsedRealtimeNanos }
+
+        /** Apple's iBeacon frame in the manufacturer data: 0x02 0x15, UUID, major, minor, power. */
+        fun ibeacon(r: ScanResult): JSONObject? {
+            val d = r.scanRecord?.getManufacturerSpecificData(0x004C) ?: return null
+            if (d.size < 23 || d[0] != 0x02.toByte() || d[1] != 0x15.toByte()) return null
+            val hex = (2 until 18).joinToString("") { "%02x".format(d[it]) }
+            val uuid = "${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}"
+            val major = ((d[18].toInt() and 0xff) shl 8) or (d[19].toInt() and 0xff)
+            val minor = ((d[20].toInt() and 0xff) shl 8) or (d[21].toInt() and 0xff)
+            return JSONObject().put("uuid", uuid).put("major", major).put("minor", minor)
+        }
     }
 
     @SuppressLint("MissingPermission")   // the caller holds the permissions (MainActivity.nearbyPerms)
@@ -175,16 +186,5 @@ class NearbyScanner(private val ctx: Context) {
             out.put("ms", ms)
             done(out)
         }, ms)
-    }
-
-    /** Apple's iBeacon frame in the manufacturer data: 0x02 0x15, UUID, major, minor, power. */
-    private fun ibeacon(r: ScanResult): JSONObject? {
-        val d = r.scanRecord?.getManufacturerSpecificData(0x004C) ?: return null
-        if (d.size < 23 || d[0] != 0x02.toByte() || d[1] != 0x15.toByte()) return null
-        val hex = (2 until 18).joinToString("") { "%02x".format(d[it]) }
-        val uuid = "${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}"
-        val major = ((d[18].toInt() and 0xff) shl 8) or (d[19].toInt() and 0xff)
-        val minor = ((d[20].toInt() and 0xff) shl 8) or (d[21].toInt() and 0xff)
-        return JSONObject().put("uuid", uuid).put("major", major).put("minor", minor)
     }
 }

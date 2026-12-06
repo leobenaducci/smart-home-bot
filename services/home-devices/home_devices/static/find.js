@@ -44,7 +44,7 @@ function findRender(view) {
       (view.estimate ? ' · ' + t('devices.find_estimate', { n: view.estimate.samples }) : ' · ' + t('devices.find_walk'))
     : tg.last_seen
       ? t('devices.find_last_seen', { room: tg.last_seen.room, ago: ago(tg.last_seen.age_s) })
-      : t('devices.find_waiting');
+      : t('devices.find_phone_waiting');
   findEl('find-left').textContent = view.left_s > 0
     ? t('devices.find_left', { n: Math.max(1, Math.round(view.left_s / 60)) }) : t('devices.find_over');
   findMeter(view);
