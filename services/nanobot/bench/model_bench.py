@@ -218,7 +218,12 @@ HEARTBEAT_FILES = {
 
 # --- what may run -----------------------------------------------------------
 
-READ_TOOLS = {"read_file", "glob", "grep", "list_dir", "web_search", "web_fetch"}
+READ_TOOLS = {"read_file", "glob", "grep", "list_dir", "web_search", "web_fetch",
+              # The devices service's reads. Stubbed until 2026-12-06, so every
+              # model searching for "the living room light" got "OK" back and
+              # reported the service empty (Qwen4, six times) -- a failure of
+              # the bench, scored against the model.
+              "mcp_devices_find", "mcp_devices_rooms"}
 # Home Assistant tools that only read. Everything else from that server changes
 # something in the house, and is stubbed.
 HA_READ_RE = re.compile(r"(?:^|_)(?:Get[A-Z]\w*|todo_get_items|calendar_get_events|get_\w+)$")
@@ -259,6 +264,15 @@ def stub_result(label: str, name: str, params: dict) -> str:
         return "Reminder scheduled (job id r-1)."
     if name.startswith("mcp_homeassistant_"):
         return "Done."
+    if name == "mcp_devices_set":
+        # The real answer's shape: the state each device ended in.
+        items = params.get("do") if isinstance(params.get("do"), list) else [params]
+        return json.dumps({"done": [{"name": i.get("device") or i.get("room") or i.get("floor") or "?",
+                                     "state": "off" if i.get("action") == "off" else "on"}
+                                    for i in items if isinstance(i, dict)]})
+    if name == "mcp_devices_label":
+        return json.dumps({"device": {"name": params.get("name") or params.get("device"),
+                                      "room": params.get("room") or ""}})
     if name in ("write_file", "edit_file"):
         return f"Wrote {params.get('path', 'file')}."
     return "OK"
