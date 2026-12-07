@@ -65,7 +65,10 @@ def wiz_mac(route: dict) -> str:
 def capabilities(device: dict) -> list[str]:
     route = preferred_route(device)
     if route and route["backend"] == "wiz":
-        if (route.get("entities") or [{}])[0].get("domain") == "plug":
+        domain = (route.get("entities") or [{}])[0].get("domain")
+        if domain == "switch":
+            return ["on", "off", "toggle"]
+        if domain == "plug":
             return ["on", "off", "toggle", "identify"]
         return ["on", "off", "toggle", "brightness", "color", "temperature", "identify"]
     return ha_capabilities(device)
