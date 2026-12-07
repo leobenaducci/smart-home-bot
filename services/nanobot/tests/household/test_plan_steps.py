@@ -511,3 +511,13 @@ async def test_a_reading_step_that_sends_an_acting_skill_block_is_stopped(tmp_pa
     out = await _set_and_run(loop, plan, ["Call skill lamps, action turn_on for Luz Paula"])
     assert any("This step only reads" in r for r in tool_results), tool_results
     assert "Not done" in out and "lamps.turn_on" in out
+
+
+def test_asking_where_someone_is_is_a_read():
+    """2026-12-06: "help me find Mora" failed -- the plan step's geo.where_is
+    was refused as if it switched something."""
+    from nanobot.household.text_calls import is_read_action
+    assert is_read_action({"skill": "geo", "action": "where_is", "person": "Mora"})
+    assert is_read_action({"skill": "geo", "action": "locate", "target_user": "Mora"})
+    assert not is_read_action({"skill": "geo", "action": "ring_phone", "target_user": "Mora"})
+    assert not is_read_action({"skill": "geo", "action": "track", "target_user": "Mora"})

@@ -491,8 +491,13 @@ def _find_json_objects(text: str) -> list[tuple[int, str]]:
 # carrying a go-ahead (`find_in_ha` with confirmed=true switches lamps). A name
 # that does not look like a read is refused -- the cost of a wrong refusal is
 # one line to the planner, the cost of a wrong pass is the house's lights.
+# `where` and `locate`: where a person is -- the last known place, or one fresh
+# fix from their phone. Nothing in the house changes; "help me find Mora" was
+# refused in a plan step as if it switched something (2026-12-06), where pi's
+# own rule (harness/pi/alfred.ts READ_ACTION) already read `where` as a read.
 _READ_ACTION_PREFIXES = ("list", "get", "search", "show", "read", "find", "check",
-                         "describe", "status", "lookup", "query", "my_", "room_from")
+                         "describe", "status", "lookup", "query", "my_", "room_from",
+                         "where", "locate")
 
 
 _GO_AHEAD_KEYS = ("confirmed", "apply", "confirm")
