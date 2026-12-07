@@ -104,6 +104,13 @@ E.step(1.0, 20000.0)
 check("  memory with the model's unit down is still somebody else's", f.calls == [], f.calls)
 E.UNIT, E.MODEL_UNIT = "", ""
 
+_real_run = E.subprocess.run
+E.subprocess.run = lambda argv, **k: E.subprocess.CompletedProcess(argv, 0,
+    "2080 programmer-local-keep.service start waiting\n2081 programmer-local.service start running\n", "")
+check("a keep unit waiting for its model to load counts as on its way, not down",
+      E.start_queued("programmer-local-keep.service") and not E.start_queued("other.service"))
+E.subprocess.run = _real_run
+
 # start(): what the container is given.
 import subprocess as _sp
 import tempfile as _tf

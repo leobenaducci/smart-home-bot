@@ -122,9 +122,17 @@ def unit_up(unit: str) -> bool:
     return out.stdout.strip() in ("active", "activating")
 
 
+def start_queued(unit: str) -> bool:
+    """A start job waiting for the model it needs: the unit reads "inactive"
+    until the model is up, but it is on its way."""
+    out = subprocess.run(["systemctl", "--user", "list-jobs", "--no-legend"],
+                         capture_output=True, text=True)
+    return any(f.split()[1:3] == [unit, "start"] for f in out.stdout.splitlines() if len(f.split()) > 2)
+
+
 def running() -> bool:
     if UNIT:
-        return unit_up(UNIT)
+        return unit_up(UNIT) or start_queued(UNIT)
     out = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", CONTAINER],
                          capture_output=True, text=True)
     return out.returncode == 0 and out.stdout.strip() == "true"
