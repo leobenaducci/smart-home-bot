@@ -255,6 +255,13 @@ check("and every old folder name to the same one", _aliases and all(
     encoding="utf-8")
 check("a Programmer turn in the old folder is a `dev` episode",
       any(e["scope"] == "dev" and e["request"] == "revisá el deploy" for e in C.collect(state, DAY, sample=0.0)))
+_rev = {**msg("user", "This is the nightly review of yesterday's turns", T0 + 6000), "conv": 111}
+_old = {**msg("bot", "Instalo arduino-cli y compilo.", T0 + 6500, interrupted=True), "conv": 99}
+(hist / "programador" / f"{DAY}.json").write_text(json.dumps([
+    _rev, {**msg("bot", '{"summary": "..."}', T0 + 6100), "conv": 111}, _old]), encoding="utf-8")
+_ard = next(e for e in C.collect(state, DAY, sample=0.0) if "arduino" in e["answer"])
+check("a reply is paired with its own conversation's question, not the one before it in the file",
+      _ard["request"] == "" and _ard["answer"].startswith("Instalo"), _ard)
 
 print("\nthe command, end to end, on the scratch tree")
 os.environ["HOME_STACK_IMPROVE_DIR"] = str(tmp / "improve")
