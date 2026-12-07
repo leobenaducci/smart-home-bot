@@ -196,7 +196,9 @@ def _agent_dir(workdir: Path, endpoint: Endpoint) -> Path:
     agent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ASSETS / "SYSTEM.md", agent / "SYSTEM.md")
     model: dict[str, Any] = {
-        "id": endpoint.model, "contextWindow": endpoint.context_window, "maxTokens": 8192,
+        # 16k: one tool call that carries a whole page or drawing (an SVG in its
+        # HTML) ran past 8,192 and pi refused it as truncated (2026-12-07).
+        "id": endpoint.model, "contextWindow": endpoint.context_window, "maxTokens": 16384,
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
     }
     compat = {"supportsDeveloperRole": False, "supportsReasoningEffort": False}

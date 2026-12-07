@@ -114,3 +114,29 @@ def test_web_builds_its_tools_from_todays_config(monkeypatch, tmp_path, action, 
         assert seen["cls"] == "WebSearchTool"
     else:
         assert seen["cls"] == "WebFetchTool"
+
+
+def test_a_long_page_comes_in_parts_with_where_the_next_starts(monkeypatch):
+    """2026-12-07: pages came back cut at 8,000 characters with no way to the
+    rest; the model searched elsewhere for what the official PDF said."""
+    from nanobot.agent.tools import web as W
+    from nanobot.config.schema import Config
+    import nanobot.config.loader as L
+    monkeypatch.setattr(L, "load_config", lambda *a, **k: Config.model_validate({}))
+    page = "".join(f"{i:05d}" for i in range(1200))          # 6,000 characters
+    asked = []
+
+    async def fake_execute(self, url, max_chars):
+        asked.append(max_chars)
+        return json.dumps({"url": url, "text": page[:max_chars], "truncated": max_chars < len(page),
+                           "length": min(max_chars, len(page))})
+    monkeypatch.setattr(W.WebFetchTool, "execute", fake_execute)
+    code, out = A._web("fetch", {"url": "https://x", "maxChars": 2500})
+    first = json.loads(out)
+    assert code == 0 and first["text"] == page[:2500] and first["truncated"] and first["next_from"] == 2500
+    code, out = A._web("fetch", {"url": "https://x", "maxChars": 2500, "from": first["next_from"]})
+    second = json.loads(out)
+    assert second["text"] == page[2500:5000] and second["next_from"] == 5000 and asked[-1] == 5000
+    code, out = A._web("fetch", {"url": "https://x", "maxChars": 2500, "from": 5000})
+    last = json.loads(out)
+    assert last["text"] == page[5000:] and not last["truncated"] and "next_from" not in last

@@ -27,6 +27,7 @@ WhatsApp.
 from __future__ import annotations
 
 import json
+from typing import Any
 import os
 import re
 import subprocess
@@ -133,14 +134,43 @@ def _web(action: str, args: dict) -> tuple[int, str]:
         call = tool.execute(query=str(args["query"]), count=args.get("count"))
     elif action == "fetch" and args.get("url"):
         tool = WebFetchTool(config=web.fetch, proxy=proxy, user_agent=web.user_agent)
-        call = tool.execute(url=str(args["url"]), max_chars=args.get("maxChars") or 20000)
+        try:
+            start = max(0, int(args.get("from") or 0))
+            size = max(1000, min(int(args.get("maxChars") or 20000), 40000))
+        except (TypeError, ValueError):
+            start, size = 0, 20000
+        # One part of the page: the tool reads from the start, so read through
+        # the end of this part and keep the part (_page_part).
+        call = tool.execute(url=str(args["url"]), max_chars=start + size)
     else:
         return 2, json.dumps({"error": "web: search needs {\"query\"}, fetch needs {\"url\"}"})
     try:
         out = asyncio.run(asyncio.wait_for(call, TIMEOUT_S))
     except Exception as exc:                               # noqa: BLE001
         return 1, json.dumps({"error": f"web.{action}: {type(exc).__name__}: {exc}"})
+    if action == "fetch":
+        out = _page_part(out, start, size)
     return 0, out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+
+
+def _page_part(out: Any, start: int, size: int) -> Any:
+    """The part of a fetched page from `start`, `size` long, saying where the
+    next part starts. A result that is not the tool's JSON is left as it is."""
+    try:
+        d = json.loads(out) if isinstance(out, str) else dict(out)
+    except (TypeError, ValueError):
+        return out
+    text = d.get("text")
+    if not isinstance(text, str):
+        return out
+    part = text[start:start + size]
+    more = bool(d.get("truncated")) or len(text) > start + size
+    d.update(text=part, length=len(part), truncated=more, **({"from": start} if start else {}))
+    if more:
+        d["next_from"] = start + len(part)
+    else:
+        d.pop("next_from", None)
+    return json.dumps(d, ensure_ascii=False)
 
 
 def run(skill: str, action: str, args: dict) -> tuple[int, str]:

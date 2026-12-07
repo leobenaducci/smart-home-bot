@@ -59,3 +59,15 @@ search:
   # straight out of the LAN — the exact thing running your own instance was
   # for. Empty disables suggestions entirely.
   autocomplete: ""
+
+# More than two web engines. On SearXNG's defaults only Google CSE (a small
+# daily quota) and Brave answer general web searches here, and a busy few
+# hours got Brave rate-limiting and DuckDuckGo showing a CAPTCHA: the
+# assistant's searches came back thin or empty (2026-12-07). These ship off;
+# each answered a test query on its own (Bing better in English). Google's
+# own scraper was refused (access denied) and is left off.
+engines:
+  - name: bing
+    disabled: false
+  - name: yahoo
+    disabled: false
