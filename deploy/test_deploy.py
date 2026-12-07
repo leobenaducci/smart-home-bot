@@ -3915,7 +3915,7 @@ check("  and the config file it writes carries no credentials",
 print("\nthe Programmer's local fallback, for when OpenCode Go is out")
 _fb = D.opencode_fallback({"cloud": {"opencode": {"fallback": {"model": "ornith:9b"}}}})
 check("  a model name is enough: the Studio's card, a 64k window, llama.cpp, loopback only",
-      _fb == {"model": "ornith:9b", "gpu": 1, "context": 65536, "first": False,
+      _fb == {"model": "ornith:9b", "gpu": 1, "context": 65536, "first": False, "keep_loaded": False,
               "engine": "llamacpp", "lan": "off", "harness": "opencode",
               "omp_bin": "~/.local/bin/omp", "omp_compact_at": 40960,
               "provider": "home", "port": 11460, "backend": 11461, "lan_port": 11462}, _fb)
@@ -4220,6 +4220,46 @@ D.write_programmer_local(_t, {}, "/scratch/cfg", {}, {}, _Out())
 check("  without a fallback each unit is disabled and stopped on its own",
       len(_t.cmds) == 1 and 'disable "$u"' in _t.cmds[0] and 'stop "$u"' in _t.cmds[0]
       and "--now" not in _t.cmds[0], _t.cmds)
+# keep_loaded: the model stays up while the Studio's card is free.
+check("  keep_loaded is off unless asked for, and refuses what is not true or false",
+      D.opencode_fallback({"cloud": {"opencode": {"fallback": {"model": "o:9b"}}}})["keep_loaded"] is False)
+try:
+    D.opencode_fallback({"cloud": {"opencode": {"fallback": {"model": "o:9b", "keep_loaded": "yes"}}}})
+    check("  (a string is refused)", False)
+except SystemExit:
+    check("  (a string is refused)", True)
+
+
+def _warm(fb_conf, studio=True):
+    t, o = _RecordingTarget(), _Out()
+    cfg = {"paths": {"state": "/scratch/state"}, "cloud": {"opencode": {"fallback": fb_conf}},
+           **({"services": {"home-studio": {"enabled": True}}, "dns": {"studio": "studio.lan"}}
+              if studio else {})}
+    D.write_programmer_local(t, cfg, "/scratch/cfg", D.opencode_fallback(cfg),
+                             {"PROXY_SHARED_SECRET": "s"}, o)
+    return t, o
+
+
+_t, _o = _warm(dict(_strata, keep_loaded=True))
+_env = _t.files.get("/scratch/cfg/home-stack/programmer-local-warm.env", "")
+check("  on, the loop drives the keep unit and does not count the Programmer's own reservation",
+      "UNIT=programmer-local-keep.service" in _env and "IGNORE_HOLDERS=Programmer" in _env
+      and "MODEL_UNIT=programmer-local.service" in _env and "STUDIO_URL=http://studio.lan:21035" in _env
+      and "push /scratch/cfg/home-stack/everyday-local.py" in _t.cmds
+      and any("programmer-local-warm.service" in c and "enable" in c and "disable" not in c
+              for c in _t.cmds), _t.cmds)
+_t, _o = _warm(dict(_strata))
+check("  off, the loop is disabled and the keep unit stopped: the model loads on demand again",
+      any("disable --now programmer-local-warm.service" in c and "stop programmer-local-keep.service" in c
+          for c in _t.cmds)
+      and "/scratch/cfg/home-stack/programmer-local-warm.env" not in _t.files, _t.cmds)
+_t, _o = _warm(dict(_strata, keep_loaded=True), studio=False)
+check("  without a Studio nobody can say the card is free: off, and said",
+      any("disable --now programmer-local-warm.service" in c for c in _t.cmds)
+      and any(k == "warn" and "keep_loaded" in m for k, m in _o.said), _o.said)
+_keep = (D.ROOT / "deploy/host/programmer-local-keep.service").read_text()
+check("  the keep unit needs the model, so starting it loads the model through its reservation",
+      "Requires=programmer-local.service" in _keep and "After=programmer-local.service" in _keep)
 check("  the reservation needs the model, so starting it loads the model",
       "Requires=programmer-local.service" in (D.ROOT / "deploy/host/programmer-local-hold.service").read_text())
 _sh = (D.ROOT / "deploy/host/programmer-local.sh").read_text()

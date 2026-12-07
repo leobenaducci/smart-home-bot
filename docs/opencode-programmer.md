@@ -327,6 +327,31 @@ This is opencode driving Go, which is what CLAUDE.md allows it for (the rule is
 the binary; since 2026-12-05 a run the nightly review starts may use it too).
 
 
+### Kept loaded while the card is free
+
+Loading on the first request costs that request minutes. With
+`cloud.opencode.fallback.keep_loaded: true` (household decision, 2026-12-07)
+the model is loaded whenever the Studio's card is free, so a turn finds it up.
+It is the same loop as everyday Alfred's local model (`everyday-local.py`, as
+`programmer-local-warm.service`), and it is the card's lowest tenant in the
+same way:
+
+- It starts `programmer-local-keep.service`, which needs the model, after the
+  card has been free for two minutes. The model comes up through the
+  Programmer's usual reservation, which the loop does not count as somebody
+  else wanting the card (`IGNORE_HOLDERS`); nor the model's memory when its
+  own unit holds it, as after a turn loaded it.
+- A Studio job (running or queued), the Studio's worker, or anybody else's
+  reservation -- `card run`, the coding benchmark -- stops the keep unit at
+  once. **A Programmer turn in progress still holds the model**, through the
+  socket's proxy, until fifteen quiet minutes, exactly as before: a Studio job
+  queued during a turn waits for it.
+- A keep unit that did not come up is tried again ten minutes later, not every
+  round: each try reserves the card and starts a load.
+
+Off, or with no Studio to ask, the loop is stopped and the model loads on
+demand. Keeping it loaded also keeps whatever host RAM the engine pins for it.
+
 ### Local turns on omp
 
 `cloud.opencode.fallback.harness: omp` runs the local model's turns on

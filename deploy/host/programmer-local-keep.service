@@ -1,0 +1,14 @@
+# Keeps the Programmer's local model up while the Studio's card is free
+# (`cloud.opencode.fallback.keep_loaded`). Started and stopped by
+# programmer-local-warm.service; it needs the model, so starting it loads the
+# model through the Programmer's usual reservation, and stopping it lets
+# StopWhenUnneeded give the card back -- unless a turn (the proxy) or a
+# reservation from the admin page still needs the model.
+[Unit]
+Description=The Programmer's local model (kept loaded while the card is free)
+Requires=programmer-local.service
+After=programmer-local.service
+
+[Service]
+Type=simple
+ExecStart=/bin/sleep infinity

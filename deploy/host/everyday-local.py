@@ -14,6 +14,16 @@ Settings come from the environment (everyday-local.env, written by the
 deployer from `cloud.everyday_local`). Stdlib only: it runs on the host, like
 programmer-local-lan-gate.py.
 
+The same loop keeps the Programmer's local model loaded while the card is free
+(`cloud.opencode.fallback.keep_loaded`, programmer-local-warm.service). There
+it starts and stops a systemd user unit (UNIT) instead of a container of its
+own -- programmer-local-keep.service, which holds the model up through the
+Programmer's usual reservation -- and does not count that reservation
+(IGNORE_HOLDERS) as somebody else wanting the card, nor the model's memory
+when the model's own unit (MODEL_UNIT) is what holds it. A Programmer turn in
+progress keeps the model past a stop, as it always has; the card goes back
+when the turn is done.
+
   everyday-local.py run      the loop (the unit's main process)
   everyday-local.py status   one line: what the card is doing and why
 """
@@ -39,6 +49,16 @@ SETTLE_S = float(ENV.get("SETTLE_S", "120"))
 FOREIGN_MB = int(ENV.get("FOREIGN_MB", "1500"))
 STOP_GRACE_S = int(ENV.get("STOP_GRACE_S", "15"))
 STATE_FILE = ENV.get("STATE_FILE", "")
+# A systemd user unit to start and stop instead of the container (see above).
+UNIT = ENV.get("UNIT", "")
+# Reservations that are this tenant's own: not "somebody else" wanting the card.
+IGNORE_HOLDERS = {h.strip() for h in ENV.get("IGNORE_HOLDERS", "").split(",") if h.strip()}
+# The unit that runs the model UNIT keeps up: its memory on the card is not foreign.
+MODEL_UNIT = ENV.get("MODEL_UNIT", "")
+# A unit that did not come up is tried again after this long, not every round:
+# each try reserves the card and starts loading.
+RETRY_S = float(ENV.get("RETRY_S", "600"))
+_last_start = 0.0
 
 _running = True
 
@@ -54,8 +74,8 @@ def studio_card() -> dict | None:
     if not url or not secret:
         return None
     req = urllib.request.Request(url + "/api/gpu", headers={
-        "X-Studio-Secret": secret, "X-Studio-User": "everyday-local",
-        "X-Studio-Name": "Everyday Alfred", "X-Studio-Admin": "1"})
+        "X-Studio-Secret": secret, "X-Studio-User": ENV.get("TENANT_USER", "everyday-local"),
+        "X-Studio-Name": ENV.get("TENANT_NAME", "Everyday Alfred"), "X-Studio-Admin": "1"})
     ctx = ssl.create_default_context()
     ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE   # the house's own certificate
     try:
@@ -78,6 +98,8 @@ def wanted_by_others(card: dict) -> str:
     for r in card.get("reservations") or []:
         if r.get("card", True) is False:          # a lease queues pictures, it never takes the card
             continue
+        if r.get("holder") in IGNORE_HOLDERS:     # this tenant's own reservation
+            continue
         if r.get("state") in ("granted", "waiting"):
             return f"{r.get('holder') or 'somebody'} {r.get('state')} for the card"
     return ""
@@ -93,13 +115,26 @@ def card_used_mb() -> int | None:
         return None
 
 
+def unit_up(unit: str) -> bool:
+    """Started or still starting: a model loading behind its reservation is
+    not "down", or every round would start it again."""
+    out = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True)
+    return out.stdout.strip() in ("active", "activating")
+
+
 def running() -> bool:
+    if UNIT:
+        return unit_up(UNIT)
     out = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", CONTAINER],
                          capture_output=True, text=True)
     return out.returncode == 0 and out.stdout.strip() == "true"
 
 
 def start() -> None:
+    if UNIT:
+        r = subprocess.run(["systemctl", "--user", "start", "--no-block", UNIT], capture_output=True, text=True)
+        log(f"started {UNIT}" if r.returncode == 0 else f"could not start {UNIT}: {r.stderr.strip()[:300]}")
+        return
     subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True)
     model = ENV["MODEL"]
     if not os.path.exists(model):
@@ -141,6 +176,9 @@ def start() -> None:
 
 def stop(why: str) -> None:
     log(f"giving the card back: {why}")
+    if UNIT:
+        subprocess.run(["systemctl", "--user", "stop", "--no-block", UNIT], capture_output=True)
+        return
     subprocess.run(["docker", "stop", "-t", str(STOP_GRACE_S), CONTAINER], capture_output=True)
     subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True)
 
@@ -172,10 +210,15 @@ def step(free_since: float | None, now: float) -> float | None:
         return None
     free_since = free_since or now
     if not up and now - free_since >= SETTLE_S:
+        global _last_start
+        if UNIT and now - _last_start < RETRY_S:
+            write_state(running=False, why=f"{UNIT} did not come up; trying again shortly")
+            return free_since
         used = card_used_mb()
-        if used is not None and used > FOREIGN_MB:
+        if used is not None and used > FOREIGN_MB and not (MODEL_UNIT and unit_up(MODEL_UNIT)):
             write_state(running=False, why=f"{used} MB on the card belong to something else")
             return free_since
+        _last_start = now
         start()
     write_state(running=running(), why="" if up else "waiting for the card to settle")
     return free_since

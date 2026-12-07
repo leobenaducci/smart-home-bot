@@ -1396,6 +1396,9 @@ def opencode_fallback(cfg: dict) -> dict:
     first = conf.get("first", False)
     if not isinstance(first, bool):
         raise SystemExit("cloud.opencode.fallback.first is true or false")
+    keep_loaded = conf.get("keep_loaded", False)
+    if not isinstance(keep_loaded, bool):
+        raise SystemExit("cloud.opencode.fallback.keep_loaded is true or false")
     lan = conf.get("lan", "off")
     # true/false are the setting's first shape (true was "while reserved").
     lan = {True: "reserved", False: "off"}.get(lan, lan) if isinstance(lan, bool) else lan
@@ -1428,7 +1431,7 @@ def opencode_fallback(cfg: dict) -> dict:
     if not 2048 <= omp_compact < context:
         raise SystemExit("cloud.opencode.fallback.omp_compact_at is below the context")
     return {"model": model, "gpu": gpu, "context": context, "first": first,
-            "engine": engine, "lan": lan, "harness": harness, "omp_bin": omp_bin,
+            "keep_loaded": keep_loaded, "engine": engine, "lan": lan, "harness": harness, "omp_bin": omp_bin,
             "omp_compact_at": omp_compact,
             "provider": OPENCODE_FALLBACK_PROVIDER, "port": OPENCODE_FALLBACK_PORT,
             "backend": OPENCODE_FALLBACK_BACKEND, "lan_port": OPENCODE_FALLBACK_LAN_PORT}
@@ -1604,7 +1607,8 @@ PROGRAMMER_LOCAL_UNITS = ("programmer-local.socket", "programmer-local-proxy.ser
                           "programmer-local-hold-sync.service",
                           "programmer-local-lan-use.service",
                           "programmer-local-lan-revive.service",
-                          "programmer-local-lan-revive.timer")
+                          "programmer-local-lan-revive.timer",
+                          "programmer-local-keep.service", "programmer-local-warm.service")
 # What answers the LAN on demand: checks the key before anything is started.
 PROGRAMMER_LOCAL_LAN_GATE = "programmer-local-lan-gate.py"
 # Rendered from `lan` (render_programmer_local_units), with the .path beside them.
@@ -1683,6 +1687,59 @@ def render_programmer_local_units(fallback: dict, hold_file: str) -> dict[str, s
             f"ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:{fallback['backend']}",
             ""]),
     }
+
+
+def programmer_local_warm_env(cfgroot: str, fallback: dict, studio: str, shared: str) -> str:
+    """everyday-local.py's settings for keeping the Programmer's model loaded
+    while the card is free: it drives programmer-local-keep.service, and the
+    Programmer's own reservation is not somebody else wanting the card."""
+    return "\n".join([
+        "# Written by ./home-stack deploy from cloud.opencode.fallback.keep_loaded.",
+        "UNIT=programmer-local-keep.service",
+        "MODEL_UNIT=programmer-local.service",
+        "IGNORE_HOLDERS=Programmer",
+        f"GPU={fallback['gpu']}",
+        "TENANT_USER=programmer",
+        "TENANT_NAME=Programmer (kept loaded)",
+        f"STUDIO_URL={studio}",
+        f"STUDIO_SECRET={derive_studio_secret(shared) if studio else ''}",
+        f"STATE_FILE={cfgroot}/home-stack/programmer-local-warm.state.json",
+    ]) + "\n"
+
+
+def _write_programmer_local_warm(target, cfgroot: str, fallback: dict, studio: str,
+                                 shared: str, out) -> None:
+    """`keep_loaded`: the loop that keeps the model up while the card is free.
+    Off, the loop is stopped and the model goes back to loading on demand
+    (the keep unit goes with the loop, and a turn in progress keeps the model
+    until it is done). Without a Studio there is nobody to ask whether the
+    card is free, so nothing is kept loaded."""
+    if not fallback.get("keep_loaded") or not studio:
+        target.run("systemctl --user disable --now programmer-local-warm.service >/dev/null 2>&1; "
+                   "systemctl --user stop programmer-local-keep.service >/dev/null 2>&1; true",
+                   check=False)
+        if fallback.get("keep_loaded"):
+            out.warn("cloud.opencode.fallback.keep_loaded needs the Studio to say when the card "
+                     "is free; with no Studio the model loads on demand")
+        return
+    env_text = programmer_local_warm_env(cfgroot, fallback, studio, shared)
+    dest_env = f"{cfgroot}/home-stack/programmer-local-warm.env"
+    dest_py = f"{cfgroot}/home-stack/everyday-local.py"
+    before = "".join(getattr(target.run(f"cat {shlex.quote(f)} 2>/dev/null", check=False, capture=True),
+                             "stdout", "") or "" for f in (dest_env, dest_py))
+    _push_text(target, env_text, dest_env)
+    target.run(f"chmod 600 {shlex.quote(dest_env)}")
+    target.push_file(ROOT / "deploy/host/everyday-local.py", dest_py)
+    after = env_text + (ROOT / "deploy/host/everyday-local.py").read_text(encoding="utf-8")
+    verb = "restart" if before != after else "start"
+    r = target.run("systemctl --user daemon-reload; "
+                   "systemctl --user enable programmer-local-warm.service >/dev/null 2>&1; "
+                   f"systemctl --user {verb} programmer-local-warm.service", check=False)
+    if getattr(r, "returncode", 1) == 0:
+        out.ok(f"the Programmer's {Path(fallback['model']).name} stays loaded on card "
+               f"{fallback['gpu']} while nobody else wants the card")
+    else:
+        out.warn("programmer-local-warm.service did not start; the model loads on demand")
 
 
 def programmer_local_lan_command(mode: str, changed: bool = True) -> str:
@@ -1869,7 +1926,8 @@ def write_programmer_local(target, cfg: dict, cfgroot: str, fallback: dict,
         # `systemctl disable` fails the whole call on a unit file that does
         # not exist (one a deploy never wrote), and `--now` then stops none
         # of them -- the socket would stay up.
-        target.run("for u in programmer-local.socket "
+        target.run("for u in programmer-local-warm.service programmer-local-keep.service "
+                   "programmer-local.socket "
                    "programmer-local-hold.path programmer-local-hold.service "
                    "programmer-local-lan.socket programmer-local-lan-proxy.service "
                    "programmer-local-lan-use.service programmer-local-lan-revive.timer "
@@ -1950,6 +2008,7 @@ def write_programmer_local(target, cfg: dict, cfgroot: str, fallback: dict,
     if not lan_ok:
         out.warn(f"programmer-local-lan.socket did not start; nothing answers on "
                  f":{fallback['lan_port']} until it does")
+    _write_programmer_local_warm(target, cfgroot, fallback, studio, shared, out)
     enabled = target.run("systemctl --user enable --now programmer-local.socket", check=False)
     if getattr(enabled, "returncode", 1) == 0:
         out.ok(f"the Programmer falls back to {fallback['model']} on card {fallback['gpu']} "

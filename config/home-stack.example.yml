@@ -1278,6 +1278,9 @@ cloud:
       # red, its server down) or the person taps "Retry on OpenCode Go". Go
       # also takes a turn while the Studio is rendering, rather than wait.
       first: false
+      # true: loaded whenever the Studio's card is free, so a turn does not
+      # wait for the load; anything else that wants the card stops it first.
+      keep_loaded: false
       gpu: 1
       # The window. A conversation that began on Go can already be longer than
       # 64k -- give it the model's own maximum when the card holds it
