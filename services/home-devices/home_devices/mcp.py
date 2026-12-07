@@ -386,7 +386,7 @@ class McpServer:
             active = [d for d in active if (places.plan_of(d) or {}).get("id") == plan["id"]]
         empty_room = None
         if room:
-            # The plans' rooms too: "Baño Oficina", drawn but with nothing in
+            # The plans' rooms too: a bathroom drawn but with nothing in
             # it yet, was "no room called" and the model asked again room by
             # room, five calls for one question (2026-12-06).
             try:
