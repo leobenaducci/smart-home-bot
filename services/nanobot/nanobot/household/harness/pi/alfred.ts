@@ -16,9 +16,9 @@
 // house -- a document filed on the share, a skill action that writes -- is
 // answered with a stub shaped like the real result, and web reads run for real.
 // Without it, benchmark runs filed their guides into a member's folder.
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { parseJsonWithRepair, parseStreamingJson } from "@mariozechner/pi-ai";
+import { parseJsonWithRepair, parseStreamingJson } from "@earendil-works/pi-ai";
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve, sep } from "node:path";

@@ -209,13 +209,15 @@ def _agent_dir(workdir: Path, endpoint: Endpoint) -> Path:
         compat["supportsReasoningEffort"] = True
     provider: dict[str, Any] = {
         "baseUrl": endpoint.base_url.rstrip("/"), "api": "openai-completions",
-        "apiKey": "ALFRED_HARNESS_API_KEY", "compat": compat, "models": [model],
+        # `$NAME`: pi 1.x reads a bare value as the key itself, where 0.73 took it
+        # for the variable's name (2026-12-07: every request answered 401).
+        "apiKey": "$ALFRED_HARNESS_API_KEY", "compat": compat, "models": [model],
     }
     names = header_env_names(endpoint)
     if names:
-        # By environment-variable name: pi resolves a header value from the
-        # variable of that name, so no value is written into this file.
-        provider["headers"] = names
+        # By environment variable: pi resolves `$NAME` from the environment, so
+        # no value is written into this file.
+        provider["headers"] = {h: f"${v}" for h, v in names.items()}
     (agent / "models.json").write_text(json.dumps({"providers": {"house": provider}}, indent=2))
     return agent
 
@@ -280,7 +282,7 @@ def _env(agent: Path, endpoint: Endpoint, bench: bool, skill_env: str) -> dict[s
     env.update(
         PI_CODING_AGENT_DIR=str(agent),
         # No install ping, no update check: nothing about this house leaves it.
-        PI_TELEMETRY="0", PI_OFFLINE="1",
+        PI_OFFLINE="1",
         ALFRED_HARNESS_API_KEY=endpoint.api_key or "local",
         ALFRED_HARNESS_BENCH="1" if bench else "0",
         ALFRED_SKILL_ENV_FILE=skill_env,

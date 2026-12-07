@@ -24,7 +24,7 @@ n = sum(1 for _ in open(state + ".log")) if os.path.exists(state + ".log") else 
 with open(state + ".log", "a") as fh:
     skill_env = json.load(open(os.environ["ALFRED_SKILL_ENV_FILE"])) if os.environ.get("ALFRED_SKILL_ENV_FILE") else {{}}
     fh.write(json.dumps({{"argv": sys.argv[1:], "env": {{k: os.environ.get(k) for k in
-        ("OPENCODE_API_KEY", "OPENROUTER_API_KEY", "PI_TELEMETRY", "PI_OFFLINE",
+        ("OPENCODE_API_KEY", "OPENROUTER_API_KEY", "PI_OFFLINE",
          "ALFRED_HARNESS_BENCH", "ALFRED_HARNESS_API_KEY", "HOME_LIGHTS_API_URL",
          "ALFRED_HARNESS_HEADER_0", "ALFRED_SKILL_ENV_FILE")}},
         "skill_env": {{k: skill_env.get(k) for k in ("HOME_LIGHTS_API_URL", "OPENCODE_API_KEY")}},
@@ -137,7 +137,7 @@ def test_pi_holds_no_secret_and_never_phones_home(fake_pi, tmp_path, monkeypatch
     env = first["env"]
     assert env["OPENCODE_API_KEY"] is None and env["OPENROUTER_API_KEY"] is None
     assert env["HOME_LIGHTS_API_URL"] is None
-    assert env["PI_TELEMETRY"] == "0" and env["PI_OFFLINE"] == "1"
+    assert env["PI_OFFLINE"] == "1" and "PI_TELEMETRY" not in env
     assert first["skill_env"]["HOME_LIGHTS_API_URL"] == "http://lights"
     assert first["skill_env_mode"] == "0o600"
     # This run's own file is gone (other xdist workers may hold theirs right now).
@@ -155,7 +155,7 @@ def test_models_json_names_one_endpoint_and_turns_thinking_off(fake_pi, tmp_path
     house = cfg["providers"]["house"]
     assert list(cfg["providers"]) == ["house"]
     assert house["baseUrl"] == "http://host.docker.internal:11436/v1"
-    assert house["apiKey"] == "ALFRED_HARNESS_API_KEY"      # an env name, not the key
+    assert house["apiKey"] == "$ALFRED_HARNESS_API_KEY"      # an env name, not the key
     assert house["models"][0]["thinkingLevelMap"]["off"] == "none"
     assert (tmp_path / "work" / ".pi-agent" / "SYSTEM.md").read_text().startswith("You are Alfred")
 
@@ -193,7 +193,7 @@ def test_zen_gets_a_session_header_one_per_task(fake_pi, tmp_path):
     assert first and second and first != second
     cfg = json.loads((tmp_path / "a" / ".pi-agent" / "models.json").read_text())
     name = cfg["providers"]["house"]["headers"]["x-opencode-session"]
-    assert name.startswith("ALFRED_HARNESS_HEADER_")          # a variable, not a value
+    assert name.startswith("$ALFRED_HARNESS_HEADER_")         # a variable, not a value
     assert H.header_env_names(H.Endpoint(base_url="http://ollama:11434/v1", model="x")) == {}
 
 
