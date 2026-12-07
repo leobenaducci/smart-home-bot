@@ -83,8 +83,11 @@ check("the Studio not answering: left as it is, neither started nor stopped", f.
 # start(): what the container is given.
 import subprocess as _sp
 import tempfile as _tf
+import os as _os
+import shutil as _shutil
 _runs = []
 _real = _sp.run
+_env_before = dict(_os.environ)
 # A fresh copy: the checks above replaced start() with a fake.
 E = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(E)
@@ -107,8 +110,15 @@ try:
     _argv = next(a for a in _runs if a[:3] == ["docker", "run", "-d"])
     check("a .strata pack is still mounted as one file", f"MODEL_PATH=/models/Qwen4-35B-A3B-Compact.strata" in _argv
           and not any(str(x).startswith("STRATA_SET=") for x in _argv), _argv)
+    _runs.clear()
+    E.ENV.update({"MODEL": _folder + "/nope"})
+    E.start()
+    check("a model that is not there is not started (docker would make an empty folder there)",
+          not any(a[:3] == ["docker", "run", "-d"] for a in _runs), _runs)
 finally:
     _sp.run = _real
+    _os.environ.clear(); _os.environ.update(_env_before)
+    _shutil.rmtree(_folder, ignore_errors=True)
 
 print("\nall checks passed" if not failures else f"\n{failures} check(s) failed")
 sys.exit(1 if failures else 0)

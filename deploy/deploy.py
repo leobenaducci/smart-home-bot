@@ -1472,10 +1472,12 @@ def everyday_local(cfg: dict) -> dict:
     model = str(conf.get("model") or "").strip()
     if not model:
         return {}
+    # By shape only: the files are on the host that runs it, and its script
+    # refuses a path that is not there (deploy/host/everyday-local.py).
     if (not re.fullmatch(r"/var/lib/home-stack/models/[\w./-]{1,300}", model) or ".." in model
-            or not (model.endswith(".strata") or not Path(model).suffix)):
-        raise SystemExit(f"cloud.everyday_local.model is {model!r}: a .strata pack, or a folder "
-                         "of GGUF files, under /var/lib/home-stack/models")
+            or model.endswith((".json", ".txt", ".md", ".sh", ".py"))):
+        raise SystemExit(f"cloud.everyday_local.model is {model!r}: a .strata pack, a .gguf, or a "
+                         "folder of GGUF files, under /var/lib/home-stack/models")
     try:
         gpu = int(conf.get("gpu", 1))
         context = int(conf.get("context", 65536))

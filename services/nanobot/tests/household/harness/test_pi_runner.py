@@ -409,3 +409,11 @@ def test_no_usage_from_pi_is_no_usage():
     H.add_usage(total, None)
     H.add_usage(total, {"input": "many"})
     assert total == {}
+
+
+def test_the_output_cap_leaves_a_small_window_room_to_read(tmp_path):
+    """2026-12-07 review: a fixed 16384 filled a 16k window."""
+    small = H._agent_dir(tmp_path / "s", H.Endpoint(base_url="http://x/v1", model="m", context_window=16384))
+    big = H._agent_dir(tmp_path / "b", H.Endpoint(base_url="http://x/v1", model="m", context_window=262144))
+    cap = lambda d: json.loads((d / "models.json").read_text())["providers"]["house"]["models"][0]["maxTokens"]
+    assert cap(small) == 8192 and cap(big) == 16384

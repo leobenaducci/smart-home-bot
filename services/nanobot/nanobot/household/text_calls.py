@@ -491,13 +491,14 @@ def _find_json_objects(text: str) -> list[tuple[int, str]]:
 # carrying a go-ahead (`find_in_ha` with confirmed=true switches lamps). A name
 # that does not look like a read is refused -- the cost of a wrong refusal is
 # one line to the planner, the cost of a wrong pass is the house's lights.
-# `where` and `locate`: where a person is -- the last known place, or one fresh
-# fix from their phone. Nothing in the house changes; "help me find Mora" was
-# refused in a plan step as if it switched something (2026-12-06), where pi's
-# own rule (harness/pi/alfred.ts READ_ACTION) already read `where` as a read.
 _READ_ACTION_PREFIXES = ("list", "get", "search", "show", "read", "find", "check",
-                         "describe", "status", "lookup", "query", "my_", "room_from",
-                         "where", "locate")
+                         "describe", "status", "lookup", "query", "my_", "room_from")
+# Where a person is, by name and not by prefix: the last known place
+# (where_is), or one fresh fix from their phone (locate, which the portal allows
+# only for the person themselves or an admin). Nothing in the house changes;
+# "help me find Mora" was refused in a plan step as if it switched something
+# (2026-12-06). Exact names, so a later `locate_*` that does act is not let in.
+_READ_ACTIONS = frozenset({"where_is", "locate"})
 
 
 _GO_AHEAD_KEYS = ("confirmed", "apply", "confirm")
@@ -528,7 +529,7 @@ def _person_answered_pending(messages: list[dict]) -> bool:
 
 def is_read_action(invocation: dict) -> bool:
     action = str(invocation.get("action") or "").split("(")[0].strip().lower()
-    if not action.startswith(_READ_ACTION_PREFIXES):
+    if not (action.startswith(_READ_ACTION_PREFIXES) or action in _READ_ACTIONS):
         return False
     return not _has_go_ahead(invocation)
 

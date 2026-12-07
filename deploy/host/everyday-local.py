@@ -102,6 +102,11 @@ def running() -> bool:
 def start() -> None:
     subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True)
     model = ENV["MODEL"]
+    if not os.path.exists(model):
+        # Not started: docker would make an empty root-owned folder at the path
+        # and mount that from then on, and Strata would refuse it every time.
+        log(f"not started: {model} is not there")
+        return
     if os.path.isdir(model):
         # A folder of GGUF files (Unsloth's split shards): mounted whole.
         mounts, model_path = ["-v", f"{model}:/models:ro"], "/models"

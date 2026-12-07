@@ -198,7 +198,9 @@ def _agent_dir(workdir: Path, endpoint: Endpoint) -> Path:
     model: dict[str, Any] = {
         # 16k: one tool call that carries a whole page or drawing (an SVG in its
         # HTML) ran past 8,192 and pi refused it as truncated (2026-12-07).
-        "id": endpoint.model, "contextWindow": endpoint.context_window, "maxTokens": 16384,
+        # Never more than half the window, so a small one keeps room to read.
+        "id": endpoint.model, "contextWindow": endpoint.context_window,
+        "maxTokens": min(16384, max(1024, endpoint.context_window // 2)),
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
     }
     compat = {"supportsDeveloperRole": False, "supportsReasoningEffort": False}
@@ -207,7 +209,7 @@ def _agent_dir(workdir: Path, endpoint: Endpoint) -> Path:
         # thinking and ended the turn without making it, four rounds running.
         model["reasoning"] = True
         model["thinkingLevelMap"] = {"off": "none", "minimal": "low", "low": "low",
-                                     "medium": "medium", "high": "high"}
+                                     "medium": "medium", "high": "high", "xhigh": "xhigh"}
         compat["supportsReasoningEffort"] = True
     provider: dict[str, Any] = {
         "baseUrl": endpoint.base_url.rstrip("/"), "api": "openai-completions",

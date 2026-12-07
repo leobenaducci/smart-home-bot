@@ -140,3 +140,24 @@ def test_a_long_page_comes_in_parts_with_where_the_next_starts(monkeypatch):
     code, out = A._web("fetch", {"url": "https://x", "maxChars": 2500, "from": 5000})
     last = json.loads(out)
     assert last["text"] == page[5000:] and not last["truncated"] and "next_from" not in last
+
+
+def test_every_part_of_a_page_is_marked_as_data(monkeypatch):
+    """2026-12-07 review: only the first part kept the tool's banner."""
+    from nanobot.agent.tools import web as W
+    from nanobot.config.schema import Config
+    import nanobot.config.loader as L
+    monkeypatch.setattr(L, "load_config", lambda *a, **k: Config.model_validate({}))
+    page = "x" * 5000
+
+    async def fake_execute(self, url, max_chars):
+        body = page[:max_chars]
+        return json.dumps({"url": url, "text": f"{W._UNTRUSTED_BANNER}\n\n{body}",
+                           "truncated": max_chars < len(page)})
+    monkeypatch.setattr(W.WebFetchTool, "execute", fake_execute)
+    for start in (0, 2000, 4000):
+        d = json.loads(A._web("fetch", {"url": "https://x", "maxChars": 2000, "from": start})[1])
+        assert d["text"].startswith(W._UNTRUSTED_BANNER), start
+        assert d["text"][len(W._UNTRUSTED_BANNER) + 2:] == page[start:start + 2000], start
+    first = json.loads(A._web("fetch", {"url": "https://x", "maxChars": 2000})[1])
+    assert first["next_from"] == 2000 and first["length"] == 2000

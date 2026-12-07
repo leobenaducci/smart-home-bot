@@ -521,3 +521,5 @@ def test_asking_where_someone_is_is_a_read():
     assert is_read_action({"skill": "geo", "action": "locate", "target_user": "Mora"})
     assert not is_read_action({"skill": "geo", "action": "ring_phone", "target_user": "Mora"})
     assert not is_read_action({"skill": "geo", "action": "track", "target_user": "Mora"})
+    assert not is_read_action({"skill": "geo", "action": "locate_and_share", "target_user": "Mora"})
+    assert not is_read_action({"skill": "geo", "action": "where_to_send"})

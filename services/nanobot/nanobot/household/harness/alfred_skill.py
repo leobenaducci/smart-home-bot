@@ -163,11 +163,19 @@ def _page_part(out: Any, start: int, size: int) -> Any:
     text = d.get("text")
     if not isinstance(text, str):
         return out
-    part = text[start:start + size]
+    # The tool marks the page as data at its very start. Cut the page, not the
+    # mark, and mark every part: a part from the middle of a page came without
+    # it, and text planted past the first 16k reached the model unmarked.
+    from nanobot.agent.tools.web import _UNTRUSTED_BANNER
+    banner = ""
+    if text.startswith(_UNTRUSTED_BANNER):
+        banner = _UNTRUSTED_BANNER + "\n\n"
+        text = text[len(_UNTRUSTED_BANNER):].lstrip("\n")
+    part = banner + text[start:start + size]
     more = bool(d.get("truncated")) or len(text) > start + size
-    d.update(text=part, length=len(part), truncated=more, **({"from": start} if start else {}))
+    d.update(text=part, length=len(part) - len(banner), truncated=more, **({"from": start} if start else {}))
     if more:
-        d["next_from"] = start + len(part)
+        d["next_from"] = start + len(part) - len(banner)
     else:
         d.pop("next_from", None)
     return json.dumps(d, ensure_ascii=False)

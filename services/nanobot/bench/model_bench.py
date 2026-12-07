@@ -1403,9 +1403,10 @@ async def main() -> int:
                     help="reasoning effort for every role (none/low/medium/high, or 'unset'); "
                          "default: what the house uses per role")
     ap.add_argument("--sampling", default="",
-                    help="JSON of sampling fields sent with every request, over the assistant's "
-                         "own (e.g. '{\"temperature\": 0.7, \"top_p\": 0.8, \"top_k\": 20, "
-                         "\"presence_penalty\": 1.5}'); recorded in the result")
+                    help="JSON of sampling fields sent with the assistant's own requests, over its "
+                         "temperature (e.g. '{\"temperature\": 0.7, \"top_p\": 0.8, \"top_k\": 20, "
+                         "\"presence_penalty\": 1.5}'); recorded in the result. Long tasks run on pi, "
+                         "which sends none: those get the server's own defaults")
     ap.add_argument("--cases", default=str(HERE / "cases.json"))
     ap.add_argument("--only", default="", help="comma-separated case ids")
     ap.add_argument("--out", default="", help="write the result JSON here")
@@ -1471,9 +1472,11 @@ async def main() -> int:
         # The run's --effort reaches pi too. Without it an OpenAI-compatible
         # server got no effort at all from pi and thought at its own default
         # (Strata: high) while every other case ran at the effort named.
-        if endpoint is not None and args.effort and args.effort != "unset":
+        # Not for `none`: a server that only ever saw no effort from pi may
+        # refuse reasoning_effort "none" (llama.cpp can), and fail every case.
+        if endpoint is not None and args.effort and args.effort not in ("unset", "none"):
             endpoint.reasoning = True
-            HARNESS_THINKING[0] = {"none": "off"}.get(args.effort, args.effort)
+            HARNESS_THINKING[0] = args.effort
         print("longtask: " + (f"pi harness on {endpoint.base_url} ({endpoint.model})" if endpoint
                                else "nanobot's own loop (no harness for this model here)"), flush=True)
 

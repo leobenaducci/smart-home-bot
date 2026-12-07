@@ -5163,7 +5163,7 @@ check("unset is off", D.everyday_local({}) == {})
 check("the setting is read with its defaults",
       _el["gpu"] == 1 and _el["roles"] == ["everyday", "planner"] and _el["served"] == "qwen4-35b-a3b-compact", _el)
 for _bad, _why in (({"model": "/tmp/x.strata", "served": "a"}, "outside the models directory"),
-                   ({"model": "/var/lib/home-stack/models/x.gguf", "served": "a"}, "not a .strata pack"),
+                   ({"model": "/var/lib/home-stack/models/x.json", "served": "a"}, "not a model"),
                    ({"model": "/var/lib/home-stack/models/../x.strata", "served": "a"}, "a parent path"),
                    ({"model": "/var/lib/home-stack/models/x.strata"}, "no served id"),
                    ({"model": "/var/lib/home-stack/models/x.strata", "served": "a", "roles": ["designer"]},
@@ -5181,6 +5181,9 @@ _gg = D.everyday_local({"cloud": {"everyday_local": _GG}})
 check("a folder of GGUF files is a model too, with its effort and sampling",
       _gg["model"].endswith("/UD-Q4_K_XL") and _gg["effort"] == "high" and _gg["sampling"]["top_k"] == 20
       and _gg["context"] == 262144, _gg)
+check("a .gguf file and a folder with a dot in its name are models too",
+      D.everyday_local({"cloud": {"everyday_local": {**_GG, "model": "/var/lib/home-stack/models/q/Qwen3.5-35B"}}})
+      and D.everyday_local({"cloud": {"everyday_local": {**_GG, "model": "/var/lib/home-stack/models/q/m.gguf"}}}))
 check("  and the engine's cache settings by default (a checkpoint every 4,096 tokens)",
       _gg["strata_set"] == D.EVERYDAY_LOCAL_STRATA_SET and "prompt-cache-every=4096" in _gg["strata_set"]
       and _el["effort"] == "none" and _el["sampling"] == {})
