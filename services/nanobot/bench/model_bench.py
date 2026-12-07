@@ -710,6 +710,16 @@ def build(model: str, effort_override: str | None, ollama_url: str = ""):
     name, provider_name = split_model(model)
     d.model, d.provider = name, provider_name
     d.model_fallback = None
+    # The model's own sampling (--sampling), sent over whatever the assistant
+    # sends: every request carries agents.defaults.temperature (0.1), which a
+    # model trained for other settings -- Qwen4: 0.7 and a presence penalty
+    # off, 1.0 thinking -- reads as near-greedy and loops on (2026-12-06).
+    sampling = json.loads(os.environ.get("BENCH_SAMPLING") or "{}")
+    if sampling:
+        prov_cfg = getattr(config.providers, provider_name, None)
+        if prov_cfg is None:
+            raise SystemExit(f"--sampling: no provider {provider_name!r} in the config to send it with")
+        prov_cfg.extra_body = {**(prov_cfg.extra_body or {}), **sampling}
     # A local model can be run on a separate Ollama -- the benchmark instance --
     # so it never evicts the family's model from its card. Same API, another port.
     if is_local_ollama(provider_name):
@@ -897,6 +907,9 @@ def harness_label(call) -> tuple[str, bool]:
     return {"read": "read_file", "write": "write_file", "edit": "edit_file"}.get(call.name, call.name), True
 
 
+HARNESS_THINKING = ["off"]   # pi's level for the run's --effort (set in main)
+
+
 async def run_harness_case(case, rep, endpoint, ws, timeout, rec):
     """One long task, the way a background task now runs: pi, bench mode."""
     pi_runner = _pi_runner()
@@ -932,6 +945,7 @@ async def run_harness_case(case, rep, endpoint, ws, timeout, rec):
     try:
         res = await pi_runner.run(prompt, endpoint, ws / "harness" / f"{case['id']}-{rep}",
                                   bench=True, timeout=timeout, on_note=on_note,
+                                  thinking=HARNESS_THINKING[0],
                                   on_start=on_start, on_tool=on_tool, on_nudge=on_nudge)
         reply, error, rounds = res.text, res.error, res.rounds
         rec.llm_calls = res.turns
@@ -1388,6 +1402,11 @@ async def main() -> int:
     ap.add_argument("--effort", default=None,
                     help="reasoning effort for every role (none/low/medium/high, or 'unset'); "
                          "default: what the house uses per role")
+    ap.add_argument("--sampling", default="",
+                    help="JSON of sampling fields sent with the assistant's own requests, over its "
+                         "temperature (e.g. '{\"temperature\": 0.7, \"top_p\": 0.8, \"top_k\": 20, "
+                         "\"presence_penalty\": 1.5}'); recorded in the result. Long tasks run on pi, "
+                         "which sends none: those get the server's own defaults")
     ap.add_argument("--cases", default=str(HERE / "cases.json"))
     ap.add_argument("--only", default="", help="comma-separated case ids")
     ap.add_argument("--out", default="", help="write the result JSON here")
@@ -1434,6 +1453,9 @@ async def main() -> int:
     # Before build(), which points the config at a throwaway copy: the page
     # checks the live container, so this has to hash what it will hash.
     setup = setup_digest(load_runtime_config())
+    if args.sampling:
+        json.loads(args.sampling)                      # a typo fails here, not mid-run
+        os.environ["BENCH_SAMPLING"] = args.sampling
     config, ws, provider, agent, efforts, name, provider_name = build(args.model, args.effort, args.ollama_url)
     instrument_provider(provider, rec)
     print(f"model {args.model}  ->  {name} on {provider_name}"
@@ -1447,6 +1469,14 @@ async def main() -> int:
     endpoint = None
     if "longtask" in roles and not args.no_harness:
         endpoint = harness_endpoint(config, name, provider_name) if _pi_runner().available() else None
+        # The run's --effort reaches pi too. Without it an OpenAI-compatible
+        # server got no effort at all from pi and thought at its own default
+        # (Strata: high) while every other case ran at the effort named.
+        # Not for `none`: a server that only ever saw no effort from pi may
+        # refuse reasoning_effort "none" (llama.cpp can), and fail every case.
+        if endpoint is not None and args.effort and args.effort not in ("unset", "none"):
+            endpoint.reasoning = True
+            HARNESS_THINKING[0] = args.effort
         print("longtask: " + (f"pi harness on {endpoint.base_url} ({endpoint.model})" if endpoint
                                else "nanobot's own loop (no harness for this model here)"), flush=True)
 
@@ -1518,6 +1548,7 @@ async def main() -> int:
            "started": _local_iso(started, getattr(agent, "_bench_tz", None)),
            "started_ts": round(started),
            "seconds": round(time.time() - started, 1), "effort": efforts, "repeat": args.repeat,
+           "sampling": json.loads(args.sampling) if args.sampling else None,
            "container": os.environ.get("HOSTNAME", ""), "summary": summary,
            # Which cases scored this run. The deployer copies bench/ in per run
            # from the checkout, so editing a case changes what a score means --

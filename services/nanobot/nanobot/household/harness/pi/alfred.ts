@@ -16,9 +16,9 @@
 // house -- a document filed on the share, a skill action that writes -- is
 // answered with a stub shaped like the real result, and web reads run for real.
 // Without it, benchmark runs filed their guides into a member's folder.
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { parseJsonWithRepair, parseStreamingJson } from "@mariozechner/pi-ai";
+import { parseJsonWithRepair, parseStreamingJson } from "@earendil-works/pi-ai";
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
@@ -138,20 +138,27 @@ export default function (pi: ExtensionAPI) {
     name: "web",
     label: "Web",
     description: "Search the web or read a page. action=search needs query; action=fetch needs url " +
-      "and returns the page as Markdown. Read the pages you rely on, not only the search results.",
+      "and returns the page as Markdown, 16,000 characters at a time. A longer page comes back with " +
+      "truncated: true and next_from: fetch it again with from=next_from for the next part. Read the " +
+      "pages you rely on, not only the search results.",
     parameters: Type.Object({
       action: Type.Union([Type.Literal("search"), Type.Literal("fetch")]),
       query: Type.Optional(Type.String()),
       url: Type.Optional(Type.String()),
       count: Type.Optional(Type.Number()),
+      from: Type.Optional(Type.Number()),
     }),
     // A call with no action (a url means fetch), or a count of "5".
     prepareArguments: (args: unknown) => repaired(args, (a) => {
       if (a.action === undefined) a.action = a.url ? "fetch" : "search";
       if (typeof a.count === "string" && Number(a.count) > 0) a.count = Number(a.count);
+      if (typeof a.from === "string" && Number(a.from) >= 0) a.from = Number(a.from);
     }),
     async execute(_id, p, signal) {
-      const payload = p.action === "fetch" ? { url: p.url, maxChars: 8000 }
+      // 16,000 a part (was 8,000 and no way on: official PDFs arrived cut off
+      // and the model searched for the rest elsewhere, 2026-12-07).
+      const payload = p.action === "fetch"
+        ? { url: p.url, maxChars: 16000, from: Math.max(0, Math.floor(p.from ?? 0)) }
         : { query: p.query, count: Math.min(10, p.count ?? 5) };
       return text(await alfredSkill(["web", p.action, JSON.stringify(payload)], signal));
     },

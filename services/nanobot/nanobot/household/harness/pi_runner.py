@@ -196,7 +196,11 @@ def _agent_dir(workdir: Path, endpoint: Endpoint) -> Path:
     agent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ASSETS / "SYSTEM.md", agent / "SYSTEM.md")
     model: dict[str, Any] = {
-        "id": endpoint.model, "contextWindow": endpoint.context_window, "maxTokens": 8192,
+        # 16k: one tool call that carries a whole page or drawing (an SVG in its
+        # HTML) ran past 8,192 and pi refused it as truncated (2026-12-07).
+        # Never more than half the window, so a small one keeps room to read.
+        "id": endpoint.model, "contextWindow": endpoint.context_window,
+        "maxTokens": min(16384, max(1024, endpoint.context_window // 2)),
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
     }
     compat = {"supportsDeveloperRole": False, "supportsReasoningEffort": False}
@@ -205,17 +209,19 @@ def _agent_dir(workdir: Path, endpoint: Endpoint) -> Path:
         # thinking and ended the turn without making it, four rounds running.
         model["reasoning"] = True
         model["thinkingLevelMap"] = {"off": "none", "minimal": "low", "low": "low",
-                                     "medium": "medium", "high": "high"}
+                                     "medium": "medium", "high": "high", "xhigh": "xhigh"}
         compat["supportsReasoningEffort"] = True
     provider: dict[str, Any] = {
         "baseUrl": endpoint.base_url.rstrip("/"), "api": "openai-completions",
-        "apiKey": "ALFRED_HARNESS_API_KEY", "compat": compat, "models": [model],
+        # `$NAME`: pi 1.x reads a bare value as the key itself, where 0.73 took it
+        # for the variable's name (2026-12-07: every request answered 401).
+        "apiKey": "$ALFRED_HARNESS_API_KEY", "compat": compat, "models": [model],
     }
     names = header_env_names(endpoint)
     if names:
-        # By environment-variable name: pi resolves a header value from the
-        # variable of that name, so no value is written into this file.
-        provider["headers"] = names
+        # By environment variable: pi resolves `$NAME` from the environment, so
+        # no value is written into this file.
+        provider["headers"] = {h: f"${v}" for h, v in names.items()}
     (agent / "models.json").write_text(json.dumps({"providers": {"house": provider}}, indent=2))
     return agent
 
@@ -280,7 +286,7 @@ def _env(agent: Path, endpoint: Endpoint, bench: bool, skill_env: str) -> dict[s
     env.update(
         PI_CODING_AGENT_DIR=str(agent),
         # No install ping, no update check: nothing about this house leaves it.
-        PI_TELEMETRY="0", PI_OFFLINE="1",
+        PI_OFFLINE="1",
         ALFRED_HARNESS_API_KEY=endpoint.api_key or "local",
         ALFRED_HARNESS_BENCH="1" if bench else "0",
         ALFRED_SKILL_ENV_FILE=skill_env,

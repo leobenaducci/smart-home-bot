@@ -54,7 +54,7 @@ RUN uv pip install --system --no-cache -r pyproject.toml && \
     uv pip install --system --no-cache -r household-requirements.txt
 
 # pi (pi.dev) for the harness, pinned by its lockfile; never phones home.
-ENV PI_HOME=/opt/pi PI_TELEMETRY=0 PI_OFFLINE=1
+ENV PI_HOME=/opt/pi PI_OFFLINE=1
 COPY nanobot/household/harness/pi/package.json nanobot/household/harness/pi/package-lock.json /opt/pi/
 RUN mkdir -p /opt/pi/ext && cd /opt/pi && \
     npm ci --omit=dev --no-audit --no-fund --no-update-notifier && \

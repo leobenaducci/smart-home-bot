@@ -5163,7 +5163,7 @@ check("unset is off", D.everyday_local({}) == {})
 check("the setting is read with its defaults",
       _el["gpu"] == 1 and _el["roles"] == ["everyday", "planner"] and _el["served"] == "qwen4-35b-a3b-compact", _el)
 for _bad, _why in (({"model": "/tmp/x.strata", "served": "a"}, "outside the models directory"),
-                   ({"model": "/var/lib/home-stack/models/x.gguf", "served": "a"}, "not a .strata pack"),
+                   ({"model": "/var/lib/home-stack/models/x.json", "served": "a"}, "not a model"),
                    ({"model": "/var/lib/home-stack/models/../x.strata", "served": "a"}, "a parent path"),
                    ({"model": "/var/lib/home-stack/models/x.strata"}, "no served id"),
                    ({"model": "/var/lib/home-stack/models/x.strata", "served": "a", "roles": ["designer"]},
@@ -5173,6 +5173,38 @@ for _bad, _why in (({"model": "/tmp/x.strata", "served": "a"}, "outside the mode
     except SystemExit:
         _ok = True
     check(f"  refused: {_why}", _ok)
+_GG = {"model": "/var/lib/home-stack/models/hf/qwen4-gguf/UD-Q4_K_XL", "build": "UD-Q4_K_XL",
+       "family": "qwen4-35b-a3b", "served": "qwen4-35b-a3b-ud-q4_k_xl", "context": 262144,
+       "parallel": 1, "roles": ["planner"], "effort": "high",
+       "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0}}
+_gg = D.everyday_local({"cloud": {"everyday_local": _GG}})
+check("a folder of GGUF files is a model too, with its effort and sampling",
+      _gg["model"].endswith("/UD-Q4_K_XL") and _gg["effort"] == "high" and _gg["sampling"]["top_k"] == 20
+      and _gg["context"] == 262144, _gg)
+check("a .gguf file and a folder with a dot in its name are models too",
+      D.everyday_local({"cloud": {"everyday_local": {**_GG, "model": "/var/lib/home-stack/models/q/Qwen3.5-35B"}}})
+      and D.everyday_local({"cloud": {"everyday_local": {**_GG, "model": "/var/lib/home-stack/models/q/m.gguf"}}}))
+check("  and the engine's cache settings by default (a checkpoint every 4,096 tokens)",
+      _gg["strata_set"] == D.EVERYDAY_LOCAL_STRATA_SET and "prompt-cache-every=4096" in _gg["strata_set"]
+      and _el["effort"] == "none" and _el["sampling"] == {})
+for _bad, _why in (({**_GG, "effort": "max"}, "an effort Qwen4 does not have"),
+                   ({**_GG, "sampling": {"temperature": "hot"}}, "sampling that is not a number"),
+                   ({**_GG, "sampling": {"seed": 1}}, "a sampling field it does not send"),
+                   ({**_GG, "strata_set": "prompt-cache-every=4096; rm -rf /"}, "engine settings that are not name=value")):
+    try:
+        D.everyday_local({"cloud": {"everyday_local": _bad}}); _ok = False
+    except SystemExit:
+        _ok = True
+    check(f"  refused: {_why}", _ok)
+_gon = json.loads(D.apply_model_choices((D.ROOT / "services/nanobot/config/config.json").read_text(encoding="utf-8"),
+                                        {"cloud": {"everyday_local": _GG},
+                                         "assistant": {"models": {"everyday": "claude-haiku-5-5"}}}))
+_glf = _gon["agents"]["defaults"]["localFirst"]; _gpv = _gon["providers"]["everyday_local"]
+check("  the local turn asks for its effort; the cloud model it falls back to keeps its own",
+      _glf.get("reasoningEffort") == "high" and _glf.get("roles") == ["planner"]
+      and _glf.get("contextWindowTokens") == 262144, _glf)
+check("  and its sampling goes with the local provider only",
+      _gpv.get("extraBody") == _GG["sampling"] and "extraBody" not in (_gon["providers"].get("custom") or {}), _gpv)
 check("its key is derived, and not the Programmer's",
       D.derive_everyday_local_key("s") != D.derive_programmer_local_key("s")
       and len(D.derive_everyday_local_key("s")) == 64)

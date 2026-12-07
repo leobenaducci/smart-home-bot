@@ -75,6 +75,14 @@ The secret is substituted in only while the file still carries the image's
 `ultrasecretkey` placeholder, so rotating `SEARXNG_SECRET_KEY` does *not*
 rotate a running instance's — change it in the deployed file.
 
+**More than two web engines.** On SearXNG's defaults only Google CSE (a small
+daily quota) and Brave answer general web searches, and a busy few hours left
+Brave rate-limiting and DuckDuckGo behind a CAPTCHA, so the assistant's searches
+came back thin or empty (2026-12-07). The example turns on Bing and Yahoo. Being
+the example, that reaches new installs only: on one that already deployed, add
+the same `engines:` block to the deployed `settings.yml` and restart the
+`searxng` container.
+
 **`FORCE_OWNERSHIP=false`, or the deploy works exactly once.** The image runs
 as root and its entrypoint chowns the config path to its own uid on first boot.
 The next deploy then cannot write the settings file it exists to install: EPERM,

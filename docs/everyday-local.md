@@ -1,7 +1,7 @@
 # Everyday Alfred on the household's own card
 
-`cloud.everyday_local` runs a Strata pack (Qwen4-35B-A3B Compact, measured
-2026-12-05) on the Studio's card **whenever nobody else wants the card**, and
+`cloud.everyday_local` runs a model on Strata (Qwen4-35B-A3B, measured
+2026-12-05 and 2026-12-07) on the Studio's card **whenever nobody else wants the card**, and
 the assistants send the roles it lists to it while it answers -- `everyday`,
 `planner`, `subagent` -- and use their cloud model the rest of the time. Nobody waits for it: it is
 the card's lowest tenant.
@@ -9,15 +9,17 @@ the card's lowest tenant.
 ```yaml
 cloud:
   everyday_local:
-    model: /var/lib/home-stack/models/hf/strata-engine/Qwen4-35B-A3B-Strata/Qwen4-35B-A3B-Compact.strata
-    build: Compact                 # the size Strata names it by
-    served: qwen4-35b-a3b-compact  # the id its /v1/models answers with
+    model: /var/lib/home-stack/models/hf/qwen4-gguf/UD-Q4_K_XL   # Unsloth's split GGUF (a folder), or a .strata pack
+    build: UD-Q4_K_XL              # the size Strata names it by
     family: qwen4-35b-a3b
+    served: qwen4-35b-a3b-ud-q4_k_xl   # the id its /v1/models answers with
     gpu: 1                         # the Studio's card
-    context: 65536                 # per slot: Alfred's own prompt is ~34k tokens in Qwen4's tokenizer, so 32k refuses every turn
-    parallel: 2                    # two people at once
-    roles: [planner, subagent]     # 2026-12-05: everyday stays on the cloud (a cold first
-                                   # message took ~26 s on the 3060)
+    context: 262144                # per slot; a planner turn at thinking high outgrew 64k
+    parallel: 1
+    roles: [planner]               # 2026-12-07: Qwen4 plans; sub-agents stay on Haiku
+    effort: high                   # the local turn's thinking; the cloud fallback keeps its own
+    sampling: {temperature: 1.0, top_p: 0.95, top_k: 20, min_p: 0.0, presence_penalty: 0.0}
+    # strata_set: prompt-cache-every=4096 prompt-cache-tail=1 prompt-cache=16   (the default)
 ```
 
 Deploy `nanobot` (and `nanobot-house`) after changing it.
@@ -29,6 +31,18 @@ cases; both called `plan` over and over until the five-minute limit. A cloud
 planner on Claude Haiku costs about $0.35 a month at that household's volume
 (180 calls, 79% of the prompt cached), so the section is left unset there until
 a model plans as well as it answers.
+
+**Measured again 2026-12-07, with the setup fixed:** Unsloth's UD-Q4_K_XL GGUF
+passed **26 of 28** at thinking `high` (Haiku: 27), where the 2.13-bit Compact
+pack sent arrays as strings. Four settings made the difference, and the deployer
+writes all four: the model's own `sampling` (the assistant's temperature 0.1 is
+near-greedy, and Qwen4 looped on it), `effort`, a window big enough for a
+planner turn's kept reasoning (64k overflowed), and `strata_set` -- on the
+engine's default checkpoint spacing of 16,384 tokens a new conversation re-read
+~16k of Alfred's ~35k-token prompt (12 s); at 4,096 it re-reads ~300. A model
+can also be a folder of GGUF files, mounted whole. Leave Strata's drafting on
+auto: it builds the MTP layer from the GGUF at setup, where `DRAFTING=mtp`
+turned it off for a Qwen4 GGUF.
 
 ## Who has the card
 

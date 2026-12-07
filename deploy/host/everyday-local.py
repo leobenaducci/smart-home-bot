@@ -102,21 +102,31 @@ def running() -> bool:
 def start() -> None:
     subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True)
     model = ENV["MODEL"]
-    folder = os.path.dirname(model)
-    mounts = ["-v", f"{model}:/models/{os.path.basename(model)}:ro"]
-    # The files a .strata pack reads beside it: the PLE table and the tokenizer.
-    for extra in filter(None, ENV.get("EXTRA_FILES", "").split(":")):
-        path = os.path.join(folder, extra)
-        if os.path.exists(path):
-            mounts += ["-v", f"{path}:/models/{extra}:ro"]
+    if not os.path.exists(model):
+        # Not started: docker would make an empty root-owned folder at the path
+        # and mount that from then on, and Strata would refuse it every time.
+        log(f"not started: {model} is not there")
+        return
+    if os.path.isdir(model):
+        # A folder of GGUF files (Unsloth's split shards): mounted whole.
+        mounts, model_path = ["-v", f"{model}:/models:ro"], "/models"
+    else:
+        folder = os.path.dirname(model)
+        mounts, model_path = ["-v", f"{model}:/models/{os.path.basename(model)}:ro"], \
+            f"/models/{os.path.basename(model)}"
+        # The files a .strata pack reads beside it: the PLE table and the tokenizer.
+        for extra in filter(None, ENV.get("EXTRA_FILES", "").split(":")):
+            path = os.path.join(folder, extra)
+            if os.path.exists(path):
+                mounts += ["-v", f"{path}:/models/{extra}:ro"]
     networks = ENV.get("NETWORKS", "nanobot-net").split()
     argv = ["docker", "run", "-d", "--rm", "--name", CONTAINER, "--gpus", f"device={ENV.get('GPU', '1')}",
             "--network", networks[0], "--ulimit", "memlock=-1:-1", "--shm-size", "2g",
             "--stop-timeout", str(STOP_GRACE_S), "-v", f"{CONTAINER}-strata:/data", *mounts,
-            "-e", f"MODEL_PATH=/models/{os.path.basename(model)}", "-e", f"API_KEY={ENV['API_KEY']}",
+            "-e", f"MODEL_PATH={model_path}", "-e", f"API_KEY={ENV['API_KEY']}",
             "-e", f"CONTEXT={ENV.get('CONTEXT', '32768')}", "-e", f"PARALLEL={ENV.get('PARALLEL', '2')}",
             "-e", f"KV={ENV.get('KV', 'int8')}", "-e", "TUNE=skip", "-e", "VISION=off"]
-    for key in ("FAMILY", "BUILD", "DRAFTING"):
+    for key in ("FAMILY", "BUILD", "DRAFTING", "STRATA_SET"):
         if ENV.get(key):
             argv += ["-e", f"{'MODEL' if key == 'BUILD' else key}={ENV[key]}"]
     argv.append(ENV["IMAGE"])

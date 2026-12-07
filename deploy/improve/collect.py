@@ -247,12 +247,19 @@ def collect(state: Path, day: str, tz: timezone | None = None, sample: float = 0
                 if m.get("role") != "bot":
                     continue
                 ts = int((m.get("ts") or 0) / 1000)
-                ask = next((x for x in reversed(msgs[:i]) if x.get("role") == "user"), None)
+                # Its own conversation's question. A day file holds several
+                # conversations, and one continued from an earlier day has its
+                # replies here and its questions in that day's file: paired with
+                # whatever question came before it, a Programmer session's
+                # Arduino work was filed as the nightly review's answer, and the
+                # review flagged itself (2026-12-06, #43).
+                same = (lambda x, c=m.get("conv"): x.get("conv") == c)
+                ask = next((x for x in reversed(msgs[:i]) if x.get("role") == "user" and same(x)), None)
                 start = int((ask or {}).get("ts", 0) / 1000) or ts - JOIN_AFTER_S
                 joined = [k for k, r in enumerate(mine) if k not in used and r.scope == scope
                           and start - JOIN_BEFORE_S <= r.ts <= ts + JOIN_AFTER_S]
                 used.update(joined)
-                nxt = next((x for x in msgs[i + 1:] if x.get("role") == "user"), None)
+                nxt = next((x for x in msgs[i + 1:] if x.get("role") == "user" and same(x)), None)
                 followup = ""
                 if nxt and 0 <= (nxt.get("ts", 0) - m.get("ts", 0)) / 1000 <= FOLLOWUP_S:
                     if _CORRECTION.search(nxt.get("text") or ""):

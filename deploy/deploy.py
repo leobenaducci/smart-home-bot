@@ -1447,24 +1447,37 @@ EVERYDAY_LOCAL_ROLES = ("everyday", "planner", "subagent")
 # Files a .strata pack reads beside it, mounted when present: the PLE table
 # (Q8 first, as measured) and the tokenizer folder.
 EVERYDAY_LOCAL_EXTRA_FILES = ("Qwen4-35B-A3B-PLE-Q8_0.gguf", "tokenizer")
+# Engine settings passed to Strata by default: a conversation checkpoint every
+# 4,096 prompt tokens, one near the end, and room for 16. On the engine's
+# 16,384 spacing a new conversation re-read ~16k of a ~35k prompt (12 s);
+# with these it re-reads ~300 tokens (measured 2026-12-07).
+EVERYDAY_LOCAL_STRATA_SET = "prompt-cache-every=4096 prompt-cache-tail=1 prompt-cache=16"
+EVERYDAY_LOCAL_EFFORTS = ("none", "low", "medium", "high", "xhigh")
+EVERYDAY_LOCAL_SAMPLING = ("temperature", "top_p", "top_k", "min_p", "presence_penalty")
 
 
 def everyday_local(cfg: dict) -> dict:
     """`cloud.everyday_local`, checked, or {} when there is none.
 
-    `model` is a .strata pack under the models directory (checked by shape: it
-    ends up on a command line), `build` the size Strata names it by
-    (Compact), `served` the id the server answers to and the assistants ask
-    for, `gpu` the card it borrows (the Studio's), `context` the window per
-    slot and `parallel` the slots, `roles` the ones that go local first."""
+    `model` is a .strata pack or a folder of GGUF files (Unsloth's split
+    UD-Q4_K_XL) under the models directory (checked by shape: it ends up on a
+    command line), `build` the size Strata names it by (Compact, UD-Q4_K_XL),
+    `served` the id the server answers to and the assistants ask for, `gpu`
+    the card it borrows (the Studio's), `context` the window per slot and
+    `parallel` the slots, `roles` the ones that go local first. `effort` is
+    the thinking the local turn asks for, `sampling` the model's own sampling
+    fields -- both for the local model only, so the cloud model a role falls
+    back to keeps its own -- and `strata_set` the engine settings."""
     conf = (cfg.get("cloud") or {}).get("everyday_local") or {}
     model = str(conf.get("model") or "").strip()
     if not model:
         return {}
-    if (not re.fullmatch(r"/var/lib/home-stack/models/[\w./-]{1,300}\.strata", model)
-            or ".." in model):
-        raise SystemExit(f"cloud.everyday_local.model is {model!r}: a .strata pack under "
-                         "/var/lib/home-stack/models")
+    # By shape only: the files are on the host that runs it, and its script
+    # refuses a path that is not there (deploy/host/everyday-local.py).
+    if (not re.fullmatch(r"/var/lib/home-stack/models/[\w./-]{1,300}", model) or ".." in model
+            or model.endswith((".json", ".txt", ".md", ".sh", ".py"))):
+        raise SystemExit(f"cloud.everyday_local.model is {model!r}: a .strata pack, a .gguf, or a "
+                         "folder of GGUF files, under /var/lib/home-stack/models")
     try:
         gpu = int(conf.get("gpu", 1))
         context = int(conf.get("context", 65536))
@@ -1484,8 +1497,19 @@ def everyday_local(cfg: dict) -> dict:
     if not served:
         raise SystemExit("cloud.everyday_local.served: the model id the server answers to "
                          "(its /v1/models), e.g. qwen4-35b-a3b-compact")
+    effort = str(conf.get("effort") or "none").strip()
+    if effort not in EVERYDAY_LOCAL_EFFORTS:
+        raise SystemExit("cloud.everyday_local.effort is one of " + ", ".join(EVERYDAY_LOCAL_EFFORTS))
+    sampling = conf.get("sampling") or {}
+    if (not isinstance(sampling, dict) or any(k not in EVERYDAY_LOCAL_SAMPLING for k in sampling)
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in sampling.values())):
+        raise SystemExit("cloud.everyday_local.sampling: numbers for " + ", ".join(EVERYDAY_LOCAL_SAMPLING))
+    strata_set = str(conf.get("strata_set", EVERYDAY_LOCAL_STRATA_SET) or "").strip()
+    if strata_set and not re.fullmatch(r"([A-Za-z0-9_.-]{1,48}=[A-Za-z0-9_.,:-]{1,48} ?){1,12}", strata_set):
+        raise SystemExit(f"cloud.everyday_local.strata_set is {strata_set!r}: name=value pairs")
     return {"model": model, "build": build, "served": served, "gpu": gpu, "context": context,
-            "parallel": parallel, "roles": roles, "family": str(conf.get("family") or "").strip()}
+            "parallel": parallel, "roles": roles, "family": str(conf.get("family") or "").strip(),
+            "effort": effort, "sampling": dict(sampling), "strata_set": strata_set}
 
 
 def derive_everyday_local_key(shared_secret: str) -> str:
@@ -1521,6 +1545,7 @@ def write_everyday_local(target, cfg: dict, cfgroot: str, secrets: dict, out) ->
         f"GPU={conf['gpu']}",
         f"CONTEXT={conf['context']}",
         f"PARALLEL={conf['parallel']}",
+        f"STRATA_SET={conf['strata_set']}",
         "KV=int8",
         f"IMAGE={EVERYDAY_LOCAL_IMAGE}",
         f"CONTAINER={EVERYDAY_LOCAL_CONTAINER}",
@@ -5319,11 +5344,16 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
     # nothing runs any more.
     local = everyday_local(cfg)
     if local:
-        doc.setdefault("providers", {})[EVERYDAY_LOCAL_PROVIDER] = {
-            "apiKey": "${EVERYDAY_LOCAL_API_KEY}",
-            "apiBase": f"http://{EVERYDAY_LOCAL_CONTAINER}:{EVERYDAY_LOCAL_PORT}/v1"}
+        provider = {"apiKey": "${EVERYDAY_LOCAL_API_KEY}",
+                    "apiBase": f"http://{EVERYDAY_LOCAL_CONTAINER}:{EVERYDAY_LOCAL_PORT}/v1"}
+        if local["sampling"]:
+            # Sent over the assistant's own temperature (0.1, near-greedy):
+            # Qwen4 loops on that and wants its card's sampling (2026-12-07).
+            provider["extraBody"] = local["sampling"]
+        doc.setdefault("providers", {})[EVERYDAY_LOCAL_PROVIDER] = provider
         defaults["localFirst"] = {"provider": EVERYDAY_LOCAL_PROVIDER, "model": local["served"],
-                                  "roles": local["roles"], "contextWindowTokens": local["context"]}
+                                  "roles": local["roles"], "contextWindowTokens": local["context"],
+                                  "reasoningEffort": local["effort"]}
     else:
         (doc.get("providers") or {}).pop(EVERYDAY_LOCAL_PROVIDER, None)
         defaults.pop("localFirst", None)

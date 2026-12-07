@@ -80,5 +80,45 @@ f = Fake(None, up=True); f.install()
 E.step(0.0, 6000.0)
 check("the Studio not answering: left as it is, neither started nor stopped", f.calls == [], f.calls)
 
+# start(): what the container is given.
+import subprocess as _sp
+import tempfile as _tf
+import os as _os
+import shutil as _shutil
+_runs = []
+_real = _sp.run
+_env_before = dict(_os.environ)
+# A fresh copy: the checks above replaced start() with a fake.
+E = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(E)
+_sp.run = lambda argv, **k: _runs.append(argv) or _sp.CompletedProcess(argv, 0, "", "")
+try:
+    _folder = _tf.mkdtemp(prefix="UD-Q4_K_XL-")
+    E.ENV.update({"MODEL": _folder, "API_KEY": "k", "IMAGE": "img", "BUILD": "UD-Q4_K_XL",
+                  "STRATA_SET": "prompt-cache-every=4096 prompt-cache-tail=1"})
+    E.start()
+    _argv = next(a for a in _runs if a[:3] == ["docker", "run", "-d"])
+    check("a folder of GGUF files is mounted whole, as the model path",
+          f"{_folder}:/models:ro" in _argv and "MODEL_PATH=/models" in _argv, _argv)
+    check("  with the engine settings and the build it is named by",
+          "STRATA_SET=prompt-cache-every=4096 prompt-cache-tail=1" in _argv and "MODEL=UD-Q4_K_XL" in _argv, _argv)
+    _runs.clear()
+    _pack = _folder + "/Qwen4-35B-A3B-Compact.strata"
+    open(_pack, "w").close()
+    E.ENV.update({"MODEL": _pack}); E.ENV.pop("STRATA_SET")
+    E.start()
+    _argv = next(a for a in _runs if a[:3] == ["docker", "run", "-d"])
+    check("a .strata pack is still mounted as one file", f"MODEL_PATH=/models/Qwen4-35B-A3B-Compact.strata" in _argv
+          and not any(str(x).startswith("STRATA_SET=") for x in _argv), _argv)
+    _runs.clear()
+    E.ENV.update({"MODEL": _folder + "/nope"})
+    E.start()
+    check("a model that is not there is not started (docker would make an empty folder there)",
+          not any(a[:3] == ["docker", "run", "-d"] for a in _runs), _runs)
+finally:
+    _sp.run = _real
+    _os.environ.clear(); _os.environ.update(_env_before)
+    _shutil.rmtree(_folder, ignore_errors=True)
+
 print("\nall checks passed" if not failures else f"\n{failures} check(s) failed")
 sys.exit(1 if failures else 0)
