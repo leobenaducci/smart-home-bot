@@ -121,7 +121,11 @@ TOOLS = [
             "person told you -- never a guess from a backend's label. What is set here wins over "
             "every backend's name and room for good. To tell which lamp is which before asking, "
             "`set` it with action `identify`. A bare LAN bulb that `find` with `unresolved` says is "
-            "`likely` the same as a named light: ask the person, then pass `same_as`."),
+            "`likely` the same as a named light: ask the person, then pass `same_as`. When it is "
+            "`likely` one of several (`one_of`), `match: true` finds which: it dims each one a "
+            "moment through Home Assistant and watches the bulb follow, then makes the two records "
+            "one. Only while the bulb is on -- it never switches a light on or off; ask the person "
+            "first, since the lights dip for a few seconds."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -134,6 +138,8 @@ TOOLS = [
                 "same_as": {"type": "string", "description": "Another device that is the same "
                             "physical one (a `likely.same_as` from `find`, once the person agreed): "
                             "the two records become one"},
+                "match": {"type": "boolean", "description": "Find which named light this bare LAN "
+                          "bulb is, by dimming the candidates one at a time; a match merges them"},
             },
             "required": ["device"],
             "additionalProperties": False,
@@ -249,6 +255,8 @@ class McpServer:
             return self.find(**{k: args.get(k) for k in ("query", "room", "kind", "floor", "near",
                                                             "unresolved")})
         if name == "label":
+            if args.get("match"):
+                return await self.match(args.get("device"))
             return self.label(**{k: args.get(k) for k in ("device", "name", "room", "aliases", "ignore",
                                                           "same_as")})
         if name == "rooms":
@@ -293,6 +301,7 @@ class McpServer:
         out = {"one_of": [name(i) for i in p["one_of"]]}
         if p.get("room"):
             out["room"] = p["room"]
+        out["confirm"] = "while it is on, `label` with `match: true` finds which (ask the person first)"
         return out
 
     def label(self, device=None, name=None, room=None, aliases=None, ignore=None, same_as=None) -> dict:
@@ -324,6 +333,21 @@ class McpServer:
             raise control.ActionError(str(exc)) from exc
         after = self.app.device_view(self.app.registry.devices[view["id"]])
         return {"device": {**self._brief(after, self._places()), "status": after["status"]}}
+
+    async def match(self, device=None) -> dict:
+        """`label` with `match`: which named light a bare LAN bulb is, found by
+        watching it follow; a match merges the two records."""
+        views = [d for d in self._views() if d.get("status") == "active"]
+        view = control.resolve_in(views, device or "")
+        found = await self.app.match_bulb(view["id"])
+        if not found["match"]:
+            out = {"match": None, "tried": found["tried"],
+                   "note": "the bulb followed none of them: it is another light, or one that was off"}
+            if found.get("skipped"):
+                out["skipped"] = found["skipped"]
+            return out
+        named = next(v for v in self._views() if v["id"] == found["match"])
+        return self._merge(view, named)
 
     def _merge(self, a: dict, b: dict) -> dict:
         """Two records of one bulb become one: the LAN-only record goes into
@@ -360,12 +384,18 @@ class McpServer:
         if floor:
             plan = places.find_floor(floor)
             active = [d for d in active if (places.plan_of(d) or {}).get("id") == plan["id"]]
+        empty_room = None
         if room:
+            # The plans' rooms too: "Baño Oficina", drawn but with nothing in
+            # it yet, was "no room called" and the model asked again room by
+            # room, five calls for one question (2026-12-06).
             try:
-                room = control.match_room(views, room)
+                room = control.match_room(self._known_rooms(views, places), room)
             except control.ActionError as exc:
-                return {"devices": [], "note": str(exc)}
+                return {"devices": [], "note": f"{exc}. `rooms` shows every room and its devices in one call"}
             active = [d for d in active if control.fold(d["room"]) == control.fold(room)]
+            if not any(control.fold(d["room"]) == control.fold(room) for d in views if d["status"] == "active"):
+                empty_room = room
         if kind:
             active = [d for d in active if d["kind"] == kind]
         if query:
@@ -393,7 +423,15 @@ class McpServer:
                                   "note": "found by a scan; accept them on the Devices page to use them"}
         if not active and not (query or room or kind or floor or near):
             out["note"] = "No accepted devices yet: someone has to accept them on the Devices page."
+        if empty_room:
+            out["note"] = (f"{empty_room} is on the plan, but no device has been put in it yet. "
+                           "`find` with `unresolved` lists the devices with no room; `label` gives one a room.")
         return out
+
+    def _known_rooms(self, views: list[dict], places: Places) -> list[dict]:
+        """Every room a person may name: the plans' first, then the devices'."""
+        known = [{"room": r["name"]} for p in places.plans.values() for r in p.get("rooms", [])]
+        return known + [{"room": d["room"]} for d in views if d.get("room")]
 
     def rooms(self, room=None, floor=None) -> dict:
         views = self._views()
@@ -508,7 +546,9 @@ class McpServer:
             targets = [control.resolve(views, device)]
         elif room or floor:
             if room:
-                targets = control.in_room(views, room, kind)
+                known = self._known_rooms(views, self._places())
+                targets = control.in_room(views, room, kind, rooms=known)
+                room = control.match_room(known, room)          # named as the house spells it
             else:
                 targets = [d for d in views if d.get("status") == "active" and not d.get("missing")
                            and d.get("kind") in ((kind,) if kind else control.ROOM_DEFAULT_KINDS)]

@@ -102,3 +102,99 @@ def test_find_unresolved_says_likely_and_label_same_as_merges(tmp_path):
     assert w_id not in reg.devices
     assert {r["backend"] for r in reg.devices[n_id]["routes"]} == {"ha", "wiz"}
     assert app.pairing.pairs == {}
+
+
+# --- telling look-alikes apart: `label` with `match` ---------------------------------
+
+class DimmingHA:
+    """Two lamps in one room; `follows` is the one whose bulb is the LAN bulb."""
+    status = "connected"
+
+    def __init__(self, wiz, follows, states):
+        self.wiz, self.follows, self.states, self.calls = wiz, follows, states, []
+
+    def state_of(self, eid):
+        return self.states.get(eid)
+
+    async def call_service(self, domain, service, entity_id, data):
+        self.calls.append((service, entity_id, data))
+        assert service == "turn_on" and set(data) == {"brightness_pct"}   # never on or off
+        self.states[entity_id]["attributes"]["brightness"] = round(data["brightness_pct"] * 255 / 100)
+        if entity_id == self.follows:
+            self.wiz.pilot["dimming"] = data["brightness_pct"]
+
+
+class FakeWiz:
+    status = "running"
+
+    def __init__(self, mac, on=True):
+        self.pilot = {"mac": mac, "state": on, "dimming": 60}
+        self.bulbs = {mac: {"ip": "192.0.2.9", "pilot": self.pilot}}
+
+    async def request(self, ip, method, params=None, tries=3, timeout=0.7):
+        return {"result": dict(self.pilot)}
+
+    def state_of(self, mac):
+        from home_devices.wiz import pilot_state
+        return pilot_state(self.pilot)
+
+
+def match_setup(tmp_path, follows, bulb_on=True, lamps_on=True):
+    reg = Registry(tmp_path / "devices.json", accept="all")
+    reg.observe("ha", [Candidate(key=f"ha:device:{n}", backend="ha", name=f"Luz {n.title()}", kind="light",
+                                 area="Pieza", entities=[{"entity_id": f"light.{n}", "domain": "light", "name": "x"}])
+                       for n in ("tomi", "mora")])
+    reg.observe("wiz", [Candidate(key="wiz:b0c1d2e3c1d2", backend="wiz", name="WiZ bulb C1D2", kind="light",
+                                  entities=[{"mac": "b0c1d2e3c1d2", "ip": "", "domain": "light"}])])
+    wiz = FakeWiz("b0c1d2e3c1d2", on=bulb_on)
+    lit = {"state": "on" if lamps_on else "off", "attributes": {"brightness": 153} if lamps_on else {}}
+    ha = DimmingHA(wiz, follows, {f"light.{n}": json.loads(json.dumps(lit)) for n in ("tomi", "mora")})
+    app = App(reg, ha, "s", mcp_token="t", wiz=wiz)
+    app.MATCH_STEP_S = 0.01
+    app.MATCH_WAIT_S = 0.05
+    lan, named = app.pairing_sides()
+    (w_id,) = list(lan)
+    app.pairing.pairs = {f"{w_id}|{n}": {"together": 6, "apart": 0} for n in named}
+    return reg, ha, app, w_id
+
+
+def call_tool(app, name, args):
+    async def go():
+        async with TestClient(TestServer(app.build())) as c:
+            r = await c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                           "params": {"name": name, "arguments": args}},
+                             headers={"Authorization": "Bearer t"})
+            res = (await r.json())["result"]
+            return json.loads(res["content"][0]["text"]), res.get("isError", False)
+    return asyncio.run(go())
+
+
+def test_match_dims_each_lookalike_and_merges_the_one_the_bulb_follows(tmp_path):
+    reg, ha, app, w_id = match_setup(tmp_path, follows="light.tomi")
+    out, _ = call_tool(app, "find", {"unresolved": True})
+    bulb = next(d for d in out["devices"] if d["id"] == w_id)
+    assert bulb["likely"]["room"] == "Pieza" and "match" in bulb["likely"]["confirm"]
+    out, err = call_tool(app, "label", {"device": w_id, "match": True})
+    assert not err and out["merged"] == "WiZ bulb C1D2" and out["into"]["name"] == "Luz Tomi"
+    assert w_id not in reg.devices
+    # Every lamp it dimmed is back where it was, and nothing was switched.
+    assert all(s["attributes"]["brightness"] == 153 for s in ha.states.values())
+    assert ha.calls[-1] == ("turn_on", ha.calls[-2][1], {"brightness_pct": 60})
+
+
+def test_match_that_nothing_follows_merges_nothing(tmp_path):
+    reg, ha, app, w_id = match_setup(tmp_path, follows="light.nobody")
+    out, err = call_tool(app, "label", {"device": w_id, "match": True})
+    assert not err and out["match"] is None and sorted(out["tried"]) == ["Luz Mora", "Luz Tomi"]
+    assert w_id in reg.devices
+    assert all(s["attributes"]["brightness"] == 153 for s in ha.states.values())
+
+
+def test_match_never_touches_a_light_that_is_off(tmp_path):
+    reg, ha, app, w_id = match_setup(tmp_path, follows="light.tomi", bulb_on=False)
+    out, err = call_tool(app, "label", {"device": w_id, "match": True})
+    assert err and "never switches a light on" in out["error"]
+    reg, ha2, app, w_id = match_setup(tmp_path / "b", follows="light.tomi", lamps_on=False)
+    out, err = call_tool(app, "label", {"device": w_id, "match": True})
+    assert not err and out["match"] is None and out["skipped"] == {"Luz Tomi": "off", "Luz Mora": "off"}
+    assert ha.calls == [] and ha2.calls == []
