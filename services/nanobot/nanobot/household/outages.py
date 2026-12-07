@@ -117,6 +117,7 @@ def outage_shaped(response: LLMResponse) -> bool:
     """An error that says the model is unavailable, not that the request was wrong."""
     return (response.finish_reason == "error" and FallbackProvider._should_fallback(response)
             and response.error_kind not in ("authentication", "oauth_auth_required")
+            and response.error_code != "first_output_timeout"
             and not request_shaped(response))
 
 

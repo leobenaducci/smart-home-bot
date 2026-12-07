@@ -308,6 +308,30 @@ check("  and a model Ollama does not have is said so", OH.ollama_blob("nope:1") 
 check("  a hf: model lands in the stack's models directory",
       str(OH.model_path(_lc["steps"])[0]).startswith(OI.MODELS_DIR + "/hf/prism-ml/"))
 
+print("\na setup's drafter and picture reader are downloaded with it")
+_fetched, _calls2 = [], []
+_hf_models = pathlib.Path(tempfile.mkdtemp())
+_saved = (OI.MODELS_DIR, OH.fetch_hf, OH.install_build, OH.desired_llamacpp_unit, OH._sudo, OH.plan,
+          OH.llamacpp_ready)
+OH.llamacpp_ready = lambda inst, wait_s=0: ""
+OI.MODELS_DIR = str(_hf_models)
+OH.fetch_hf = lambda inst, dest, spec=None: _fetched.append(spec or inst["model"]) or ""
+OH.install_build = lambda inst: None
+OH.desired_llamacpp_unit = lambda inst, minors: ("[Unit]\n", "")
+OH._sudo = lambda argv, data=None: _calls2.append(argv)
+_dset = json.loads(json.dumps(LC_SET))
+_dset["cloud"]["ollama"]["setups"] = [{"id": "d", "model": "hf:o/r/m.gguf", "engine": "llamacpp",
+                                        "draft": "hf:o/r/mtp.gguf", "mmproj": "hf:o/r/mmproj.gguf"}]
+_dset.setdefault("assistant", {}).setdefault("models", {})["everyday"] = "ollama-d:m"
+_dinst = [i for i in OI.instances(_dset) if i["id"] == "d"]
+if _dinst:
+    OH.plan = lambda cfg, inv: [{"id": "d", "unit": _dinst[0]["unit"]}]
+    OH.do_apply(_dset, {"gpus": []}, [{"id": "d", "unit": _dinst[0]["unit"], "changes": ["new"]}], yes=True)
+check("  the model, its drafter and its picture reader are all fetched",
+      sorted(_fetched) == ["hf:o/r/m.gguf", "hf:o/r/mmproj.gguf", "hf:o/r/mtp.gguf"], _fetched)
+(OI.MODELS_DIR, OH.fetch_hf, OH.install_build, OH.desired_llamacpp_unit, OH._sudo, OH.plan,
+ OH.llamacpp_ready) = _saved
+
 print("\nthe llama.cpp builds")
 import llamacpp as LC  # noqa: E402
 _script = LC.build_script("prism", "86", 1000, 1000)

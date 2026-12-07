@@ -82,3 +82,30 @@ async def test_a_local_server_may_take_longer(monkeypatch):
     p = _provider(monkeypatch, "http://127.0.0.1:11438/v1", _Stream(chunks, 0.07))
     r, _ = await _ask(p)
     assert r.finish_reason == "stop" and r.content == "ok", r
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("base", ["http://everyday-local:8080/v1", "http://llm.home:8080/v1"])
+async def test_a_server_named_on_the_household_network_may_take_longer(monkeypatch, base):
+    """2026-12-06 review: the house's own model is reached by a container name,
+    which the address rule did not count as local."""
+    p = _provider(monkeypatch, base, _Stream([_chunk()] * 15 + [_chunk("hola", "stop")], 0.05))
+    r, took = await _ask(p)
+    assert r.finish_reason != "error" and took > 0.5, (r, took)
+
+
+def test_a_reasoning_request_gets_a_longer_deadline(monkeypatch):
+    from nanobot.providers import openai_compat_provider as P
+    monkeypatch.setenv("NANOBOT_FIRST_OUTPUT_TIMEOUT_S", "30")
+    assert P._first_output_timeout_s(None) == 30
+    assert P._first_output_timeout_s("none") == 30
+    assert P._first_output_timeout_s("high") == P._FIRST_OUTPUT_REASONING_S
+
+
+@pytest.mark.asyncio
+async def test_a_missed_deadline_takes_the_fallback_but_is_not_an_outage(monkeypatch):
+    from nanobot.household import outages
+    p = _provider(monkeypatch, "https://gateway.example/v1", _Stream([_chunk()] * 50, 0.05))
+    r, _ = await _ask(p)
+    assert r.error_code == "first_output_timeout"
+    assert outages.FallbackProvider._should_fallback(r) and not outages.outage_shaped(r)

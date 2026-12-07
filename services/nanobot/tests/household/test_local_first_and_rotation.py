@@ -302,6 +302,10 @@ async def test_spawn_gives_pi_the_local_model_and_a_rescue_never_goes_local(monk
                                session_key="websocket:homeweb:999000111:2026-12-05")
     assert seen[0] == ("qwen4-35b-a3b-compact", True)       # pi may take it
     assert seen[1][0] != "qwen4-35b-a3b-compact"
+    # Work judged complex goes to the powerful model, never local first.
+    await loop.subagents.spawn("compará los dos contratos", runtime=_parent(), complex=True,
+                               session_key="websocket:homeweb:999000111:2026-12-05")
+    assert seen[2][0] != "qwen4-35b-a3b-compact"
 
 
 def _record(runtime):
@@ -420,3 +424,19 @@ def test_claude_behind_an_openai_gateway_gets_no_message_names():
             {"role": "tool", "tool_call_id": "call_1", "name": "read_file", "content": "x"}]
     assert all("name" not in m for m in p._sanitize_messages(msgs, "claude-haiku-5-5"))
     assert any(m.get("name") == "read_file" for m in p._sanitize_messages(msgs, "gpt-6-luna"))
+
+
+def test_a_rescue_on_any_powerful_arm_gets_the_powerful_budget():
+    """2026-12-06 review: only the first arm counted as strong."""
+    from types import SimpleNamespace
+
+    from nanobot.household import subagents as S
+
+    arm = lambda m: SimpleNamespace(model=m, provider=None)  # noqa: E731
+    cfg = SimpleNamespace(agents=SimpleNamespace(defaults=SimpleNamespace(
+        subagent_model_powerful=None, model_powerful="sonnet",
+        model_rotation={"powerful": [arm("sonnet"), arm("sol")]},
+        routing=SimpleNamespace(complex_iterations=60, everyday_iterations=20, mode="active",
+                                max_escalations_per_turn=1, escalate_on=["error"]))))
+    assert S.iteration_budget("sol", cfg) == 60 and S.iteration_budget("haiku", cfg) == 20
+    assert not S.should_escalate("error", "sol", cfg) and S.should_escalate("error", "haiku", cfg)

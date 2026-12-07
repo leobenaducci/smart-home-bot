@@ -2416,5 +2416,8 @@
   "devices.locate_room_right": "lo reconoce el {pct}% de las veces",
   "devices.locate_needs_walk": "falta un recorrido más para evaluarlo",
   "devices.locate_confused": "lo confunde con {other}",
-  "devices.locate_gps": "GPS ±{m} m"
+  "devices.locate_gps": "GPS ±{m} m",
+  "geo.ring_admin_only": "Solo un administrador puede hacer sonar el teléfono de otra persona",
+  "geo.find_admin_only": "Solo un administrador puede buscar el teléfono de otra persona",
+  "geo.no_notifications": "Esa persona no tiene notificaciones configuradas"
 }

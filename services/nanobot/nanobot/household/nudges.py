@@ -7,7 +7,6 @@ against list items nobody asked for. Applied by ``HouseholdNudgeHook``.
 
 from __future__ import annotations
 
-import json
 import re
 import unicodedata
 from typing import Any
@@ -236,31 +235,6 @@ def progress_note_error(tool_name: str, arguments: dict[str, Any], counts: dict[
         "in this turn and every one reached the person's phone. Send no more of them: "
         "make the call that does the next step, or end the turn with your final answer "
         "-- and if something is not working, say what in that answer."
-    )
-
-
-def duplicate_message_error(tool_name: str, arguments: dict[str, Any], sent: set[str]) -> str | None:
-    """Refuse a message identical to one this turn already sent.
-
-    A design turn ended by sending its closing message about twenty times,
-    each one delivered, until the repeat guard cut it at the eighth identical
-    call (2026-12-05). The same words twice in one turn are never news."""
-    if tool_name != "message":
-        return None
-    args = arguments or {}
-    text = " ".join(str(args.get("content") or "").split()).casefold()
-    if not text:
-        return None
-    # The same words to another chat, or with another file, are another message.
-    key = json.dumps([text, str(args.get("channel") or ""), str(args.get("chat_id") or ""),
-                      sorted(map(str, args.get("media") or []))])
-    if key not in sent:
-        sent.add(key)
-        return None
-    logger.warning("Refused a repeated message in one turn: {!r}", text[:80])
-    return (
-        "Error: not sent. This exact message was already sent in this turn and reached "
-        "the person. Do not send it again: if the work is done, end the turn now."
     )
 
 

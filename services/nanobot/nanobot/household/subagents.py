@@ -84,6 +84,20 @@ def _rescue_model(config: Any = None) -> str | None:
     return _rescue(cfg)[0] if cfg is not None else None
 
 
+def _strong_models(config: Any = None) -> set[str]:
+    """Every model a rescue can run on: the powerful sub-agent tier, the
+    powerful role and each arm it rotates over. Comparing a run's model with
+    the first arm alone gave a rescue on the second arm the everyday budget
+    and no "powerful" mark (2026-12-06 review)."""
+    cfg = config or RUNTIME.config
+    if cfg is None:
+        return set()
+    d = cfg.agents.defaults
+    arms = (getattr(d, "model_rotation", None) or {}).get("powerful") or []
+    return {m for m in (d.subagent_model_powerful, d.model_powerful,
+                        *(getattr(a, "model", "") for a in arms)) if m}
+
+
 def subagent_runtime(parent: Any, *, complex: bool = False, rescue: bool = False,  # noqa: A002
                      config: Any = None, session_key: str | None = None) -> Any:
     """The runtime a household sub-agent runs on, or *parent* when none is set.
@@ -299,9 +313,9 @@ def should_escalate(stop_reason: str | None, model: str | None, config: Any = No
     if cfg is None or not stop_reason:
         return False
     r = cfg.agents.defaults.routing
-    strong = _rescue(cfg)[0]
+    strong = _strong_models(cfg)
     return (r.mode == "active" and r.max_escalations_per_turn > 0 and bool(strong)
-            and model != strong and stop_reason in set(r.escalate_on))
+            and model not in strong and stop_reason in set(r.escalate_on))
 
 
 def max_runtime_s() -> float:
@@ -357,8 +371,7 @@ def iteration_budget(model: str | None, config: Any = None) -> int | None:
     if cfg is None:
         return None
     r = cfg.agents.defaults.routing
-    strong = _powerful_model(cfg) or _rescue(cfg)[0]
-    return r.complex_iterations if strong and model == strong else r.everyday_iterations
+    return r.complex_iterations if model in _strong_models(cfg) else r.everyday_iterations
 
 
 class HouseholdSubagentManager(SubagentManager):
@@ -397,7 +410,11 @@ class HouseholdSubagentManager(SubagentManager):
         if not complex and not rescue:
             complex = await classify_complex(self.household_loop, task)  # noqa: A001
         runtime = subagent_runtime(runtime, complex=complex, rescue=rescue, session_key=session_key)
-        if not rescue:
+        # Local first is for the everyday share of the work, never for what
+        # was judged complex: that goes to the powerful model it was given,
+        # and a failed local run retried on the cheap cloud model would have
+        # put it two steps away from it (2026-12-06 review).
+        if not rescue and not complex:
             local = await local_subagent_runtime(self.household_loop, runtime)
             if local is not None:
                 # pi takes it (the harness the local model is for), straight to
@@ -545,7 +562,7 @@ class HouseholdSubagentManager(SubagentManager):
 
         task_panel.post(record.origin.get("chat_id"), "start", record.status.task_id,
                         record.status.label, powerful=getattr(record.runtime, "model", None)
-                        in {_powerful_model(), _rescue_model()} - {None})
+                        in _strong_models())
         if _HARNESS_OK.get() and record.announce:
             local = _on_local_model(record.runtime)
             endpoint = local_endpoint() if local else harness_endpoint(record.runtime)

@@ -115,8 +115,11 @@ def report_usage(session_key: str | None, model: str | None,
     if not usage:
         return
     base, user, token = _homeweb()
-    if not (base and user and token):
-        return  # an instance with no HomeCore (the voice one) simply does not report
+    # A member's instance reports with its login and proxy token, the house
+    # one with its service token (_post). The early return checked only the
+    # first, so the house never reported and its spend limit never moved.
+    if not (base and ((user and token) or os.environ.get("HOMECORE_SERVICE_TOKEN"))):
+        return  # an instance with no HomeCore simply does not report
     names = list(tools_used) if isinstance(tools_used, (list, tuple)) else []
     payload = {
         "session_key": session_key or "",

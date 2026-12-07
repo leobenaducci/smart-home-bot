@@ -2414,5 +2414,8 @@
   "devices.locate_room_right": "recognised {pct}% of the time",
   "devices.locate_needs_walk": "one more walk to grade it",
   "devices.locate_confused": "mixed up with {other}",
-  "devices.locate_gps": "GPS ±{m} m"
+  "devices.locate_gps": "GPS ±{m} m",
+  "geo.ring_admin_only": "Only an admin can make someone else's phone ring",
+  "geo.find_admin_only": "Only an admin can look for someone else's phone",
+  "geo.no_notifications": "That person has no notifications set up"
 }

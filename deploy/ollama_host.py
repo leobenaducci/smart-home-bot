@@ -594,6 +594,18 @@ def do_apply(cfg: dict, inv: dict, rows: list[dict], yes: bool) -> int:
                     print(f"  {unit}: {why}")
                     r["skip"] = True
                     continue
+            # The drafter and picture reader too: the unit names their paths,
+            # and one never downloaded is a server that does not start.
+            why = ""
+            for key, extra in extra_files(inst).items():
+                if not extra.exists() and OI.HF_RE.fullmatch(inst[key]):
+                    why = fetch_hf(inst, extra, spec=inst[key])
+                    if why:
+                        break
+            if why:
+                print(f"  {unit}: {why}")
+                r["skip"] = True
+                continue
             install_build(inst)
             text, why = desired_llamacpp_unit(inst, minors)
             if why:

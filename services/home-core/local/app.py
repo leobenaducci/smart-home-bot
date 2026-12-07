@@ -6891,7 +6891,6 @@ def _turn_launch(username, day, conv, space, msg_content, api, nanobot_id,
         daemon=True,
     ).start()
     return turn
-    return turn
 
 
 @app.route('/chat/send', methods=['POST'])
@@ -18387,9 +18386,9 @@ def geo_ring():
     data = request.get_json(silent=True) or {}
     target = (_resolve_assignee(data.get('user')) if data.get('user') else me) or me
     if target != me and not _tasks_is_admin(me):
-        return jsonify(error='Solo un administrador puede hacer sonar otro telefono'), 403
+        return jsonify(error=t('geo.ring_admin_only')), 403
     if not _ntfy_topic(target):
-        return jsonify(error='Esa persona no tiene notificaciones configuradas'), 503
+        return jsonify(error=t('geo.no_notifications')), 503
     try:
         seconds = int(data.get('seconds') or GEO_RING_DEFAULT_S)
     except (TypeError, ValueError):
@@ -18412,7 +18411,7 @@ def geo_ring_stop():
     data = request.get_json(silent=True) or {}
     target = (_resolve_assignee(data.get('user')) if data.get('user') else me) or me
     if target != me and not _tasks_is_admin(me):
-        return jsonify(error='Solo un administrador puede hacer sonar otro telefono'), 403
+        return jsonify(error=t('geo.ring_admin_only')), 403
     _geo_push_control(target, 'ring_phone_stop')
     return jsonify(ok=True, user=target)
 
@@ -18484,9 +18483,9 @@ def geo_find_phone():
     data = request.get_json(silent=True) or {}
     target = (_resolve_assignee(data.get('user')) if data.get('user') else me) or me
     if target != me and not _tasks_is_admin(me):
-        return jsonify(error='Solo un administrador puede buscar el telefono de otra persona'), 403
+        return jsonify(error=t('geo.find_admin_only')), 403
     if not _ntfy_topic(target):
-        return jsonify(error='Esa persona no tiene notificaciones configuradas'), 503
+        return jsonify(error=t('geo.no_notifications')), 503
     # The same question again while a search runs is the same search. Alfred's
     # shell hands a call this slow to the background after a couple of
     # seconds, and the model, seeing no answer yet, asked twice more: three
@@ -21220,7 +21219,10 @@ def _usage_free(provider, model):
     which is what NULL says, and why 9,000 local turns used to read as
     unpriced (2026-12-06)."""
     p = str(provider or '').lower()
-    return (p.startswith(('ollama', 'llamacpp', 'everyday_local', 'programmer_local'))
+    # ollama.com is billed: `ollama_cloud` shares the prefix with the house's
+    # own Ollama servers and is the one that is not free.
+    return ((p.startswith(('ollama', 'llamacpp', 'everyday_local', 'programmer_local'))
+             and p != 'ollama_cloud')
             or p == 'nanogpt' or str(model or '').startswith('/'))
 
 

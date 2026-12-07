@@ -162,7 +162,6 @@ class HouseholdNudgeHook(AgentHook):
     - a list item nobody in the conversation named is refused;
     - past three progress-only ``message`` calls in a turn, more are refused,
       and three refused ones end it as stuck;
-    - a ``message`` identical to one already sent this turn is refused;
     - the same call (every no-op exec counts as one) made
       ``_REPEATED_TOOL_CALL_LIMIT`` times is refused with an instruction to
       answer, and a further call ends the turn on an honest sentence.
@@ -177,7 +176,6 @@ class HouseholdNudgeHook(AgentHook):
         self._exec_counts: dict[str, int] = {}
         self._note_counts: dict[str, int] = {}
         self._call_counts: dict[tuple[str, str], int] = {}
-        self._sent_messages: set[str] = set()
         self._stuck = False
         self.stop_reason: str | None = None
 
@@ -220,8 +218,6 @@ class HouseholdNudgeHook(AgentHook):
                 nudges.progress_note_error(tc.name, tc.arguments or {}, self._note_counts)
             ) or (
                 nudges.unrequested_list_item_error(tc.name, tc.arguments or {}, context.messages)
-            ) or (
-                nudges.duplicate_message_error(tc.name, tc.arguments or {}, self._sent_messages)
             )
             # Notes that keep coming after being refused are a loop, whatever
             # each one says.

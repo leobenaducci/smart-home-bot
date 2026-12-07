@@ -260,9 +260,33 @@ def _chunk_has_output(chunk: Any) -> bool:
     return False
 
 
-def _first_output_timeout_s() -> float:
+def _first_output_timeout_s(reasoning_effort: str | None = None) -> float:
     value = _float_env("NANOBOT_FIRST_OUTPUT_TIMEOUT_S", _FIRST_OUTPUT_TIMEOUT_S)
-    return value if value > 0 else 0.0
+    if value <= 0:
+        return 0.0
+    # A model asked to reason may think in silence -- some gateways stream no
+    # reasoning at all -- for longer than a plain answer takes to start.
+    if str(reasoning_effort or "").lower() not in ("", "none", "off", "minimal"):
+        value = max(value, _FIRST_OUTPUT_REASONING_S)
+    return value
+
+
+# Hosts on the household's own network that the address rule above does not
+# see: a container name (`everyday-local`) or a name from `dns:` (`*.home`).
+# The first-output deadline is for remote gateways only.
+_LAN_SUFFIXES = (".local", ".lan", ".home", ".internal")
+_FIRST_OUTPUT_REASONING_S = 150.0
+
+
+def _lan_host(api_base: str | None) -> bool:
+    if not api_base:
+        return False
+    raw = api_base.strip().lower()
+    try:
+        host = urlparse(raw if "://" in raw else f"//{raw}").hostname or ""
+    except ValueError:
+        return False
+    return bool(host) and ("." not in host or host.endswith(_LAN_SUFFIXES))
 
 
 def _float_env(name: str, default: float) -> float:
@@ -1810,7 +1834,8 @@ class OpenAICompatProvider(LLMProvider):
             kwargs["timeout"] = idle_timeout_s
             kwargs["stream_options"] = {"include_usage": True}
             # household: the first-output deadline (see _first_output_timeout_s)
-            first_s = 0.0 if self._is_local else _first_output_timeout_s()
+            first_s = (0.0 if self._is_local or _lan_host(self._effective_base)
+                       else _first_output_timeout_s(reasoning_effort))
             if first_s >= idle_timeout_s:
                 first_s = 0.0   # the idle timeout is already the stricter one
             first_by = time.monotonic() + first_s if first_s else None
@@ -1927,6 +1952,9 @@ class OpenAICompatProvider(LLMProvider):
                 content=f"Error calling LLM: no output within {e.seconds:g} seconds",
                 finish_reason="error",
                 error_kind="timeout",
+                # The turn takes the fallback, but one slow start is not the
+                # model being down for the whole house (outages.outage_shaped).
+                error_code="first_output_timeout",
             )
         except asyncio.TimeoutError:
             return LLMResponse(
