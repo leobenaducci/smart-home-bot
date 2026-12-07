@@ -43,6 +43,7 @@ select.merge { font:inherit; font-size:13px; max-width:11em; padding:3px 4px; bo
 .tab { border-radius:99px; }
 .tab.current { background:var(--fg); color:var(--bg); border-color:var(--fg); }
 .tab.add { color:var(--muted); border-style:dashed; }
+.page-tabs { padding:10px 16px 0; margin:0; }
 #plan-stage { position:relative; height:min(62vh, 640px); min-height:280px; background:var(--card);
   border:1px solid var(--line); border-radius:10px; overflow:hidden; touch-action:none; cursor:grab; }
 #plan-stage.editing { outline:2px dashed var(--accent); outline-offset:-2px; }
@@ -73,3 +74,93 @@ select.merge { font:inherit; font-size:13px; max-width:11em; padding:3px 4px; bo
   background:var(--card); border:1px solid var(--line); border-radius:10px; box-shadow:0 4px 12px rgba(0,0,0,.15); }
 .menu-items button { white-space:nowrap; text-align:left; }
 #plan-section > .hint { margin-top:6px; font-size:13px; }
+
+/* The room editor (rooms.js) */
+.rooms-bar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:6px 0; }
+.rooms-bar[hidden] { display:none; }   /* display:flex above would otherwise beat the attribute */
+.rooms-bar .spacer { flex:1; }
+.rooms-bar .hint { flex-basis:100%; margin:2px 0 0; }
+#plan-stage.rooms { outline:2px dashed var(--accent); outline-offset:-2px; }
+#plan-stage.rooms g.lines, #plan-stage.rooms g.texts, #plan-stage.rooms g.rooms,
+#plan-stage.rooms #plan-markers { display:none; }
+g.sketch .room { fill:rgba(47,111,222,.08); stroke:var(--fg); stroke-width:.05; cursor:move; }
+g.sketch .room.sel { fill:rgba(47,111,222,.22); stroke:var(--accent); }
+g.sketch .edge { stroke:var(--accent); opacity:.45; stroke-linecap:butt; cursor:move; }
+g.sketch .edge.v { cursor:ew-resize; }
+g.sketch .edge.h { cursor:ns-resize; }
+g.sketch .vertex { fill:#fff; stroke:var(--accent); stroke-width:.04; cursor:grab; }
+g.sketch .vertex.on { fill:var(--accent); }
+g.sketch .name { fill:var(--fg); pointer-events:none; user-select:none; }
+g.sketch .ref { fill:#999; opacity:.7; pointer-events:none; }
+g.sketch .ref.at-door { fill:#3b6fd6; }
+g.sketch .door { stroke:#3b6fd6; stroke-linecap:round; cursor:move; }
+g.sketch .door.sel { stroke:var(--accent); }
+g.sketch .end { fill:var(--accent); cursor:grab; }
+
+/* Tap-to-place (plan.js) and adding a device by hand (app.js) */
+.tray-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:4px 0; }
+.tray-kind { font-size:.85rem; color:var(--muted); min-width:7em; }
+.chip.picked { outline:3px solid var(--accent); }
+.marker.picked { outline:3px solid var(--accent); outline-offset:2px; }
+#plan-stage.picking { cursor:crosshair; }
+.add-device { margin:8px 0 12px; }
+.add-device form { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+.add-device input, .add-device select { padding:6px 10px; border:1px solid var(--line); border-radius:8px;
+  background:var(--card); color:var(--fg); }
+
+/* Finding a light by switching it by hand */
+.ident { margin:4px 0 10px; }
+.ident .hint { margin-top:6px; }
+.ident-list { display:flex; flex-direction:column; gap:6px; margin-top:6px; }
+.ident-hit { display:flex; align-items:center; gap:8px; padding:6px 10px; border:1px solid var(--line);
+  border-radius:10px; background:var(--card); }
+.ident-hit.latest { border-color:var(--accent); }
+.ident-hit .what { flex:1; }
+.ident-hit .when { color:var(--muted); font-size:.85rem; }
+.chip.on { background:#f3c94a33; border-color:#d9ad2b; }
+@keyframes found { 0%, 100% { box-shadow:0 0 0 0 rgba(47,111,222,.0); } 50% { box-shadow:0 0 0 8px rgba(47,111,222,.45); } }
+.marker.found, .chip.found { animation:found 1.2s ease-in-out infinite; }
+.row .icon { cursor:pointer; }
+
+/* Location: rooms from what the phone hears */
+.locate summary h2 { display:inline; }
+.loc-bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:8px 0; }
+.loc-list { display:flex; flex-direction:column; gap:6px; margin:6px 0; }
+.loc-row.loc-good { border-left:3px solid #3a9d5d; }
+.loc-row.loc-weak { border-left:3px solid #d08a2a; }
+#loc-progress { width:100%; height:8px; margin:6px 0; }
+.loc-row { display:flex; align-items:center; gap:8px; justify-content:space-between; padding:6px 10px;
+  border:1px solid var(--line); border-radius:10px; background:var(--card); }
+
+/* Outside areas on the plan (the street) */
+#plan-svg .area.street { fill:#8a8a8a; fill-opacity:.35; stroke:none; }
+#plan-svg .area-label { fill:var(--muted); font-style:italic; }
+
+/* The plan's turn button, beside Fit */
+#plan-stage .fit.turn { right:auto; left:8px; min-width:40px; }
+
+/* You are here: the lit room and its marker */
+#plan-stage .fit.here { right:auto; left:56px; min-width:40px; }
+#plan-svg polygon.here { fill:var(--accent); stroke:var(--accent); stroke-width:2; vector-effect:non-scaling-stroke; }
+#plan-svg polygon.here.high { fill-opacity:.28; }
+#plan-svg polygon.here.medium { fill-opacity:.18; stroke-dasharray:6 4; }
+#plan-svg polygon.here.low { fill-opacity:.08; stroke-dasharray:3 5; }
+.marker.you { background:var(--card); border-color:var(--accent); pointer-events:none; }
+.marker.you .label { display:block; color:var(--accent); font-weight:600; }
+.marker.you.low { opacity:.6; }
+/* The household's phones */
+.marker.person { background:var(--accent); color:var(--card); border-color:var(--card); font-weight:700;
+  font-size:15px; pointer-events:auto; cursor:default; }
+.marker.person .label { display:block; font-weight:600; }
+.marker.person.medium { opacity:.85; }
+.marker.person.stale { opacity:.45; }
+
+/* Looking for a phone */
+.find { border:1px solid var(--accent); border-radius:12px; padding:12px 14px; margin-bottom:12px; }
+.find h2 { margin:0 0 4px; }
+.find progress { width:100%; height:22px; accent-color:var(--accent); }
+.find .meter-label { font-size:18px; font-weight:600; margin:4px 0 10px; }
+.find-bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.marker.lost { background:var(--accent); border-color:var(--card); font-size:18px; pointer-events:none; z-index:3; }
+.marker.lost .label { display:block; font-weight:700; }
+.marker.lost.rough { opacity:.75; }

@@ -50,6 +50,7 @@ os.environ.update(SECRET_KEY="t" * 32, PROXY_SHARED_SECRET="p" * 32,
                   # house with no adults in it and every admin route answers
                   # 403 with "Solo administradores".
                   HOMECORE_MEMBERS="user1,user2,user4",
+                  SPEND_SOFT_USD="5", SPEND_HARD_USD="15",
                   HOMECORE_ADMIN_MEMBERS="user1,user2")
 
 USER1 = "user1"        # ADVANCED_USERS
@@ -471,6 +472,132 @@ r = db.execute('SELECT stop_reason, turn_id, latency_ms FROM token_usage '
                'ORDER BY id DESC LIMIT 1').fetchone()
 check("a report with no turn leaves latency unknown, not zero", r == ('', '', None), r)
 db.close()
+
+# --- What is priced, and what is free ----------------------------------------
+print("\nthe 2026-12 roles are priced, and the household's own card is free")
+import sqlite3  # noqa: E402
+
+
+def _stored(model, provider):
+    client.post('/chat/usage', headers=_h(), json={
+        'session_key': f'websocket:homeweb:{USER1}:{DAY}', 'model': model, 'provider': provider,
+        'usage': {'prompt_tokens': 1_000_000, 'cached_tokens': 900_000, 'completion_tokens': 10_000}})
+    con = sqlite3.connect(A.USAGE_DB_PATH)
+    v = con.execute('SELECT cost_usd FROM token_usage WHERE model = ? ORDER BY id DESC LIMIT 1',
+                    (model,)).fetchone()[0]
+    con.close()
+    return v
+
+
+for m in ('claude-haiku-5-5', 'gpt-6-luna', 'claude-sonnet-5-5', 'gpt-6-sol'):
+    check(f"{m} is priced (it was recorded unpriced for weeks)", (_stored(m, 'custom') or 0) > 0)
+check("Haiku: 100k uncached x 0.10 + 900k cached x 0.01 + 10k out x 0.50",
+      abs(_stored('claude-haiku-5-5', 'custom') - (0.01 + 0.009 + 0.005)) < 1e-9)
+check("a turn on the house's own card costs nothing, which is not 'unknown'",
+      _stored('gemma4:e4b', 'ollama_text') == 0.0)
+check("nor does a model reached by its path on disk",
+      _stored('/var/lib/home-stack/models/x.gguf', 'ollama_bolt') == 0.0)
+check("NanoGPT is a flat subscription: nothing per turn", _stored('z-ai/glm-5.3', 'nanogpt') == 0.0)
+check("an unknown paid model still says unknown", _stored('somebody/new-model', 'together') is None)
+
+con = sqlite3.connect(A.USAGE_DB_PATH)
+today = time.strftime('%Y-%m-%d')
+con.executemany(
+    "INSERT INTO token_usage (username, ts, day, scope, model, prompt_tokens, cached_tokens, "
+    "completion_tokens, provider, cost_usd) VALUES (?,?,?,?,?,?,?,?,?,NULL)",
+    [(USER1, 0, today, 'dsg', 'gpt-6-sol', 1_000_000, 0, 0, 'custom'),
+     (USER1, 0, '2020-01-01', 'dsg', 'gpt-6-sol', 1_000_000, 0, 0, 'custom'),
+     (USER1, 0, '2020-01-01', '', 'gemma4:e4b', 5, 0, 0, 'ollama_text'),
+     (USER1, 0, today, '', 'z-ai/glm-5.3', 5, 0, 0, '')])
+A._usage_backfill_unpriced(con)
+rows = con.execute("SELECT day, model, provider, cost_usd FROM token_usage WHERE ts = 0 "
+                   "ORDER BY id").fetchall()
+con.close()
+check("a recent turn recorded before its rate existed is priced now", rows[0][3] == 2.0, rows)
+check("an old one is left alone: today's rate is not that day's", rows[1][3] is None, rows)
+check("a free turn is free whenever it ran", rows[2][3] == 0.0, rows)
+check("a row that does not say its provider stays unknown", rows[3][3] is None, rows)
+
+# --- What one person may spend in a month --------------------------------------
+print("\na monthly limit per person: a warning, a pause, an approval")
+import hashlib  # noqa: E402
+import json  # noqa: E402
+
+pushed = []
+A._notify_user = lambda who, msg, **kw: pushed.append(
+    ('admins' if who in A.ADVANCED_USERS else 'user', who, msg, kw)) or True
+
+
+def spend(user, dollars, provider='custom', model='claude-sonnet-5-5'):
+    # Sonnet: $2 per million uncached prompt tokens.
+    client.post('/chat/usage', headers=_h(user), json={
+        'session_key': f'websocket:homeweb:{user}:{DAY}', 'model': model, 'provider': provider,
+        'usage': {'prompt_tokens': int(dollars / 2 * 1_000_000), 'cached_tokens': 0,
+                  'completion_tokens': 0}})
+
+
+def budget(user):
+    return client.get('/chat/budget', headers=_h(user)).get_json()
+
+
+start = budget(USER4)['used']
+check("a person under the limits may write", budget(USER4)['state'] == 'ok', budget(USER4))
+spend(USER4, 5.2 - start)
+b = budget(USER4)
+check("past $5 they are warned, and may still write", b['state'] == 'warned' and 'message' not in b, b)
+check("the person is told once", [p for p in pushed if p[0] == 'user' and p[1] == USER4].__len__() == 1, pushed)
+ADMINS = len(A.ADVANCED_USERS)
+check("and each admin once", [p for p in pushed if p[0] == 'admins'].__len__() == ADMINS, pushed)
+check("the soft warning needs nothing from the admins: no button",
+      all(not p[3].get('actions') for p in pushed), pushed)
+spend(USER4, 1)
+check("more spending does not repeat the warning", len(pushed) == 1 + ADMINS, pushed)
+spend(USER4, 50, provider='opencode-go', model='opencode-go/kimi-k3')
+check("the flat Go plan is not counted", budget(USER4)['used'] < 15, budget(USER4))
+spend(USER4, 9)
+b = budget(USER4)
+check("past $15 their messages are paused", b['state'] == 'blocked', b)
+check("with a message the assistant shows instead of answering",
+      bool(b.get('message')), b)
+hard = pushed[1 + ADMINS:]
+check("the pause is told to the person and to each admin, once",
+      [p[0] for p in hard] == ['user'] + ['admins'] * ADMINS, hard)
+btn = [a for p in hard if p[0] == 'admins' for a in (p[3].get('actions') or [])]
+check("the admins' push carries an Approve button for that person",
+      len(btn) == ADMINS and all(b['url'].endswith('/stats/api/spend/approve-native')
+                                 and json.loads(b['body']) == {'user': USER4} for b in btn), btn)
+check("every push opens the chat", all(p[3].get('click') for p in pushed), pushed)
+spend(USER4, 1)
+check("and not again while it lasts", len(pushed) == 2 * (1 + ADMINS), pushed)
+
+r = client.post('/stats/api/spend/approve', headers=_h(USER4), json={'user': USER4})
+check("a person cannot approve themselves unless an admin", r.status_code == 403, r.status_code)
+r = A.app.test_client().post('/stats/api/spend/approve-native', headers=_h(USER1),
+                             json={'user': USER4})
+b = budget(USER4)
+check("an admin's approval lets them write again, from zero",
+      r.status_code == 200 and b['state'] == 'ok' and b['used'] == 0, b)
+check("and they are told", pushed[-1][0] == 'user' and pushed[-1][1] == USER4, pushed[-1])
+n = len(pushed)
+spend(USER4, 5.5)
+check("another $5 warns again", budget(USER4)['state'] == 'warned' and len(pushed) == n + 1 + ADMINS,
+      pushed[n:])
+spend(USER4, 10)
+check("and another $15 pauses again", budget(USER4)['state'] == 'blocked', budget(USER4))
+
+house = {'X-Service-Token': hashlib.sha256(('p' * 32 + ':svc:nanobot-house').encode()).hexdigest()}
+r = client.post('/chat/usage', headers=house, json={
+    'session_key': 'voice:kitchen', 'model': 'claude-haiku-5-5', 'provider': 'custom',
+    'usage': {'prompt_tokens': 1000, 'cached_tokens': 0, 'completion_tokens': 10}})
+hb = client.get('/chat/budget', headers=house).get_json()
+check("the house assistant reports its own spend, as 'house'",
+      r.status_code == 200 and hb['user'] == 'house' and hb['spent'] > 0, hb)
+check("a stranger's token is refused", A.app.test_client().get('/chat/budget', headers={
+    'X-Service-Token': 'x'}).status_code == 401)
+ov = client.get('/stats/api/spend', headers=_h(USER1)).get_json()
+check("the admins see everybody's month, the house included",
+      {p['user'] for p in ov['people']} >= {USER4, 'house'}, ov)
+check("and nobody else does", client.get('/stats/api/spend', headers=_h(USER4)).status_code == 403)
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("\n%d checks failed" % len(failures) if failures else "\nall checks passed")

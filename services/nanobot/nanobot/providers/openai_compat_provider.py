@@ -231,6 +231,64 @@ def _openai_compat_timeout_s() -> float:
     return _float_env("NANOBOT_OPENAI_COMPAT_TIMEOUT_S", _OPENAI_COMPAT_REQUEST_TIMEOUT_S)
 
 
+# household: a remote model that sends nothing gives up, so a fallback answers.
+# The idle timeout restarts on every chunk, and a gateway that keeps the stream
+# open without producing anything never trips it: DeepSeek through NanoGPT sat
+# silent for 168 s until the person cancelled, where its first words normally
+# come within 3 s (2026-12-04). Not for local servers, whose first token can
+# legitimately wait on a model load or a long prompt read.
+_FIRST_OUTPUT_TIMEOUT_S = 30.0
+
+
+class _FirstOutputTimeout(Exception):
+    def __init__(self, seconds: float) -> None:
+        super().__init__(seconds)
+        self.seconds = seconds
+
+
+def _chunk_has_output(chunk: Any) -> bool:
+    """Words, reasoning or a tool call: anything a person would see move."""
+    for choice in getattr(chunk, "choices", None) or []:
+        delta = getattr(choice, "delta", None)
+        if delta is None:
+            continue
+        for field in ("content", "reasoning_content", "reasoning", "tool_calls", "function_call"):
+            if getattr(delta, field, None):
+                return True
+        if getattr(choice, "finish_reason", None):
+            return True
+    return False
+
+
+def _first_output_timeout_s(reasoning_effort: str | None = None) -> float:
+    value = _float_env("NANOBOT_FIRST_OUTPUT_TIMEOUT_S", _FIRST_OUTPUT_TIMEOUT_S)
+    if value <= 0:
+        return 0.0
+    # A model asked to reason may think in silence -- some gateways stream no
+    # reasoning at all -- for longer than a plain answer takes to start.
+    if str(reasoning_effort or "").lower() not in ("", "none", "off", "minimal"):
+        value = max(value, _FIRST_OUTPUT_REASONING_S)
+    return value
+
+
+# Hosts on the household's own network that the address rule above does not
+# see: a container name (`everyday-local`) or a name from `dns:` (`*.home`).
+# The first-output deadline is for remote gateways only.
+_LAN_SUFFIXES = (".local", ".lan", ".home", ".internal")
+_FIRST_OUTPUT_REASONING_S = 150.0
+
+
+def _lan_host(api_base: str | None) -> bool:
+    if not api_base:
+        return False
+    raw = api_base.strip().lower()
+    try:
+        host = urlparse(raw if "://" in raw else f"//{raw}").hostname or ""
+    except ValueError:
+        return False
+    return bool(host) and ("." not in host or host.endswith(_LAN_SUFFIXES))
+
+
 def _float_env(name: str, default: float) -> float:
     raw = os.environ.get(name)
     if raw is None or not raw.strip():
@@ -670,6 +728,14 @@ class OpenAICompatProvider(LLMProvider):
         if strip_reasoning:
             for msg in sanitized:
                 msg.pop("reasoning_content", None)
+        # household: a Claude model behind an OpenAI-compatible gateway (OpenCode
+        # Zen) is translated to Anthropic's Messages API, which refuses `name` on
+        # any message ("anthropic-messages cannot preserve named conversation
+        # participants") -- and tool results carry the tool's name. Every turn
+        # that called a tool failed on Haiku and Sonnet (2026-12-05).
+        if "claude" in str(model or self.default_model or "").lower():
+            for msg in sanitized:
+                msg.pop("name", None)
         if self._spec and self._spec.name == "gemini":
             sanitized = self._ensure_gemini_thought_signatures(sanitized)
 
@@ -1767,10 +1833,28 @@ class OpenAICompatProvider(LLMProvider):
             kwargs["stream"] = True
             kwargs["timeout"] = idle_timeout_s
             kwargs["stream_options"] = {"include_usage": True}
-            chat_stream = cast(
-                Any,
-                await client.chat.completions.create(**kwargs),
-            )
+            # household: the first-output deadline (see _first_output_timeout_s)
+            first_s = (0.0 if self._is_local or _lan_host(self._effective_base)
+                       else _first_output_timeout_s(reasoning_effort))
+            if first_s >= idle_timeout_s:
+                first_s = 0.0   # the idle timeout is already the stricter one
+            first_by = time.monotonic() + first_s if first_s else None
+
+            def _wait_s() -> float:
+                if first_by is None:
+                    return idle_timeout_s
+                return max(0.01, min(idle_timeout_s, first_by - time.monotonic()))
+
+            try:
+                chat_stream = cast(
+                    Any,
+                    await asyncio.wait_for(client.chat.completions.create(**kwargs),
+                                           timeout=_wait_s()),
+                )
+            except asyncio.TimeoutError:
+                if first_by is None:
+                    raise
+                raise _FirstOutputTimeout(first_s) from None
             async with _managed_chat_stream(chat_stream) as stream:
                 accumulator = self._ChatStreamAccumulator(type(self))
                 parse_error: Exception | None = None
@@ -1780,10 +1864,19 @@ class OpenAICompatProvider(LLMProvider):
                     try:
                         chunk: Any = await asyncio.wait_for(
                             stream_iter.__anext__(),
-                            timeout=idle_timeout_s,
+                            timeout=_wait_s(),
                         )
                     except StopAsyncIteration:
                         break
+                    except asyncio.TimeoutError:
+                        if first_by is None:
+                            raise
+                        raise _FirstOutputTimeout(first_s) from None
+                    if first_by is not None:
+                        if _chunk_has_output(chunk):
+                            first_by = None
+                        elif time.monotonic() >= first_by:
+                            raise _FirstOutputTimeout(first_s)
                     if chunk.choices:
                         completed |= bool(chunk.choices[0].finish_reason)
                         delta_obj = chunk.choices[0].delta
@@ -1853,6 +1946,15 @@ class OpenAICompatProvider(LLMProvider):
                 finish_reason="error",
                 error_kind="cleanup",
                 error_should_retry=False,
+            )
+        except _FirstOutputTimeout as e:
+            return LLMResponse(
+                content=f"Error calling LLM: no output within {e.seconds:g} seconds",
+                finish_reason="error",
+                error_kind="timeout",
+                # The turn takes the fallback, but one slow start is not the
+                # model being down for the whole house (outages.outage_shaped).
+                error_code="first_output_timeout",
             )
         except asyncio.TimeoutError:
             return LLMResponse(

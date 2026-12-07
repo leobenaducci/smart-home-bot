@@ -140,6 +140,16 @@ check("the conversation started on api is listed under api",
 check("and the first one under web-app", by_start.get(T0, {}).get("project") == "web-app",
       by_start.get(T0))
 
+print("\nAlfred's work on the house is a project with no checkout")
+blk = A._project_block(A.HOUSE_PROJECT, USER)
+check("it is told to stay out of repositories",
+      "Do not `checkout`" in blk and "fix request" in blk, blk)
+check("its slug is a valid project", A._valid_project(
+    {"conv": T0 + 7777777, "project": A.HOUSE_PROJECT}, SPACE) == A.HOUSE_PROJECT)
+check("it offers no publish or merge",
+      "turn.get('project') in (IMPROVE_PROJECT, HOUSE_PROJECT)" in
+      open(os.path.join(SRC, "app.py"), encoding="utf-8").read())
+
 print("\nthe page: grouped by project, no switching, + New per project")
 src = open(os.path.join(SRC, "templates", "chat.html"), encoding="utf-8").read()
 check("persistMsg sends the project",
@@ -156,6 +166,14 @@ check("the header names the conversation's project", 'id="project-label"' in src
 check("the sidebar groups by project", "function paintProjectGroups" in src
       and "if (HAS_PROJECTS) { paintProjectGroups(sessions); return; }" in src)
 check("each project heading starts its own conversations", "startNewChat(slug);" in src)
+check("a heading folds its conversations, folded by default",
+      "box.classList.toggle('folded')" in src
+      and "if (!open) box.classList.add('folded');" in src
+      and ".proj-group.folded .proj-items { display: none; }" in src)
+check("+ New does not fold the heading it sits on", "e.stopPropagation();" in src)
+check("the heading of the conversation on screen opens by itself",
+      "|| (here && foldedHere !== hereKey)" in src
+      and "groups[slug].some(function(s) { return s.id === curSessionId; })" in src)
 check("the space-wide + New is hidden where conversations have projects",
       '<button id="new-chat-btn"{% if has_projects %} hidden{% endif %}>' in src)
 check("a conversation with no project cannot be started",
@@ -165,7 +183,7 @@ check("nothing remembers a project for the next conversation",
 CATALOGUE = next(p for p in (os.path.join(SRC, "i18n", "en.json"),
                              os.path.join(SRC, "..", "..", "..", "i18n", "en.json"))
                  if os.path.exists(p))
-for key in ("chat.project_none", "chat.project_new_hint", "chat.project_no_conversations",
+for key in ("chat.house_project_name", "chat.project_none", "chat.project_new_hint", "chat.project_no_conversations",
             "chat.project_registry_empty", "chat.project_pick_first"):
     check(f"{key} is in en.json",
           f'"{key}"' in open(CATALOGUE, encoding="utf-8").read())

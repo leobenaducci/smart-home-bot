@@ -215,6 +215,7 @@ mounts:
     writes: true           # false: GET and HEAD only
     max_upload_mb: 32      # optional; the portal's own cap otherwise
     wasm: false            # true: its pages may compile WebAssembly and start blob workers
+    cookies: [auth]        # optional; cookies its own pages set and its server reads
 ```
 
 The portal then serves `/garden/…` as the signed-in member, over its own HTTPS,
@@ -231,6 +232,15 @@ both proxies route the prefix to it. A tile points at `/garden/`.
   portal, and with `_session` the member's folder on the family share too. A
   page uses them to reach the portal's own APIs as the person (`/files/api/*`,
   say).
+- **Writes need no token from a page of the mount itself.** The browser's
+  `Sec-Fetch-Site: same-origin` is enough there, as for the cameras, so an
+  application that was never written for this portal can post its own login
+  and uploads. Anywhere else in the portal the token is still required.
+- **Cookies stay at the edge unless named.** Both proxies drop every cookie
+  on the way in. `cookies:` names the ones the mounted application sets for
+  itself (a file browser's own sign-in, say); those, and only those, are
+  carried on that mount's paths. The portal's and the proxy's sign-ins are
+  never carried, and a plugin naming one is refused at load.
 - **`wasm: true`** gives that mount's pages a policy with `'wasm-unsafe-eval'`
   and blob workers; every other page keeps the portal's baseline.
 - Refused at load, naming the plugin: a path the stack itself answers, one that

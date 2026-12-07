@@ -2,9 +2,10 @@
 // Dispositivos / Devices. Relative URLs throughout: the portal carries this
 // page under its own prefix.
 const ICONS = { light:'💡', switch:'🔌', plug:'🔌', fan:'🌀', cover:'🪟', climate:'🌡️', lock:'🔒',
-  media:'📺', vacuum:'🧹', sensor:'📟', binary_sensor:'🚪', button:'🔘', camera:'📷', other:'❔' };
+  media:'📺', vacuum:'🧹', sensor:'📟', binary_sensor:'🚪', button:'🔘', camera:'📷', repeater:'📶', other:'❔' };
 let devices = [], csrf = '';
 const t = (k, p) => window.i18n.t(k, p);
+const iconOf = d => d.icon || ICONS[d.kind] || ICONS.other;
 
 async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json' };
@@ -25,7 +26,14 @@ function stateText(d) {
 function row(d) {
   const el = document.getElementById('row').content.firstElementChild.cloneNode(true);
   el.classList.toggle('missing', !!d.missing);
-  el.querySelector('.icon').textContent = ICONS[d.kind] || ICONS.other;
+  const icon = el.querySelector('.icon');
+  icon.textContent = iconOf(d);
+  icon.title = t('devices.icon_change');
+  icon.addEventListener('click', async () => {
+    const v = prompt(t('devices.icon_prompt'), d.icon || '');
+    if (v === null) return;
+    try { await update(d.id, { icon: v.trim() }); } catch (e) { alert(e.message); }
+  });
   const name = el.querySelector('.name'), room = el.querySelector('.room');
   name.value = d.name; room.value = d.room;
   room.placeholder = t('devices.room');
@@ -92,10 +100,40 @@ function row(d) {
     });
     actions.append(sel);
   }
+  if (d.manual) {          // added by hand: there is nothing to ignore, only to remove
+    const b = document.createElement('button');
+    b.textContent = t('devices.remove');
+    b.addEventListener('click', async () => {
+      if (!confirm(t('devices.remove_confirm', { name: d.name }))) return;
+      try { await api(`api/devices/${encodeURIComponent(d.id)}`, { method: 'DELETE' });
+        devices = devices.filter(x => x.id !== d.id); render(); }
+      catch (e) { alert(e.message); }
+    });
+    actions.append(b);
+    return el;
+  }
   if (d.status === 'new') { button('devices.accept', 'active', true); button('devices.ignore', 'ignored'); }
   else if (d.status === 'active') button('devices.ignore', 'ignored');
   else button('devices.restore', 'active');
   return el;
+}
+
+// A thing no backend can see -- a lamp on an ordinary switch, the fridge --
+// added by hand so it can go on the plan and Alfred can say where it is.
+function wireAddDevice() {
+  const kind = document.getElementById('add-kind');
+  ['light', 'plug', 'fan', 'camera', 'media', 'climate', 'cover', 'lock', 'vacuum', 'sensor', 'other']
+    .forEach(k => kind.append(new Option(`${ICONS[k]} ${t('devices.kind_' + k)}`, k)));
+  document.getElementById('add-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const name = document.getElementById('add-name');
+    try {
+      const { device } = await api('api/devices', { method: 'POST',
+        body: JSON.stringify({ name: name.value, kind: kind.value }) });
+      devices.push(device); name.value = '';
+      render();
+    } catch (err) { alert(err.message); }
+  });
 }
 
 async function update(id, changes) {
@@ -116,9 +154,29 @@ function render() {
   fill('ignored-list', groups.ignored);
   document.getElementById('new-section').hidden = !groups.new.length;
   document.getElementById('new-count').textContent = groups.new.length ? `(${groups.new.length})` : '';
+  document.getElementById('tab-new').textContent = groups.new.length ? `(${groups.new.length})` : '';
   document.getElementById('ignored-count').textContent = groups.ignored.length ? `(${groups.ignored.length})` : '';
   document.getElementById('empty').hidden = devices.length > 0;
   if (window.planRender) window.planRender();
+}
+
+// Two pages: the map (plans, people, room calibration) and the device list.
+// Which one is open is remembered on this device, and the hash links to one.
+function showPage(name) {
+  if (!['map', 'list'].includes(name)) name = 'map';
+  document.querySelectorAll('.page-tabs .tab').forEach(b => b.classList.toggle('current', b.dataset.page === name));
+  document.getElementById('page-map').hidden = name !== 'map';
+  document.getElementById('page-list').hidden = name !== 'list';
+  try { localStorage.setItem('devices.page', name); } catch { /* private mode */ }
+  if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
+  if (name === 'map' && window.planShown) window.planShown();   // it was laid out at zero size
+}
+
+function wirePages() {
+  document.querySelectorAll('.page-tabs .tab').forEach(b => b.addEventListener('click', () => showPage(b.dataset.page)));
+  let start = location.hash.slice(1);
+  if (!start) { try { start = localStorage.getItem('devices.page') || ''; } catch { start = ''; } }
+  showPage(start);
 }
 
 async function refresh() {
@@ -141,7 +199,10 @@ async function refresh() {
   pill.classList.toggle('bad', !ok);
   try { csrf = (await (await fetch('_csrf')).json()).csrf || ''; } catch { /* outside the portal */ }
   document.getElementById('filter').addEventListener('input', render);
+  wireAddDevice();
+  wirePages();
   await refresh();
   await window.planStart().catch(e => console.warn('plans:', e));
+  if (window.locateStart) await window.locateStart().catch(e => console.warn('locate:', e));
   setInterval(() => refresh().catch(() => {}), 10000);
 })();

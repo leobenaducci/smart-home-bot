@@ -668,6 +668,31 @@ check("a worktree starts only for a request the portal filed",
 check("and the refusal says how to get one",
       "ask Alfred for it in the chat" in cli.NOT_FILED and "#{rid}" in cli.NOT_FILED)
 
+print("\nclosing a fix request")
+_closed = []
+def _fake_post(login):
+    def post(path, body):
+        _closed.append((login, path, body))
+        return {"ok": True, "id": int(path.split("/")[-2]), "was": "open", "now": body["status"], "problem": "x"}
+    return post
+_out = cli.close(state, 2, "obsolete", "  from the old\nchat model;  not seen since ", post=_fake_post)
+check("it asks the portal, as the request's owner, with the status and why in one line",
+      _closed == [("999000222", "/improve/api/requests/2/close",
+                   {"status": "obsolete", "note": "from the old chat model; not seen since"})]
+      and _out["now"] == "obsolete", _closed)
+for _bad, _why in (((2, "deleted", "x"), "close as one of"), ((2, "fixed", "  "), "say why"),
+                   ((99, "fixed", "x"), "no fix request #99")):
+    try:
+        cli.close(state, *_bad, post=_fake_post)
+        check(f"and refuses {_bad}", False)
+    except ValueError as e:
+        check(f"and refuses {_bad}", _why in str(e), e)
+try:
+    cli.close(state, 3, "fixed", "x", post=lambda login: (lambda p, b: {"ok": False, "error": "nope"}))
+    check("a refusal from the portal is an error, not a success", False)
+except ValueError as e:
+    check("a refusal from the portal is an error, not a success", "nope" in str(e), e)
+
 print("\nwhen the checkout moved on while the fix was made")
 mv_wt = W.start(imp, [lrepo], "15", "luces2")
 (mv_wt / "nuevo.py").write_text("y = 1\n", encoding="utf-8")
@@ -1056,6 +1081,43 @@ _r = RV.review(_eps, state, model=lambda p: "I think things went fine.")
 check("and so does one that answers prose", _r["source"] == "code" and "not the JSON" in _r["note"])
 check("a quiet day is said, and no model is asked",
       RV.review([_eps[2]], state, model=_down)["issues"] == [])
+# The write-up is the reader's Programmer, on Go (CLAUDE.md since 2026-12-05):
+# started and polled through the portal as that login.
+import io as _io
+_calls = []
+
+
+class _Resp(_io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _fake_urlopen(req, context=None, timeout=None):
+    _calls.append((req.get_method(), req.full_url, dict(req.header_items()),
+                   json.loads(req.data) if req.data else None))
+    if req.full_url.endswith("/improve/api/review"):
+        return _Resp(json.dumps({"ok": True, "turn": "rv1"}).encode())
+    done = sum(1 for c in _calls if c[1].endswith("/rv1")) >= 2
+    return _Resp(json.dumps({"ok": True, "done": done,
+                             "text": ("Read the code.\n" + _good) if done else ""}).encode())
+
+
+_real_urlopen, RV.urllib.request.urlopen = RV.urllib.request.urlopen, _fake_urlopen
+_real_poll, RV.POLL_S = RV.POLL_S, 0
+try:
+    _r = RV.review(_eps, state, model=RV.programmer(21001, "s" * 32, "999000111"))
+finally:
+    RV.urllib.request.urlopen, RV.POLL_S = _real_urlopen, _real_poll
+check("the review is written by a Programmer run, started as the reader",
+      _calls[0][0] == "POST" and _calls[0][1].endswith("/improve/api/review")
+      and _calls[0][2].get("X-proxy-user") == "999000111", _calls[:1])
+check("  told to change nothing and to end with the JSON",
+      "change nothing" in _calls[0][3]["prompt"] and _calls[0][3]["prompt"].endswith(RV.build_prompt(_eps, RV.counts_text(state))[-200:]))
+check("  polled until it is done, and its answer held to the shape",
+      _r["source"] == "model" and len(_r["issues"]) == RV.MAX_ISSUES, _r)
 _md = RV.markdown("2026-11-30", RV.review(_eps, state, model=lambda p: _good))
 check("nobody named, nobody sent to", RV.recipient({}) == ""
       and RV.recipient({"assistant": {"improve": {"review": {"to": "999000111"}}}}) == "999000111")

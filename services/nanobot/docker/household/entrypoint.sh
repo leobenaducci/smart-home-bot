@@ -241,10 +241,11 @@ fi
 # start and every 30 min so another member's edits show up without a restart.
 # Skips silently when this instance has no proxy credentials — the house
 # instance is exactly that case.
-sync_family_md() {
+# One copy, kept as text: the watcher below runs it in a fresh shell.
+FAMILY_SYNC='sync_family_md() {
     base="${TASKS_API_URL:-}"
     [ -n "$base" ] || return 0
-    base="$(printf '%s' "$base" | sed 's#/tasks/api#/family/api#')"
+    base="$(printf "%s" "$base" | sed "s#/tasks/api#/family/api#")"
     [ -n "${HOMECORE_USER_ID:-}" ] && [ -n "${HOMECORE_PROXY_TOKEN:-}" ] || return 0
     tmp="$ws/.FAMILY.md.tmp"
     # --fail matters: without it curl exits 0 on 401/403/500 and writes the
@@ -258,7 +259,8 @@ sync_family_md() {
     else
         rm -f "$tmp"
     fi
-}
+}'
+eval "$FAMILY_SYNC"
 sync_family_md
 # The watcher has to outlive this shell — `exec` below replaces it — but not
 # the process that takes its place. `exec` keeps the PID, so the backgrounded
@@ -271,11 +273,20 @@ sync_family_md
 #
 # So the watcher checks the PID it was forked from and stops when that dies.
 # Cheap, and it does the right thing in both places.
-parent=$$
-( while sleep 1800; do
-      kill -0 "$parent" 2>/dev/null || exit 0
-      sync_family_md
-  done ) &
+#
+# It starts with only what the sync reads (env -i). A forked subshell keeps
+# this script's whole environment in /proc/<pid>/environ -- every credential
+# the container has -- readable by the assistant's shell, which runs as the
+# same user. The gateway hides its own (household/hardening.py); this one
+# carries nothing worth hiding.
+env -i PATH="$PATH" HOME="${HOME:-/tmp}" ws="$ws" parent=$$ \
+    TASKS_API_URL="${TASKS_API_URL:-}" HOMECORE_USER_ID="${HOMECORE_USER_ID:-}" \
+    HOMECORE_PROXY_TOKEN="${HOMECORE_PROXY_TOKEN:-}" \
+    /bin/sh -c "$FAMILY_SYNC"'
+while sleep 1800; do
+    kill -0 "$parent" 2>/dev/null || exit 0
+    sync_family_md
+done' &
 
 # Gateway and API server in one process so they share a MessageBus: without
 # that, subagent and cron results never reach the WebSocket subscribers.

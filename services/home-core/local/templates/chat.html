@@ -183,6 +183,12 @@
       color: var(--honey-lt, #d9a54a);
     }
     .proj-head span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* A heading folds its conversations away, so every project fits on one
+       screen; folded is the default. */
+    .proj-head { cursor: pointer; user-select: none; }
+    .proj-head .proj-caret { flex: 0 0 auto; width: 1em; text-align: center; }
+    .proj-head .proj-count { flex: 0 0 auto; font-weight: 600; opacity: .7; }
+    .proj-group.folded .proj-items { display: none; }
     .proj-new {
       flex: 0 0 auto; font-size: .7rem; padding: 1px 7px; border-radius: 6px; cursor: pointer;
       background: transparent; color: inherit; border: 1px solid currentColor;
@@ -674,6 +680,11 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     #files-panel-title { flex:1; font-size:.95rem; font-weight:700; color:var(--ink); }
     #files-refresh-btn { padding:5px 13px; border:1px solid var(--line); border-radius:999px; background:var(--paper-2); color:var(--ink-soft); font-size:.8rem; font-weight:600; cursor:pointer; transition:background .15s,border-color .15s; flex-shrink:0; }
     #files-refresh-btn:hover { border-color:var(--honey-lt); color:var(--olive); }
+    #files-upload-btn { padding:5px 13px; border:1px solid var(--honey-lt); border-radius:999px; background:var(--paper-2); color:var(--olive); font-size:.8rem; font-weight:700; cursor:pointer; flex-shrink:0; }
+    #files-upload-btn:disabled { opacity:.55; cursor:wait; }
+    #files-upload-status { padding:8px 16px; font-size:.78rem; color:var(--ink-soft); border-bottom:1px solid var(--line); }
+    #files-upload-status[hidden] { display:none; }
+    #files-upload-status.bad { color:#AC4B36; }
     #files-list { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:8px; }
     #files-list::-webkit-scrollbar { width:4px; }
     #files-list::-webkit-scrollbar-thumb { background:#d8ccb4; border-radius:4px; }
@@ -1122,6 +1133,17 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
       border:1px dashed var(--line); border-radius:10px; background:var(--paper-2);
       color:var(--ink-soft); font-size:.78rem; font-family:var(--mono);
       max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    /* ── Looking for a phone: the meter, in the chat (a :::find block) ── */
+    .find-card { margin:10px 0; padding:12px 14px; border:1px solid var(--honey-lt); border-radius:12px; }
+    .find-card .fc-title { font-weight:600; margin-bottom:4px; }
+    .find-card .fc-where { font-size:.92em; opacity:.85; margin-bottom:8px; }
+    .find-card progress { width:100%; height:20px; }
+    .find-card .fc-meter { font-size:1.15em; font-weight:600; margin:4px 0 10px; }
+    .find-card .fc-bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    .find-card .fc-left { font-size:.85em; opacity:.7; }
+    .find-card .fc-dir { display:flex; align-items:center; gap:12px; margin:0 0 10px; }
+    .find-card .fc-arrow { font-size:2.4em; line-height:1; display:inline-block; transition:transform .25s linear; }
+    .find-card .fc-dir-text { font-size:.92em; opacity:.85; }
     .goto-card { display:block; margin:10px 0; padding:11px 13px; border:1px solid var(--honey-lt);
       border-radius:12px; background:rgba(198,137,43,.09); text-decoration:none; color:inherit; }
     .goto-card:hover { background:rgba(198,137,43,.16); }
@@ -1679,8 +1701,11 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
       <div id="files-panel-header">
         <button id="files-back-btn">&#8592; Back</button>
         <div id="files-panel-title">📁 My files</div>
+        <button id="files-upload-btn">{{ t('chat.files_upload') }}</button>
         <button id="files-refresh-btn">&#8635; Refresh</button>
+        <input type="file" id="files-upload-input" multiple hidden>
       </div>
+      <div id="files-upload-status" hidden></div>
       <div id="files-list"></div>
     </div>
 
@@ -2663,16 +2688,17 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       return;
     }
     order.forEach(function(slug) {
-      var box = document.createElement('div'); box.className = 'proj-group';
-      var head = document.createElement('div'); head.className = 'proj-head';
-      var name = document.createElement('span'); name.textContent = '📁 ' + projectLabel(slug);
-      head.appendChild(name);
+      var here = slug === activeProject()
+              || groups[slug].some(function(s) { return s.id === curSessionId; });
+      var box = foldableGroup(slug, '📁 ' + projectLabel(slug), groups[slug].length, here);
+      var head = box.firstChild, items = box.lastChild;
       if (slug !== IMPROVE_PROJECT) {
         // Fix requests start from the request's card, not from here.
         var add = document.createElement('button'); add.className = 'proj-new';
         add.textContent = '+ New';
         add.title = {{ t('chat.project_new_hint')|tojson }}.replace('{project}', projectLabel(slug));
-        add.addEventListener('click', function() {
+        add.addEventListener('click', function(e) {
+          e.stopPropagation();   // + New starts a conversation; it does not fold the heading
           inputEl.value = '';
           startNewChat(slug);
           closeSidebarMobile();
@@ -2680,23 +2706,56 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         });
         head.appendChild(add);
       }
-      box.appendChild(head);
       if (!groups[slug].length) {
         var none = document.createElement('div'); none.className = 'proj-empty';
         none.textContent = {{ t('chat.project_no_conversations')|tojson }};
-        box.appendChild(none);
+        items.appendChild(none);
       }
-      groups[slug].forEach(function(s) { box.appendChild(sessionItem(s)); });
+      groups[slug].forEach(function(s) { items.appendChild(sessionItem(s)); });
       sessionList.appendChild(box);
     });
     if (loose.length) {
-      var box = document.createElement('div'); box.className = 'proj-group';
-      var head = document.createElement('div'); head.className = 'proj-head';
-      var name = document.createElement('span'); name.textContent = {{ t('chat.project_none')|tojson }};
-      head.appendChild(name); box.appendChild(head);
-      loose.forEach(function(s) { box.appendChild(sessionItem(s)); });
+      var box = foldableGroup('', {{ t('chat.project_none')|tojson }}, loose.length,
+          loose.some(function(s) { return s.id === curSessionId; }));
+      loose.forEach(function(s) { box.lastChild.appendChild(sessionItem(s)); });
       sessionList.appendChild(box);
     }
+  }
+
+  /* Which headings are open, kept on this device: '' is "No project". Every
+     heading starts folded, so the list is the projects and nothing else
+     until one is opened. */
+  var OPEN_KEY = 'programmer-open-projects';
+  function openProjects() {
+    try { return JSON.parse(localStorage.getItem(OPEN_KEY) || '[]'); } catch (e) { return []; }
+  }
+  /* The heading of the conversation on screen opens by itself, without being
+     remembered. Folding it holds until another conversation is opened. */
+  var foldedHere = null;
+  function foldableGroup(slug, label, count, here) {
+    var box = document.createElement('div'); box.className = 'proj-group';
+    var hereKey = slug + '|' + curSessionId;
+    var open = openProjects().indexOf(slug) >= 0 || (here && foldedHere !== hereKey);
+    if (!open) box.classList.add('folded');
+    var head = document.createElement('div'); head.className = 'proj-head';
+    var caret = document.createElement('b'); caret.className = 'proj-caret';
+    var name = document.createElement('span'); name.textContent = label;
+    var n = document.createElement('b'); n.className = 'proj-count';
+    n.textContent = count ? String(count) : '';
+    function paintCaret() { caret.textContent = box.classList.contains('folded') ? '▸' : '▾'; }
+    paintCaret();
+    head.appendChild(caret); head.appendChild(name); head.appendChild(n);
+    head.addEventListener('click', function() {
+      box.classList.toggle('folded'); paintCaret();
+      var folded = box.classList.contains('folded');
+      if (here) { foldedHere = folded ? hereKey : null; }
+      var open = openProjects().filter(function(x) { return x !== slug; });
+      if (!folded && !here) open.push(slug);
+      localStorage.setItem(OPEN_KEY, JSON.stringify(open));
+    });
+    var items = document.createElement('div'); items.className = 'proj-items';
+    box.appendChild(head); box.appendChild(items);
+    return box;
   }
 
   /* Load one conversation into the main view (not the whole day). */
@@ -3543,6 +3602,248 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
      from anything in the block, so the model chooses *which* profession and
      never where the button points. */
   var GOTO_RE = /:::goto\s*\n([\s\S]*?)\n:::/g;
+
+  /* A ":::find" block is a phone being looked for in the house (geo
+     find_phone): the lost phone broadcasts a beacon for five minutes, and this
+     card -- in the Alfred app -- listens for it and shows how strong it is, so
+     the person walks toward it without opening the map. Each listen also goes
+     to home-devices, which places this phone and triangulates the lost one;
+     the card shows the lost phone's room as that comes in. The block carries
+     only the search token: who, until when and which beacon are the server's. */
+  var FIND_RE = /:::find\s*\n([\s\S]*?)\n:::/g;
+  var FIND_T = {
+    title: {{ t('devices.find_title', name='{name}') | tojson }},
+    mine: {{ t('devices.find_mine') | tojson }},
+    where: {{ t('devices.find_where', room='{room}', ago='{ago}') | tojson }},
+    last: {{ t('devices.find_last_seen', room='{room}', ago='{ago}') | tojson }},
+    waiting: {{ t('devices.find_phone_waiting') | tojson }},
+    none: {{ t('devices.find_meter_none') | tojson }},
+    noApp: {{ t('devices.find_no_app') | tojson }},
+    vclose: {{ t('devices.find_very_close') | tojson }}, close: {{ t('devices.find_close') | tojson }},
+    far: {{ t('devices.find_far') | tojson }}, vfar: {{ t('devices.find_very_far') | tojson }},
+    about: {{ t('devices.find_about', m='{m}') | tojson }},
+    closer: {{ t('devices.find_closer') | tojson }}, farther: {{ t('devices.find_farther') | tojson }},
+    turn: {{ t('devices.find_turn') | tojson }}, turning: {{ t('devices.find_turning', n='{n}') | tojson }},
+    turnNone: {{ t('devices.find_turn_none') | tojson }}, dirTurn: {{ t('devices.find_dir_turn') | tojson }},
+    dirWalk: {{ t('devices.find_dir_walk') | tojson }}, dirLine: {{ t('devices.find_dir_line') | tojson }},
+    dirHint: {{ t('devices.find_dir_hint') | tojson }},
+    ring: {{ t('devices.find_ring') | tojson }}, stop: {{ t('devices.find_phone_stop') | tojson }},
+    over: {{ t('devices.find_over') | tojson }}, left: {{ t('devices.find_left', n='{n}') | tojson }},
+    now: {{ t('devices.person_now') | tojson }}, min: {{ t('devices.person_minutes', n='{n}') | tojson }},
+    hours: {{ t('devices.person_hours', n='{n}') | tojson }}
+  };
+  function fillT(s, vals) { return s.replace(/\{(\w+)\}/g, function (_, k) { return vals[k] != null ? vals[k] : ''; }); }
+  function findAgo(sec) {
+    var m = Math.round(sec / 60);
+    return m < 1 ? FIND_T.now : m < 60 ? fillT(FIND_T.min, { n: m }) : fillT(FIND_T.hours, { n: Math.round(m / 60) });
+  }
+  var findRun = null;          // the one card listening now: the newest
+  function buildFindEl(body) {
+    var m = /search\s*:\s*([A-Za-z0-9_-]+\.[0-9a-f]{32})/.exec(body || '');
+    if (!m) return document.createTextNode('');
+    var tok = m[1], base = '/home-devices/api/find/' + encodeURIComponent(tok);
+    var card = document.createElement('div'); card.className = 'find-card';
+    var title = document.createElement('div'); title.className = 'fc-title'; title.textContent = '📱';
+    var where = document.createElement('div'); where.className = 'fc-where'; where.textContent = FIND_T.waiting;
+    var bar = document.createElement('progress'); bar.max = 100; bar.value = 0;
+    var meter = document.createElement('div'); meter.className = 'fc-meter';
+    var row = document.createElement('div'); row.className = 'fc-bar';
+    var ring = document.createElement('button'); ring.className = 'dl-btn'; ring.textContent = FIND_T.ring;
+    var stop = document.createElement('button'); stop.className = 'dl-btn'; stop.textContent = FIND_T.stop;
+    var left = document.createElement('span'); left.className = 'fc-left';
+    // Which way: an arrow that turns as the phone turns (it points at a
+    // compass bearing), from a walk (the server's fit) or a turn in place.
+    var dir = document.createElement('div'); dir.className = 'fc-dir';
+    var arrow = document.createElement('span'); arrow.className = 'fc-arrow'; arrow.textContent = '⬆';
+    var dirText = document.createElement('span'); dirText.className = 'fc-dir-text';
+    var turnBtn = document.createElement('button'); turnBtn.className = 'dl-btn'; turnBtn.textContent = FIND_T.turn;
+    dir.appendChild(arrow); dir.appendChild(dirText); dir.style.display = 'none';
+    row.appendChild(ring); row.appendChild(turnBtn); row.appendChild(stop); row.appendChild(left);
+    turnBtn.style.display = 'none';
+    [title, where, bar, meter, dir, row].forEach(function (el) { card.appendChild(el); });
+    var run = { tok: tok, view: null, smooth: null, missed: 0, done: false, live: '', trail: [], heardAt: 0,
+                heading: null, sweep: null, turned: null };
+    var listening = !!window.AndroidNearby;
+    // The live meter (app 2026-12-07 on): one scan kept open in the app and
+    // the beacon's strength four times a second. An older app has only scan(),
+    // and the card falls back to a listen every few seconds.
+    var canWatch = listening && typeof window.AndroidNearby.watch === 'function';
+    meter.textContent = listening ? FIND_T.none : FIND_T.noApp;
+    function post(path) {
+      return fetch(base + path, { method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN }, body: '{}' });
+    }
+    function unwatch() {
+      if (run.live) { run.live = ''; try { window.AndroidNearby.unwatch(); } catch (e) {} }
+      run.heading = null; run.sweep = null; renderDir();
+    }
+    function over() { run.done = true; unwatch(); left.textContent = FIND_T.over; ring.disabled = stop.disabled = true; }
+    ring.addEventListener('click', function () { post('/ring').catch(function () {}); });
+    stop.addEventListener('click', function () { post('/stop').catch(function () {}); over(); });
+    function renderMeter() {
+      var v = run.view || {};
+      if (run.smooth === null) { bar.value = 0; meter.textContent = listening ? FIND_T.none : FIND_T.noApp; return; }
+      var s = run.smooth, tx = (v.beacon && v.beacon.tx_1m) || -59;
+      bar.value = Math.max(0, Math.min(100, Math.round((s + 95) * 2)));
+      var word = s > -60 ? FIND_T.vclose : s > -72 ? FIND_T.close : s > -85 ? FIND_T.far : FIND_T.vfar;
+      var metres = Math.pow(10, (tx - s) / 23);
+      var text = word + ' · ' + fillT(FIND_T.about, { m: metres < 10 ? metres.toFixed(1) : Math.round(metres) });
+      // Warmer or colder: now against two seconds ago, past the noise.
+      var now = Date.now(), then = null;
+      for (var i = 0; i < run.trail.length; i++) if (now - run.trail[i][0] >= 2000) then = run.trail[i][1];
+      if (then !== null && s - then >= 3) text += ' · ↑ ' + FIND_T.closer;
+      else if (then !== null && then - s >= 3) text += ' · ↓ ' + FIND_T.farther;
+      meter.textContent = text;
+    }
+    function angleGap(a, b) { var d = Math.abs(a - b) % 360; return Math.min(d, 360 - d); }
+    function renderDir() {
+      if (!run.live || run.heading === null) { dir.style.display = 'none'; turnBtn.style.display = 'none'; return; }
+      turnBtn.style.display = '';
+      if (run.sweep) {
+        var got = 0; for (var i = 0; i < 12; i++) if (run.sweep.bins[i].length) got++;
+        dir.style.display = ''; arrow.style.visibility = 'hidden';
+        dirText.textContent = fillT(FIND_T.turning, { n: Math.round(got / 12 * 100) });
+        return;
+      }
+      var pick = null, now = Date.now(), w = run.view && run.view.direction;
+      if (run.turned && now - run.turned.at < 60000) pick = { bearing: run.turned.bearing, text: FIND_T.dirTurn };
+      else if (w && w.confidence >= 0.3) pick = { bearing: w.bearing, text: w.line ? FIND_T.dirLine : FIND_T.dirWalk };
+      dir.style.display = '';
+      if (!pick) { arrow.style.visibility = 'hidden'; dirText.textContent = FIND_T.dirHint; return; }
+      arrow.style.visibility = 'visible';
+      arrow.style.transform = 'rotate(' + Math.round(pick.bearing - run.heading) + 'deg)';
+      dirText.textContent = pick.text;
+    }
+    // Turn in place: the person holds the phone flat in front of their chest
+    // and turns once, slowly. Their body sits between phone and beacon when
+    // they face away, so the beacon is loudest facing it -- 2.4 GHz goes
+    // through people badly, by 5 to 15 dB. The bins are 30 degrees wide.
+    function sweepAdd(rssi, heading) {
+      var sw = run.sweep; if (!sw) return;
+      if (typeof rssi === 'number' && heading !== null) sw.bins[Math.floor(heading / 30) % 12].push(rssi);
+      var got = 0; for (var i = 0; i < 12; i++) if (sw.bins[i].length) got++;
+      if (got >= 11 || Date.now() - sw.start > 25000) sweepEnd();
+    }
+    function sweepEnd() {
+      var sw = run.sweep; run.sweep = null; if (!sw) return;
+      var best = null, x = 0, y = 0, heard = 0;
+      var means = sw.bins.map(function (b) {
+        if (!b.length) return null;
+        heard++;
+        var top = b.slice().sort(function (a, c) { return c - a; }).slice(0, Math.max(1, Math.ceil(b.length / 2)));
+        return top.reduce(function (a, c) { return a + c; }, 0) / top.length;
+      });
+      means.forEach(function (m, i) { if (m !== null && (best === null || m > best)) best = m; });
+      if (best === null || heard < 6) { run.turned = null; dirText.textContent = FIND_T.turnNone; return; }
+      // The loudest bins, weighted by how close to the loudest they are.
+      means.forEach(function (m, i) {
+        if (m === null || best - m > 4) return;
+        var wgt = 1 - (best - m) / 5, a = (i * 30 + 15) * Math.PI / 180;
+        x += wgt * Math.sin(a); y += wgt * Math.cos(a);
+      });
+      run.turned = { bearing: (Math.atan2(x, y) * 180 / Math.PI + 360) % 360, at: Date.now() };
+      renderDir();
+    }
+    turnBtn.addEventListener('click', function () {
+      run.sweep = { start: Date.now(), bins: [[], [], [], [], [], [], [], [], [], [], [], []] };
+      run.turned = null; renderDir();
+    });
+    function show(v) {
+      run.view = v;
+      var tg = v.target || {};
+      title.textContent = '📱 ' + (tg.me ? FIND_T.mine : fillT(FIND_T.title, { name: tg.name || '' }));
+      where.textContent = tg.room ? fillT(FIND_T.where, { room: tg.room, ago: findAgo(tg.age_s || 0) })
+        : tg.last_seen ? fillT(FIND_T.last, { room: tg.last_seen.room, ago: findAgo(tg.last_seen.age_s) })
+        : FIND_T.waiting;
+      left.textContent = v.left_s > 0 ? fillT(FIND_T.left, { n: Math.max(1, Math.round(v.left_s / 60)) }) : FIND_T.over;
+      renderMeter(); renderDir();
+    }
+    run.onLive = function (raw) {
+      var r; try { r = JSON.parse(raw); } catch (e) { return; }
+      var now = Date.now();
+      run.heading = typeof r.heading === 'number' ? r.heading : null;
+      sweepAdd(r.rssi, run.heading);
+      if (typeof r.rssi === 'number') {
+        // Light smoothing: at four readings a second this follows a step in
+        // about a second, and one bounce off a wall does not throw the bar.
+        run.smooth = run.smooth === null ? r.rssi : 0.7 * run.smooth + 0.3 * r.rssi;
+        run.heardAt = now;
+      } else if (run.smooth !== null && now - run.heardAt > 3000) {
+        run.smooth = null; run.trail = [];
+      }
+      if (run.smooth !== null) {
+        run.trail.push([now, run.smooth]);
+        while (run.trail.length && now - run.trail[0][0] > 4000) run.trail.shift();
+      }
+      renderMeter(); renderDir();
+    };
+    function watchKey(b) { return b ? b.uuid + '|' + b.major + '|' + b.minor : ''; }
+    function ensureWatch() {
+      var b = run.view && run.view.beacon, key = watchKey(b);
+      if (!canWatch || !key || document.hidden) { unwatch(); return Promise.resolve(); }
+      if (run.live === key) return Promise.resolve();
+      var res = 'off';
+      try { res = window.AndroidNearby.watch(b.uuid, b.major, b.minor, '__findLive'); } catch (e) {}
+      if (res === 'ok') { run.live = key; run.smooth = null; run.trail = []; return Promise.resolve(); }
+      // Permission: one ordinary listen asks for it; the next tick watches.
+      if (res === 'permission') return nearbyScanOnce(500).then(function () {});
+      canWatch = false;                    // Bluetooth off or refused: the old way
+      return Promise.resolve();
+    }
+    function tick() {
+      if (run.done || findRun !== run) { if (findRun !== run) unwatch(); return; }
+      var step;
+      if (listening && !document.hidden && run.view) {
+        step = ensureWatch().then(function () {
+          if (run.live) {
+            var raw = '', snap = null;
+            try { raw = window.AndroidNearby.snapshot() || ''; snap = JSON.parse(raw || 'null'); } catch (e) {}
+            // The app stopped the watch (it went to the background): watch again next tick.
+            if (!raw) run.live = '';
+            if (Date.now() - run.heardAt > 3000) { run.smooth = null; run.trail = []; renderMeter(); }
+            return { scan: snap, r: run.smooth === null ? null : Math.round(run.smooth), heading: run.heading };
+          }
+          return nearbyScanOnce(1500).then(function (scan) {
+            var r = rssiOf(scan, run.view.beacon);
+            if (r === null) { if (++run.missed >= 3) run.smooth = null; }
+            else { run.missed = 0; run.smooth = run.smooth === null ? r : 0.6 * run.smooth + 0.4 * r; }
+            return { scan: scan, r: r };
+          });
+        }).then(function (got) {
+          return fetch(base + '/finder', { method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN },
+            body: JSON.stringify({ scan: got.scan || {}, beacon_rssi: got.r,
+                                   heading: got.heading == null ? null : Math.round(got.heading) }) });
+        });
+      } else {
+        if (document.hidden) unwatch();
+        step = fetch(base, { credentials: 'same-origin' });
+      }
+      step.then(function (res) {
+        if (res.status === 410 || res.status === 403) { over(); return null; }
+        return res.ok ? res.json() : null;
+      }).then(function (v) {
+        if (v) { show(v); if (v.left_s <= 0) over(); }
+      }).catch(function () {}).then(function () {
+        if (!run.done && findRun === run) setTimeout(tick, 3000);
+      });
+    }
+    function rssiOf(scan, b) {
+      var best = null;
+      ((scan && scan.ble) || []).forEach(function (e) {
+        var ib = e.ibeacon;
+        if (ib && b && ib.uuid === b.uuid && ib.major === b.major && ib.minor === b.minor)
+          best = best === null ? e.rssi : Math.max(best, e.rssi);
+      });
+      return best;
+    }
+    // Only the newest card listens: an old answer scrolled back into view is a
+    // search that is over, and two cards would scan over each other.
+    findRun = run;
+    window.__findLive = function (raw) { if (findRun && findRun.onLive) findRun.onLive(raw); };
+    setTimeout(tick, 0);
+    return card;
+  }
   var PROFESSIONS = {{ professions | tojson }};
   function parseGotoBlock(body) {
     var fields = {};
@@ -4018,6 +4319,10 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     while ((m = GOTO_RE.exec(text)) !== null) {
       blocks.push({ type: 'goto', start: m.index, end: m.index + m[0].length, body: m[1] });
     }
+    FIND_RE.lastIndex = 0;
+    while ((m = FIND_RE.exec(text)) !== null) {
+      blocks.push({ type: 'find', start: m.index, end: m.index + m[0].length, body: m[1] });
+    }
     ASK_RE.lastIndex = 0;
     while ((m = ASK_RE.exec(text)) !== null) {
       blocks.push({ type: 'ask', start: m.index, end: m.index + m[0].length, body: m[1] });
@@ -4039,6 +4344,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       textSpan.appendChild(
         b.type === 'card' ? buildCardEl(parseCardBlock(b.body))
         : b.type === 'goto' ? buildGotoEl(parseGotoBlock(b.body))
+        : b.type === 'find' ? buildFindEl(b.body)
         : b.type === 'ask' ? buildAskEl(parseAskBlock(b.body))
         : b.type === 'sino' ? buildAskEl(parseYesNoBlock(b.body))
         : b.type === 'code' ? buildCodeEl(b.lang, b.body)
@@ -4546,6 +4852,59 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     } catch (e) { return null; }
   }
 
+  /* ── Which room (Android app only) ──
+     So "prendé la luz" means the light where you are. The app listens to the
+     Bluetooth/Wi-Fi around it (window.AndroidNearby) and the devices service
+     matches that against the rooms calibrated on its Location section. The
+     listen starts on the first keystroke, so by the time the message is sent
+     the answer is usually there; send waits for it at most a moment. Only when
+     the app already holds the permission -- the chat never asks for it -- and
+     only in the ordinary chat, where devices are talked about. */
+  var here = { at: 0, result: null, pending: null };
+  var HERE_FRESH_MS = 60000;
+  function nearbyReady() {
+    try {
+      return SPACE === '' && !!(window.AndroidNearby && window.AndroidNearby.status &&
+                                window.AndroidNearby.status() === 'ok');
+    } catch (e) { return false; }
+  }
+  function nearbyScanOnce(ms) {
+    return new Promise(function (resolve) {
+      var cb = '__chatNearby' + Date.now();
+      var timer = setTimeout(function () { delete window[cb]; resolve(null); }, ms + 4000);
+      window[cb] = function (raw) {
+        clearTimeout(timer); delete window[cb];
+        try { var r = JSON.parse(raw); resolve(r.error ? null : r); } catch (e) { resolve(null); }
+      };
+      try { window.AndroidNearby.scan(ms, cb); } catch (e) { clearTimeout(timer); resolve(null); }
+    });
+  }
+  function startHere() {
+    if (!nearbyReady() || here.pending || (Date.now() - here.at) < 20000) return;
+    here.pending = nearbyScanOnce(2000).then(function (scan) {
+      if (!scan) return null;
+      return fetch('/home-devices/api/locate', {
+        method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN},
+        body: JSON.stringify({scan: scan}),
+      }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+    }).then(function (r) {
+      here.pending = null;
+      if (r && r.room) { here.result = r; here.at = Date.now(); }
+      return r;
+    });
+  }
+  async function hereToSend() {
+    if (here.pending) {
+      await Promise.race([here.pending, new Promise(function (ok) { setTimeout(ok, 2500); })]);
+    }
+    var r = here.result;
+    if (!r || (Date.now() - here.at) > HERE_FRESH_MS || r.confidence === 'none') return null;
+    var alt = (r.candidates || []).slice(1).filter(function (c) { return c.share >= 0.25; })
+                                     .map(function (c) { return c.room; });
+    return {room: r.room, confidence: r.confidence, alt: alt};
+  }
+  if (inputEl) inputEl.addEventListener('input', startHere);
+
   /* ── Turns the server owns ──
      A turn is no longer this page's to lose. The worker behind /chat/send runs
      it to completion and files the answer whoever is or is not watching (see
@@ -5045,6 +5404,8 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       if (REPLY) payload.reply_to = REPLY;
       var loc = locationToSend();
       if (loc) payload.location = loc;
+      var where = await hereToSend();
+      if (where) payload.here = where;
       connectEvents();  // follow the conversation this turn runs in
       var resp = await fetch('/chat/send', {
         method:'POST', headers:{'Content-Type':'application/json', 'X-CSRF-Token': CSRF_TOKEN},
@@ -6016,6 +6377,10 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
   var filesList = document.getElementById('files-list');
   var filesBackBtn = document.getElementById('files-back-btn');
   var filesRefreshBtn = document.getElementById('files-refresh-btn');
+  var filesUploadBtn = document.getElementById('files-upload-btn');
+  var filesUploadInput = document.getElementById('files-upload-input');
+  var filesUploadStatus = document.getElementById('files-upload-status');
+  var filesFolder = null;   // this person's Alfred folder, as /chat/workspace reports it
 
   function formatSize(bytes) {
     if (bytes < 1024) return bytes + ' B';
@@ -6059,6 +6424,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         filesList.innerHTML = '<div style="padding:20px;text-align:center;color:#9E7A5A;font-size:.85rem;">No files here yet. Whatever Alfred saves for you appears in this folder.</div>';
         return;
       }
+      filesFolder = data.folder || filesFolder;
       var prefix = data.folder ? data.folder + '/' : '';
       var shortName = function(p) { return prefix && p.indexOf(prefix) === 0 ? p.slice(prefix.length) : p; };
       data.files.forEach(function(f) {
@@ -6109,6 +6475,80 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
   }
 
   function openFiles() { filesPanel.classList.add('open'); loadFiles(); }
+
+  /* Upload into the Alfred folder this panel shows, so what is sent here is
+     what Alfred can see. In pieces, each its own request, as on the Files
+     page (files_upload_chunk): a phone on mobile data loses one piece to a
+     dropped connection, not the whole file, and picking the same file again
+     after a failure resumes it -- the id comes from the file and the folder. */
+  var UP_CHUNK = 8 * 1024 * 1024;
+  function upSay(text, bad) {
+    filesUploadStatus.hidden = !text; filesUploadStatus.textContent = text || '';
+    filesUploadStatus.classList.toggle('bad', !!bad);
+  }
+  async function upId(f, path) {
+    var key = path + '|' + f.name + '|' + f.size + '|' + f.lastModified;
+    var bytes;
+    try { bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))); }
+    catch (e) { bytes = crypto.getRandomValues(new Uint8Array(32)); }
+    return Array.prototype.map.call(bytes.slice(0, 16), function(b) { return b.toString(16).padStart(2, '0'); }).join('');
+  }
+  async function upHas(path, id) {
+    var r = await fetch('/files/api/upload-chunk?' + new URLSearchParams({path: path, upload_id: id}));
+    var d = await r.json();
+    if (!r.ok || typeof d.size !== 'number') throw new Error(d.error || ('HTTP ' + r.status));
+    return d.size;
+  }
+  async function upOne(f, path, onBytes) {
+    var id = await upId(f, path), offset = 0, tries = 0;
+    try { offset = await upHas(path, id); } catch (e) {}
+    if (offset > f.size) offset = 0;
+    while (true) {
+      var fd = new FormData();
+      fd.append('path', path); fd.append('name', f.name); fd.append('upload_id', id);
+      fd.append('offset', String(offset)); fd.append('total', String(f.size));
+      fd.append('chunk', f.slice(offset, offset + UP_CHUNK), 'chunk');
+      var r = null, d = {};
+      try {
+        r = await fetch('/files/api/upload-chunk', {method: 'POST', headers: {'X-CSRF-Token': CSRF_TOKEN}, body: fd});
+        d = await r.json().catch(function() { return {}; });
+      } catch (e) { r = null; }
+      if (r && r.status === 409 && typeof d.size === 'number') { offset = d.size; continue; }
+      if (r && r.ok) {
+        offset = d.size; tries = 0; onBytes(offset);
+        if (d.saved) return d.saved;
+        continue;
+      }
+      if (r && r.status >= 400 && r.status < 500) throw new Error(d.error || ('HTTP ' + r.status));
+      if (++tries > 10) throw new Error({{ t('chat.files_upload_kept_failing')|tojson }});
+      upSay({{ t('chat.files_upload_retrying')|tojson }}.replace('{name}', f.name).replace('{n}', tries), true);
+      await new Promise(function(res) { setTimeout(res, Math.min(30000, 1000 * Math.pow(2, tries))); });
+      try { offset = await upHas(path, id); } catch (e) {}
+    }
+  }
+  filesUploadBtn.addEventListener('click', function() { filesUploadInput.click(); });
+  filesUploadInput.addEventListener('change', async function() {
+    var list = Array.prototype.slice.call(filesUploadInput.files || []);
+    filesUploadInput.value = '';
+    if (!list.length) return;
+    if (!filesFolder) { upSay({{ t('chat.files_upload_no_folder')|tojson }}, true); return; }
+    var all = list.reduce(function(n, f) { return n + f.size; }, 0) || 1, before = 0, errors = [];
+    filesUploadBtn.disabled = true;
+    for (var i = 0; i < list.length; i++) {
+      var f = list[i];
+      try {
+        await upOne(f, filesFolder, function(n) {
+          upSay({{ t('chat.files_uploading')|tojson }}.replace('{name}', f.name)
+                .replace('{pct}', Math.floor((before + n) / all * 100)));
+        });
+      } catch (e) { errors.push(f.name + ' (' + e.message + ')'); }
+      before += f.size;
+    }
+    filesUploadBtn.disabled = false;
+    if (errors.length) upSay({{ t('chat.files_upload_failed')|tojson }}.replace('{files}', errors.join(', ')), true);
+    else upSay({{ t('chat.files_uploaded')|tojson }}.replace('{n}', list.length));
+    loadFiles();
+  });
   filesBackBtn.addEventListener('click', function() { filesPanel.classList.remove('open'); });
   filesRefreshBtn.addEventListener('click', loadFiles);
 

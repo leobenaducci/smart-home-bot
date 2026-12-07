@@ -682,6 +682,15 @@ class _MCPWrapperBase(Tool):
                 ):
                     refreshed_session = True
                     continue
+                # household: a tool's own refusal goes back to the model too. Only
+                # "McpError" reached it, so a model calling a tool with a wrong
+                # argument could not see what was wrong and sent the same call
+                # again (2026-12-05 reviews). The text is the server's answer,
+                # cut short; the log keeps upstream's content rule.
+                if capability_kind == "tool" and isinstance(exc, McpError) and not _is_session_terminated(exc):
+                    logger.warning("MCP tool '{}' refused: code={}", self._name, exc.error.code)
+                    text = " ".join(str(exc.error.message or "").split())[:800]
+                    return ToolResult.error(f"(MCP tool call failed: {text or 'McpError'} [code {exc.error.code}])")
                 if capability_kind == "prompt" and isinstance(exc, McpError):
                     logger.opt(exception=_loggable_exc(exc) if tool_log_content_allowed() else False).error(
                         "MCP prompt '{}' failed: code={} message={}",

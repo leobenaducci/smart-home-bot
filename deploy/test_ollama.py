@@ -235,7 +235,8 @@ check("  and is named for its engine", "PrismML" in OI.display(_lc["steps"]), OI
 _args = OI.llamacpp_args(_lc["steps"], "/m.gguf")
 check("  a window per slot, as the page means it: -c is the whole cache",
       _args[_args.index("-c") + 1] == str(98304 * 2) and _args[_args.index("-np") + 1] == "2", _args)
-check("  thinking off at the server", "--reasoning-budget" in _args)
+check("  thinking off at the server", "--reasoning-budget" in _args
+      and _args[_args.index("--chat-template-kwargs") + 1] == '{"enable_thinking":false}', _args)
 check("  tool calls need --jinja", "--jinja" in _args)
 _unit = OI.render_llamacpp_unit(_lc["steps"], "/opt/home-stack/llamacpp/prism-x/bin", "/m.gguf", {0: 0})
 check("  pinned to its card like an Ollama server", "DeviceAllow=/dev/nvidia0 rw" in _unit
@@ -243,6 +244,34 @@ check("  pinned to its card like an Ollama server", "DeviceAllow=/dev/nvidia0 rw
 _cpu_args = OI.llamacpp_args(_lc["moe"], "/m.gguf")
 check("  a CPU setup offloads nothing", _cpu_args[_cpu_args.index("-ngl") + 1] == "0")
 check("  and opens no card", "/dev/nvidia" not in OI.render_llamacpp_unit(_lc["moe"], "/b", "/m.gguf"))
+BOLT = {"cloud": {"ollama": {"instances": LC_SET["cloud"]["ollama"].get("instances", []), "setups": [
+    {"id": "bolt", "model": "/var/lib/home-stack/models/hf/nvidia/B/Bolt-Q4_K_M.gguf", "engine": "llamacpp",
+     "context": 65536, "gpu": 0,
+     "draft": "hf:ggml-org/gemma-4-E4B-it-GGUF/mtp-gemma-4-E4B-it-Q8_0.gguf", "draft_max": 2,
+     "mmproj": "/var/lib/home-stack/models/hf/nvidia/B/Bolt-mmproj-BF16.gguf"}]}},
+    "assistant": {"models": {"notifications": "ollama-bolt:/var/lib/home-stack/models/hf/nvidia/B/Bolt-Q4_K_M.gguf"}}}
+_bolt = {i["id"]: i for i in OI.instances(BOLT)}["bolt"]
+check("  a drafter and a picture reader carry into the server",
+      _bolt["draft"].endswith("mtp-gemma-4-E4B-it-Q8_0.gguf") and _bolt["draft_type"] == "draft-mtp"
+      and _bolt["draft_max"] == 2 and _bolt["mmproj"].endswith("mmproj-BF16.gguf"), _bolt)
+_bargs = OI.llamacpp_args(_bolt, "/m.gguf", "/d.gguf", "/p.gguf")
+check("  and onto its command line, the drafter on the card with it",
+      _bargs[_bargs.index("-md") + 1] == "/d.gguf" and _bargs[_bargs.index("--spec-type") + 1] == "draft-mtp"
+      and _bargs[_bargs.index("--spec-draft-n-max") + 1] == "2" and _bargs[_bargs.index("--spec-draft-ngl") + 1] == "999"
+      and _bargs[_bargs.index("--mmproj") + 1] == "/p.gguf", _bargs)
+check("  without either, the command line is as it was", "-md" not in _args and "--mmproj" not in _args)
+_bunit = OI.render_llamacpp_unit(_bolt, "/b", "/m.gguf", {0: 0}, "/d.gguf", "/p.gguf")
+check("  the unit runs it", "-md /d.gguf" in _bunit and "--mmproj /p.gguf" in _bunit, _bunit)
+def _with(**kw):
+    return {**BOLT, "cloud": {"ollama": {**BOLT["cloud"]["ollama"],
+            "setups": [{**BOLT["cloud"]["ollama"]["setups"][0], **kw}]}}}
+for kw, why in (({"draft": "/etc/passwd"}, "a drafter outside the models folder"),
+                ({"draft": "gemma4:e4b"}, "a drafter named like an Ollama model"),
+                ({"mmproj": "hf:a/b/../c.gguf"}, "a picture reader that climbs out"),
+                ({"draft_type": "draft-magic"}, "a drafting kind llama.cpp has not got"),
+                ({"draft_max": 99}, "guessing further than 16"),
+                ({"engine": "ollama", "model": "gemma4:e4b"}, "a drafter on an Ollama server")):
+    check(f"  refuses {why}", raises(OI.instances, _with(**kw)) != "", kw)
 check("  the signature changes with the engine",
       OI.signature(_lc["steps"]) != OI.signature({**_lc["steps"], "engine": "llamacpp"}))
 for bad in ("/etc/shadow", "/var/lib/home-stack/models/../../../etc/x.gguf", "hf:a/b/../c.txt",
@@ -278,6 +307,30 @@ check("  and a model Ollama does not have is said so", OH.ollama_blob("nope:1") 
       and "ollama pull" in OH.model_path({"model": "nope:1"})[1])
 check("  a hf: model lands in the stack's models directory",
       str(OH.model_path(_lc["steps"])[0]).startswith(OI.MODELS_DIR + "/hf/prism-ml/"))
+
+print("\na setup's drafter and picture reader are downloaded with it")
+_fetched, _calls2 = [], []
+_hf_models = pathlib.Path(tempfile.mkdtemp())
+_saved = (OI.MODELS_DIR, OH.fetch_hf, OH.install_build, OH.desired_llamacpp_unit, OH._sudo, OH.plan,
+          OH.llamacpp_ready)
+OH.llamacpp_ready = lambda inst, wait_s=0: ""
+OI.MODELS_DIR = str(_hf_models)
+OH.fetch_hf = lambda inst, dest, spec=None: _fetched.append(spec or inst["model"]) or ""
+OH.install_build = lambda inst: None
+OH.desired_llamacpp_unit = lambda inst, minors: ("[Unit]\n", "")
+OH._sudo = lambda argv, data=None: _calls2.append(argv)
+_dset = json.loads(json.dumps(LC_SET))
+_dset["cloud"]["ollama"]["setups"] = [{"id": "d", "model": "hf:o/r/m.gguf", "engine": "llamacpp",
+                                        "draft": "hf:o/r/mtp.gguf", "mmproj": "hf:o/r/mmproj.gguf"}]
+_dset.setdefault("assistant", {}).setdefault("models", {})["everyday"] = "ollama-d:m"
+_dinst = [i for i in OI.instances(_dset) if i["id"] == "d"]
+if _dinst:
+    OH.plan = lambda cfg, inv: [{"id": "d", "unit": _dinst[0]["unit"]}]
+    OH.do_apply(_dset, {"gpus": []}, [{"id": "d", "unit": _dinst[0]["unit"], "changes": ["new"]}], yes=True)
+check("  the model, its drafter and its picture reader are all fetched",
+      sorted(_fetched) == ["hf:o/r/m.gguf", "hf:o/r/mmproj.gguf", "hf:o/r/mtp.gguf"], _fetched)
+(OI.MODELS_DIR, OH.fetch_hf, OH.install_build, OH.desired_llamacpp_unit, OH._sudo, OH.plan,
+ OH.llamacpp_ready) = _saved
 
 print("\nthe llama.cpp builds")
 import llamacpp as LC  # noqa: E402

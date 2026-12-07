@@ -473,7 +473,7 @@ check("the portal: path, gates and the address it forwards to",
       _portal and _portal[0]["path"] == "/garden" and _portal[0]["upstream"].endswith(":21999")
       and _portal[0]["writes"] is False and _portal[0]["house_only"] is True, _portal)
 check("the proxies: the path and its gates, and nothing about where it answers",
-      _proxies == [{"path": "/garden", "house_only": True, "writes": False}], _proxies)
+      _proxies == [{"path": "/garden", "house_only": True, "writes": False, "cookies": []}], _proxies)
 check("no plugin, no mounts -- an empty list, never an unset variable",
       json.loads(D.derive(copy.deepcopy(CFG), {})["derived"]["plugin_mounts"]) == []
       or CFG.get("plugins"), "")
@@ -2234,6 +2234,10 @@ check("the share-admin flag follows `members[].admin`",
 check("the share folder is what the portal serves them under",
       _e1["FILE_SHARE_FOLDER"] == D.share_folder(_CMCFG["members"][0]) == "ana",
       _e1["FILE_SHARE_FOLDER"])
+check("every member is told the household's folders, so a path naming one is not filed inside their own",
+      _e1.get("FILE_SHARE_FOLDERS") == D.member_share_folders(_CMCFG) and
+      "ana" in _e1.get("FILE_SHARE_FOLDERS", "") and _e3.get("FILE_SHARE_FOLDERS") == _e1.get("FILE_SHARE_FOLDERS"),
+      _e1.get("FILE_SHARE_FOLDERS"))
 check("  and is never the id, which is a directory nobody has",
       _e1["FILE_SHARE_FOLDER"] != "user1", _e1["FILE_SHARE_FOLDER"])
 check("whatsapp follows `members[].whatsapp`, per person",
@@ -3689,7 +3693,7 @@ _UNIT_KEYS = {
     "alfred_mcp_identity", "assistant_name_in", "code_broker_tokens",
     "compose_project", "contributions_env_file", "family_directory", "leak_guard",
     "generated_compose", "image_models", "member_ntfy_topics",
-    "member_profiles", "member_profiles_gate", "member_stagger_index",
+    "member_profiles", "member_profiles_gate", "member_stagger_index", "everyday_local",
     "opencode_config", "portal_dashboard", "pull", "self_urls", "skill_floors",
     # collect_env drops these when empty; see the paperless index checks.
     "env_omit_empty",
@@ -3961,9 +3965,15 @@ _gguf = "/var/lib/home-stack/models/hf/a/b/IQ1_M/m-00001-of-00002.gguf"
 check("  Strata serves a .gguf",
       D.opencode_fallback({"cloud": {"opencode": {"fallback": {
           "model": _gguf, "engine": "strata", "lan": True}}}})["engine"] == "strata")
+check("  and a .strata pack",
+      D.opencode_fallback({"cloud": {"opencode": {"fallback": {
+          "model": "/var/lib/home-stack/models/hf/s/I/SQ-10/I-SQ-10.strata",
+          "engine": "strata"}}}})["engine"] == "strata")
 for _bad_fb, _why in (({"model": "ornith:9b", "engine": "strata"}, "an Ollama name on Strata"),
                       ({"model": "ornith:9b", "engine": "vllm"}, "an engine it has no way to run"),
-                      ({"model": "ornith:9b", "lan": "yes"}, "a `lan` that is not a mode")):
+                      ({"model": "ornith:9b", "lan": "yes"}, "a `lan` that is not a mode"),
+                      ({"model": "/var/lib/home-stack/models/x/I-SQ-10.strata"},
+                       "a .strata pack on llama.cpp, which cannot read it")):
     try:
         D.opencode_fallback({"cloud": {"opencode": {"fallback": _bad_fb}}})
         check(f"  refuses {_why}", False)
@@ -5142,7 +5152,79 @@ check("  a unit built with `build: true` has its compose images recorded too",
       "config --images" in _ds)
 
 print()
+
+# cloud.everyday_local: everyday Alfred's local model on the Studio's card.
+print("\neveryday Alfred's local model")
+_EL = {"cloud": {"everyday_local": {
+    "model": "/var/lib/home-stack/models/hf/x/Qwen4-35B-A3B-Compact.strata",
+    "build": "Compact", "served": "qwen4-35b-a3b-compact", "context": 32768, "parallel": 2}}}
+_el = D.everyday_local(_EL)
+check("unset is off", D.everyday_local({}) == {})
+check("the setting is read with its defaults",
+      _el["gpu"] == 1 and _el["roles"] == ["everyday", "planner"] and _el["served"] == "qwen4-35b-a3b-compact", _el)
+for _bad, _why in (({"model": "/tmp/x.strata", "served": "a"}, "outside the models directory"),
+                   ({"model": "/var/lib/home-stack/models/x.gguf", "served": "a"}, "not a .strata pack"),
+                   ({"model": "/var/lib/home-stack/models/../x.strata", "served": "a"}, "a parent path"),
+                   ({"model": "/var/lib/home-stack/models/x.strata"}, "no served id"),
+                   ({"model": "/var/lib/home-stack/models/x.strata", "served": "a", "roles": ["designer"]},
+                    "a role that cannot go local")):
+    try:
+        D.everyday_local({"cloud": {"everyday_local": _bad}}); _ok = False
+    except SystemExit:
+        _ok = True
+    check(f"  refused: {_why}", _ok)
+check("its key is derived, and not the Programmer's",
+      D.derive_everyday_local_key("s") != D.derive_programmer_local_key("s")
+      and len(D.derive_everyday_local_key("s")) == 64)
+check("its image is pinned apart from the Programmer's",
+      D.EVERYDAY_LOCAL_IMAGE != D.STRATA_IMAGE and "0.2.28" in D.EVERYDAY_LOCAL_IMAGE)
+_ELCFG = copy.deepcopy(CFG); _ELCFG.setdefault("cloud", {})["everyday_local"] = _EL["cloud"]["everyday_local"]
+_dv = D.derive(_ELCFG, {"PROXY_SHARED_SECRET": "s"})["derived"]
+check("every assistant is given the key", _dv.get("everyday_local_api_key") == D.derive_everyday_local_key("s"))
+check("  and a placeholder when it is off, never an empty variable",
+      D.derive(copy.deepcopy(CFG), {"PROXY_SHARED_SECRET": "s"})["derived"].get("everyday_local_api_key") == "disabled")
+
+_base = (D.ROOT / "services/nanobot/config/config.json").read_text(encoding="utf-8")
+_on = json.loads(D.apply_model_choices(_base, {**_EL, "assistant": {"models": {"everyday": "claude-haiku-5-5"}}}))
+_lf = _on["agents"]["defaults"].get("localFirst") or {}
+check("the assistants are told to go local first, for everyday and the planner",
+      _lf.get("provider") == "everyday_local" and _lf.get("model") == "qwen4-35b-a3b-compact"
+      and _lf.get("roles") == ["everyday", "planner"] and _lf.get("contextWindowTokens") == 32768, _lf)
+_pv = (_on.get("providers") or {}).get("everyday_local") or {}
+check("  through a provider on the assistants' network, its key from the environment",
+      _pv.get("apiBase") == "http://everyday-local:8080/v1" and _pv.get("apiKey") == "${EVERYDAY_LOCAL_API_KEY}", _pv)
+_off = json.loads(D.apply_model_choices(json.dumps(_on), {"assistant": {"models": {"everyday": "claude-haiku-5-5"}}}))
+check("  and both are taken out when the setting goes",
+      "localFirst" not in _off["agents"]["defaults"] and "everyday_local" not in (_off.get("providers") or {}))
+_rot = json.loads(D.apply_model_choices(_base, {"assistant": {
+    "models": {"everyday": "claude-haiku-5-5", "designer": "gpt-6-sol"},
+    "rotation": {"everyday": ["claude-haiku-5-5", "gpt-6-luna"], "designer": ["gpt-6-sol", "claude-sonnet-5-5"]}}}))
+_mr = _rot["agents"]["defaults"].get("modelRotation") or {}
+check("a rotation is written per role, every arm with its provider",
+      _mr.get("everyday") == [{"model": "claude-haiku-5-5", "provider": "custom"},
+                              {"model": "gpt-6-luna", "provider": "custom"}]
+      and [a["model"] for a in _mr.get("designer", [])] == ["gpt-6-sol", "claude-sonnet-5-5"], _mr)
+check("  and the role keeps its single model for turns with no conversation",
+      _rot["agents"]["defaults"].get("model") == "claude-haiku-5-5")
+for _badrot, _why in (({"everyday": ["claude-haiku-5-5"]}, "one arm"),
+                      ({"everyday": ["a", "a"]}, "the same arm twice"),
+                      ({"vision": ["a", "b"]}, "a role that does not rotate")):
+    try:
+        D.apply_model_choices(_base, {"assistant": {"models": {"everyday": "a"}, "rotation": _badrot}}); _ok = False
+    except SystemExit:
+        _ok = True
+    check(f"  refused: {_why}", _ok)
+try:
+    _lean = json.loads(_base); _lean["providers"].pop("nanogpt", None)
+    D.apply_model_choices(json.dumps(_lean), {"assistant": {"models": {"everyday": "a"},
+                                                "rotation": {"everyday": ["a", "nanogpt:x/y"]}}})
+    _ok = False
+except (SystemExit, D.DeployError):
+    _ok = True
+check("  refused: an arm on a provider this assistant does not declare", _ok)
+
 if failures:
     print(f"{len(failures)} FAILED: " + ", ".join(failures))
     raise SystemExit(1)
 print("all checks passed")
+

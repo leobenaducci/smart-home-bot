@@ -36,8 +36,12 @@ from pathlib import Path
 
 # The flavours a setup may name, pinned. `repo` is cloned at `ref` exactly.
 FLAVORS: dict[str, dict[str, str]] = {
+    # b12921 (2026-12): the drafters -- Gemma 4's MTP heads (draft-mtp) and
+    # DFlash -- and the Gemma 4 E2B/E4B prompt speed-up of 2026-11-03. Measured
+    # here with NVIDIA's Nemotron-3.5-Bolt-E4B and the gemma4-e4b MTP drafter:
+    # 94-116 tok/s written against 69-75 without (2026-12-04).
     "vanilla": {"label": "llama.cpp", "repo": "https://github.com/ggml-org/llama.cpp",
-                "ref": "b11171"},
+                "ref": "b12921"},
     # The build the household ran Bonsai 2 on (2026-09-22): "0.2.0-dev (build
     # 10709, commit 9a9394a89)".
     "prism": {"label": "llama.cpp (PrismML)", "repo": "https://github.com/PrismML-Eng/llama.cpp",

@@ -1339,6 +1339,42 @@ check("the worker hands a stuck turn to Go at once, text or not",
 A.OPENCODE_LOCAL_FIRST, A._studio_rendering = _saved_first, _saved_render
 A.OPENCODE_FALLBACK = _saved_fb
 
+print("\nrecovery finds a long conversation by the day it was last written")
+# A Programmer conversation begun nine days ago and still going today: its
+# session was *created* back then. The sweep used to skip it, so a portal
+# restart mid-turn lost the answer for good (2026-12-06).
+_saved_req, _saved_api, _saved_q = A.requests, A.OPENCODE_API, A._queue_running
+A.OPENCODE_API = "v2"
+A._queue_running = lambda *a: False
+_scope = A.CHAT_SPACES[A.OPENCODE_SPACE]["scope"]
+_today = A.datetime.now(A.TASKS_TZ).strftime("%Y-%m-%d")
+_old = (A.datetime.now(A.TASKS_TZ) - A.timedelta(days=9)).strftime("%Y-%m-%d")
+_conn = A._opencode_conn()
+_saved_rows = _conn.execute("SELECT chat_id, session_id, directory, api, created FROM sessions").fetchall()
+_conn.execute("DELETE FROM sessions")
+_conn.execute("INSERT INTO sessions (chat_id, session_id, directory, api, created) VALUES (?,?,?,?,?)",
+              (f"homeweb:{LOGIN}:{_today}:{_scope}:777", "ses_long", "", "v2", int(A.time.time()) - 9 * 86400))
+_conn.execute("INSERT INTO sessions (chat_id, session_id, directory, api, created) VALUES (?,?,?,?,?)",
+              (f"homeweb:{LOGIN}:{_old}:{_scope}:555", "ses_stale", "", "v2", int(A.time.time()) - 9 * 86400))
+_conn.commit()
+_conn.close()
+_answer = {"data": [{"type": "assistant", "time": {"created": 20, "completed": int(A.time.time() * 1000)},
+                     "content": [{"type": "text", "text": "Pinout added to the README."}]},
+                    {"type": "user", "text": "draw the pinout", "time": {"created": 10}}]}
+A.requests = Recorder(get=lambda u, kw: FakeResp(ok=True, payload=_answer))
+check("the missed answer of a conversation started nine days ago is filed", A._opencode_recover_once() == 1)
+_filed = [m for m in A.load_user_history(LOGIN, _today, A.OPENCODE_SPACE) if m.get("recovered")]
+check("  in today's conversation", [(m["text"], m.get("conv")) for m in _filed]
+      == [("Pinout added to the README.", 777)], _filed)
+check("  and a conversation last written nine days ago is left alone",
+      not any("ses_stale" in u for u, _kw in A.requests.gets), A.requests.gets)
+A.requests, A.OPENCODE_API, A._queue_running = _saved_req, _saved_api, _saved_q
+_conn = A._opencode_conn()
+_conn.execute("DELETE FROM sessions")
+_conn.executemany("INSERT INTO sessions (chat_id, session_id, directory, api, created) VALUES (?,?,?,?,?)", _saved_rows)
+_conn.commit()
+_conn.close()
+
 print()
 if failures:
     print(f"{len(failures)} FAILED: {', '.join(failures)}")

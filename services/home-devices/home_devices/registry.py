@@ -64,7 +64,7 @@ def merged_discovered(dev: dict) -> dict | None:
 # What a device *is*, as the page and the assistant read it. A backend maps its
 # own vocabulary onto these; anything it cannot place is `other`.
 KINDS = ("light", "switch", "plug", "fan", "cover", "climate", "lock", "media",
-         "vacuum", "sensor", "binary_sensor", "button", "camera", "other")
+         "vacuum", "sensor", "binary_sensor", "button", "camera", "repeater", "other")
 
 
 @dataclass
@@ -201,9 +201,42 @@ class Registry:
             self.save()
         return created
 
+    # --- devices added by hand ----------------------------------------------
+    # A lamp with an ordinary switch, a ceiling light, the fridge: things in the
+    # house no backend can see. Kept so they can be on the plan and the
+    # assistant can say where they are; they have no routes, so nothing can
+    # switch them, and no scan can mark them missing.
+
+    def add_manual(self, name: str, kind: str, room: str = "", now: float | None = None) -> dict:
+        name = str(name or "").strip()[:80]
+        if not name:
+            raise ValueError("a device needs a name")
+        if kind not in KINDS:
+            raise ValueError(f"kind is one of {', '.join(KINDS)}")
+        now = now or time.time()
+        with self._lock:
+            dev_id = self._new_id(name)
+            self.devices[dev_id] = {
+                "id": dev_id, "status": "active", "name": name, "room": str(room or "").strip()[:80],
+                "kind": kind, "aliases": [], "position": None, "manual": True,
+                "first_seen": now, "last_seen": now, "routes": [], "discovered": {}, "missing": False,
+            }
+            self.save()
+            return self.devices[dev_id]
+
+    def remove_manual(self, dev_id: str) -> None:
+        with self._lock:
+            dev = self.devices.get(dev_id)
+            if dev is None:
+                raise KeyError(dev_id)
+            if not dev.get("manual"):
+                raise ValueError("only a device added by hand can be removed; ignore the others")
+            del self.devices[dev_id]
+            self.save()
+
     # --- the household's edits -------------------------------------------
 
-    EDITABLE = {"name", "room", "status", "kind", "aliases", "position"}
+    EDITABLE = {"name", "room", "status", "kind", "aliases", "position", "icon"}
 
     def update(self, dev_id: str, changes: dict) -> dict:
         with self._lock:
@@ -217,6 +250,13 @@ class Registry:
                 raise ValueError(f"status is one of {', '.join(STATUSES)}")
             if "kind" in changes and changes["kind"] not in KINDS:
                 raise ValueError(f"kind is one of {', '.join(KINDS)}")
+            if "icon" in changes:
+                # One emoji of the household's choosing over the kind's (a washing
+                # machine is a door sensor to Home Assistant); empty goes back to it.
+                icon = str(changes["icon"] or "").strip()
+                if len(icon) > 8 or any(c.isascii() and not c.isspace() for c in icon):
+                    raise ValueError("icon is one emoji")
+                changes["icon"] = icon
             for key in ("name", "room"):
                 if key in changes:
                     changes[key] = str(changes[key] or "").strip()[:80]

@@ -164,6 +164,47 @@ def local_model(env_file: Path, port: int, model: str):
     return call
 
 
+PROGRAMMER_PREFIX = (
+    "This is the nightly review of yesterday's turns, started by the 2am timer. Nobody is "
+    "watching: change nothing, start no fix, run nothing that writes. You may read the code "
+    "and the logs to find where each problem comes from -- that is what makes this review "
+    "worth more than a guess. End your reply with the JSON below and nothing after it.\n\n")
+POLL_S = 10
+
+
+def programmer(port: int, secret: str, login: str, timeout_s: float = MODEL_TIMEOUT_S):
+    """A caller that has the reader's Programmer write the review: one run in
+    `opencode serve` on Go (CLAUDE.md: Go is for opencode serve, whoever
+    starts the run), started and polled through the portal as that login."""
+    import time
+
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    headers = {"X-Proxy-Secret": secret, "X-Proxy-User": login, "Content-Type": "application/json"}
+
+    def ask(path: str, body: dict | None = None) -> dict:
+        req = urllib.request.Request(f"https://127.0.0.1:{port}{path}", headers=headers,
+                                     data=json.dumps(body).encode() if body is not None else None)
+        with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
+            return json.load(r)
+
+    def call(prompt: str) -> str:
+        started = ask("/improve/api/review", {"prompt": PROGRAMMER_PREFIX + prompt})
+        if not started.get("ok"):
+            raise OSError(started.get("error") or "the Programmer did not start")
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            time.sleep(POLL_S)
+            state = ask(f"/improve/api/review/{started['turn']}")
+            if state.get("done"):
+                if state.get("error") and not state.get("text"):
+                    raise OSError(str(state["error"]))
+                return state.get("text") or ""
+        raise TimeoutError("the Programmer's review did not finish in time")
+    return call
+
+
 def parse(answer: str, known_ids: set[str]) -> dict | None:
     """The model's JSON, held to the shape: known keys, known episode ids, at
     most MAX_ISSUES. None when there is no object in it at all."""

@@ -962,33 +962,81 @@
     $('uploadBtn').onclick = () => $('fileInput').click();
     $('fileInput').onchange = () => { if ($('fileInput').files.length) uploadFiles($('fileInput').files); };
 
-    function uploadFiles(files) {
+    /* In pieces, each its own request, so a phone on mobile data survives a
+       dropped connection: a failed piece is sent again, and the server says how
+       much it already holds (files_upload_chunk). The id comes from the file
+       and the folder, so picking the same file again after a failure resumes
+       it instead of starting over. */
+    const CHUNK = 8 * 1024 * 1024;
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    async function uploadId(f, path) {
+      const key = `${path}|${f.name}|${f.size}|${f.lastModified}`;
+      try {
+        const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+        return [...new Uint8Array(h)].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('');
+      } catch {
+        return [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+      }
+    }
+    async function serverHas(path, id) {
+      const r = await fetch('/files/api/upload-chunk?' + new URLSearchParams({path, upload_id: id}));
+      const d = await r.json();
+      if (!r.ok || typeof d.size !== 'number') throw new Error(d.error || 'HTTP ' + r.status);
+      return d.size;
+    }
+    async function uploadOne(f, path, onBytes) {
+      const id = await uploadId(f, path);
+      let offset = 0, tries = 0;
+      try { offset = await serverHas(path, id); } catch {}
+      if (offset > f.size) offset = 0;
+      while (true) {
+        const fd = new FormData();
+        fd.append('path', path); fd.append('name', f.name); fd.append('upload_id', id);
+        fd.append('offset', String(offset)); fd.append('total', String(f.size));
+        fd.append('chunk', f.slice(offset, offset + CHUNK), 'chunk');
+        let r, data;
+        try {
+          r = await fetch('/files/api/upload-chunk', {
+            method: 'POST', headers: {'X-CSRF-Token': CSRF_TOKEN}, body: fd});
+          data = await r.json().catch(() => ({}));
+        } catch (e) { r = null; }
+        if (r && r.status === 409 && typeof data.size === 'number') { offset = data.size; continue; }
+        if (r && r.ok) {
+          offset = data.size; tries = 0; onBytes(offset);
+          if (data.saved) return data.saved;
+          continue;
+        }
+        // Refused outright (signed out, no access, a bad name): retrying cannot help.
+        if (r && r.status >= 400 && r.status < 500) throw new Error(data.error || 'HTTP ' + r.status);
+        if (++tries > 10) throw new Error('the connection kept failing');
+        setStatus(`Connection lost; retrying ${f.name} (${tries}/10)…`, true);
+        await sleep(Math.min(30000, 1000 * 2 ** tries));
+        try { offset = await serverHas(path, id); } catch {}
+      }
+    }
+    async function uploadFiles(files) {
       if (room.kind !== 'files') return;
       if (IS_ADMIN && currentPath === '') { setStatus('Open a folder first to upload files.', true); return; }
-      const fd = new FormData();
-      fd.append('path', currentPath);
-      for (const f of files) fd.append('files', f);
-      const xhr = new XMLHttpRequest();
+      const path = currentPath, list = [...files];
+      const all = list.reduce((n, f) => n + f.size, 0) || 1;
       const bar = $('progress');
       bar.style.display = 'block';
-      xhr.upload.onprogress = ev => {
-        if (ev.lengthComputable) bar.firstElementChild.style.width = (ev.loaded / ev.total * 100) + '%';
-      };
-      xhr.onload = () => {
-        bar.style.display = 'none'; bar.firstElementChild.style.width = '0%';
-        $('fileInput').value = '';
+      let before = 0;
+      const saved = [], errors = [];
+      for (const f of list) {
+        setStatus(`Subiendo ${f.name}…`);
         try {
-          const data = JSON.parse(xhr.responseText);
-          if (data.errors && data.errors.length) setStatus('Upload errors: ' + data.errors.join(', '), true);
-          else setStatus(`Subido${data.saved.length > 1 ? 's' : ''}: ${data.saved.join(', ')}`);
-        } catch { setStatus('Upload failed', true); }
-        navigate(currentPath);
-      };
-      xhr.onerror = () => { bar.style.display = 'none'; setStatus('Network error while uploading', true); };
-      xhr.open('POST', '/files/api/upload');
-      xhr.setRequestHeader('X-CSRF-Token', CSRF_TOKEN);
-      xhr.send(fd);
-      setStatus('Subiendo…');
+          saved.push(await uploadOne(f, path, n => {
+            bar.firstElementChild.style.width = ((before + n) / all * 100) + '%';
+          }));
+        } catch (e) { errors.push(`${f.name} (${e.message})`); }
+        before += f.size;
+      }
+      bar.style.display = 'none'; bar.firstElementChild.style.width = '0%';
+      $('fileInput').value = '';
+      if (errors.length) setStatus('Upload errors: ' + errors.join(', ') + ' — pick the same file again to resume.', true);
+      else setStatus(`Subido${saved.length > 1 ? 's' : ''}: ${saved.join(', ')}`);
+      navigate(currentPath);
     }
 
     // Drag & drop (only for writable rooms)

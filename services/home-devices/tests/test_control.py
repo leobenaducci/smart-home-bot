@@ -109,3 +109,21 @@ def test_a_room_as_people_say_it():
         control.match_room(devs, "bedroom")
     with pytest.raises(ActionError, match="no room"):
         control.match_room(devs, "kitchen")
+
+
+def test_a_repeater_is_its_own_kind_and_room_lights_leave_it_alone(tmp_path):
+    """A Zigbee relay kept as a repeater: Home Assistant calls it a light, and
+    "turn off the lights" there would cut the mesh (2026-12-04)."""
+    from home_devices.registry import Registry, Candidate
+    from home_devices import control
+    reg = Registry(tmp_path / "devices.json")
+    reg.observe("ha", [Candidate(key="ha:device:r1", backend="ha", name="Zigbee Repeater", kind="light"),
+                       Candidate(key="ha:device:l1", backend="ha", name="Luz Paula", kind="light")])
+    for i in list(reg.devices):
+        reg.update(i, {"status": "active", "room": "Oficina"})
+    reg.update("zigbee-repeater", {"kind": "repeater"})
+    reg.observe("ha", [Candidate(key="ha:device:r1", backend="ha", name="Zigbee Repeater", kind="light"),
+                       Candidate(key="ha:device:l1", backend="ha", name="Luz Paula", kind="light")])
+    assert reg.devices["zigbee-repeater"]["kind"] == "repeater"          # a rescan keeps it
+    hit = control.in_room(list(reg.devices.values()), "Oficina")
+    assert [d["id"] for d in hit] == ["luz-paula"]

@@ -89,7 +89,17 @@ DEFAULTS = {
     # llama.cpp only: thinking off at the server (--reasoning-budget 0). A
     # caller asks per request as well, but not every template honours it.
     "thinking": True,
+    # llama.cpp only: a drafter that guesses the next tokens for the model to
+    # check (speculative decoding: faster writing, the same text), how it
+    # drafts, and how far ahead; and the picture reader (mmproj) a model needs
+    # to see images. Files, in the same forms as `model`: hf:owner/repo/file.gguf
+    # or a .gguf in MODELS_DIR.
+    "draft": "",
+    "draft_type": "draft-mtp",
+    "draft_max": 3,
+    "mmproj": "",
 }
+DRAFT_TYPES = ("draft-mtp", "draft-dflash", "draft-eagle3", "draft-simple")
 MODEL_RE = re.compile(r"[A-Za-z0-9][\w.:/@+\-]{0,199}")
 
 
@@ -170,6 +180,32 @@ def check_llamacpp_model(model: str, what: str) -> str:
                         f"or a .gguf file in {MODELS_DIR}")
 
 
+def check_llamacpp_file(value: str, what: str) -> str:
+    """A drafter or picture-reader file: a GGUF, never an Ollama name -- those
+    are a model's own store, with no file of this kind to point at."""
+    value = str(value or "").strip()
+    if not value:
+        return ""
+    if HF_RE.fullmatch(value) or (GGUF_PATH_RE.fullmatch(value) and ".." not in value):
+        return value
+    raise InstanceError(f"{what}: {value!r} -- hf:owner/repo/file.gguf, or a .gguf file in {MODELS_DIR}")
+
+
+def _llamacpp_extras(entry: dict, engine: str, what: str) -> dict:
+    """The drafter and picture-reader fields, checked. llama.cpp's own: an
+    Ollama server has neither flag, so naming one there is refused."""
+    draft = check_llamacpp_file(entry.get("draft"), f"{what}.draft")
+    mmproj = check_llamacpp_file(entry.get("mmproj"), f"{what}.mmproj")
+    if engine == "ollama" and (draft or mmproj):
+        raise InstanceError(f"{what}: a drafter or picture reader is llama.cpp's; pick llama.cpp as its engine")
+    kind = str(entry.get("draft_type") or "draft-mtp").strip()
+    if kind not in DRAFT_TYPES:
+        raise InstanceError(f"{what}.draft_type is {kind!r}; one of {', '.join(DRAFT_TYPES)}")
+    return {"draft": draft, "draft_type": kind,
+            "draft_max": _int(entry.get("draft_max"), 3, 1, 16, f"{what}.draft_max"),
+            "mmproj": mmproj}
+
+
 def normalize(entry: dict, where: str = "cloud.ollama.instances") -> dict:
     """One entry, with every field present and checked."""
     if not isinstance(entry, dict):
@@ -232,6 +268,7 @@ def normalize(entry: dict, where: str = "cloud.ollama.instances") -> dict:
     elif out["unit"].startswith("llamacpp-"):
         raise InstanceError(f"{what}.unit: an Ollama server's unit is ollama or ollama-<name>")
     out["model"] = model
+    out.update(_llamacpp_extras(entry, engine, what))
     out["pinned"] = bool(entry.get("pinned")) and bool(model)
     if model:
         # One model is the point of a setup: a second one loaded beside it
@@ -365,6 +402,7 @@ def normalize_setup(entry: dict) -> dict:
         "id": sid, "name": re.sub(r"[\x00-\x1f]", " ", str(entry.get("name") or "").strip())[:40],
         "model": model, "kv_cache": kv, "engine": engine,
         "thinking": bool(entry.get("thinking", True)),
+        **_llamacpp_extras(entry, engine, what),
         "context": _int(entry.get("context"), 8192, 512, 1 << 21, f"{what}.context"),
         "parallel": _int(entry.get("parallel"), 1, 1, 64, f"{what}.parallel"),
         "gpu": "cpu" if cpu else (fixed or "auto"),
@@ -437,7 +475,8 @@ def setup_instances(cfg: dict, general: list[dict] | None = None) -> list[dict]:
             "cpu": s["gpu"] == "cpu",
             "context": s["context"], "parallel": s["parallel"], "kv_cache": s["kv_cache"],
             "model": s["model"], "pinned": True, "managed": True, "max_models": 1,
-            "engine": s["engine"], "thinking": s["thinking"]})
+            "engine": s["engine"], "thinking": s["thinking"],
+            **{k: s[k] for k in ("draft", "draft_type", "draft_max", "mmproj")}})
         inst["setup"] = True
         out.append(inst)
     return out
@@ -680,7 +719,7 @@ def instance_from_unit(iid: str, unit: str, shown: dict, index_of_minor: dict[in
 # compared as text, and replaced when it differs. Every value in it has been
 # through normalize() and the model path through the host's resolver, which
 # only returns paths inside Ollama's store or MODELS_DIR.
-def llamacpp_args(inst: dict, model_path: str) -> list[str]:
+def llamacpp_args(inst: dict, model_path: str, draft_path: str = "", mmproj_path: str = "") -> list[str]:
     args = ["-m", model_path, "--alias", inst["model"],
             "--host", "0.0.0.0", "--port", str(inst["port"]),
             # llama.cpp's -c is the whole cache, shared by the slots; the page
@@ -690,15 +729,29 @@ def llamacpp_args(inst: dict, model_path: str) -> list[str]:
             "-fa", "on" if inst["flash_attention"] else "off",
             "-ctk", inst["kv_cache"], "-ctv", inst["kv_cache"], "--jinja"]
     if not inst.get("thinking", True):
-        args += ["--reasoning-budget", "0"]
+        # Both: the budget is what some templates honour (Bonsai); a Gemma 4
+        # template ignores it and only stops filing its reasoning apart, so the
+        # thinking lands in the answer -- enable_thinking is what turns it off
+        # there (Nemotron-3.5-Bolt-E4B, 2026-12-04: 0.28 s and a plain "No",
+        # against 1.2 s spent reasoning first).
+        args += ["--reasoning-budget", "0", "--chat-template-kwargs", '{"enable_thinking":false}']
+    if draft_path:
+        # The drafter on the same card as the model, all of it: a drafter
+        # split onto the CPU costs more than it saves.
+        args += ["-md", draft_path, "--spec-type", inst.get("draft_type") or "draft-mtp",
+                 "--spec-draft-n-max", str(inst.get("draft_max") or 3),
+                 "--spec-draft-ngl", "0" if inst.get("cpu") else "999"]
+    if mmproj_path:
+        args += ["--mmproj", mmproj_path]
     return args
 
 
 def render_llamacpp_unit(inst: dict, bin_dir: str, model_path: str,
-                         minors: dict[int, int] | None = None) -> str:
+                         minors: dict[int, int] | None = None, draft_path: str = "",
+                         mmproj_path: str = "") -> str:
     import shlex
     exec_start = " ".join(shlex.quote(a) for a in [f"{bin_dir}/llama-server",
-                                                    *llamacpp_args(inst, model_path)])
+                                                    *llamacpp_args(inst, model_path, draft_path, mmproj_path)])
     lines = ["[Unit]",
              f"Description=llama.cpp ({inst['label'] or inst['id']}) - managed by home-stack",
              "After=network-online.target",

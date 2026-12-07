@@ -7,7 +7,7 @@
 // Shares app.js's globals: devices, api, csrf, t, ICONS, render.
 const SVGNS = 'http://www.w3.org/2000/svg';
 const ON_STATES = ['on', 'open', 'playing', 'heat', 'cool', 'auto', 'cleaning'];
-const plan = { list: [], doc: null, id: null, view: null, editing: false, dragging: false };
+const plan = { list: [], doc: null, id: null, view: null, editing: false, dragging: false, picked: null };
 
 function store(key, value) {
   try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); }
@@ -39,6 +39,22 @@ function drawDrawing() {
   svg.replaceChildren();
   const doc = plan.doc;
   if (!doc) return;
+  // Outside areas (the street), under everything: grey, labelled, never a room.
+  const areas = el('g', { class: 'areas' });
+  ((doc.sketch && doc.sketch.areas) || []).forEach(a => {
+    areas.append(el('polygon', { class: 'area ' + a.kind, points: a.poly.map(pt).join(' ') }));
+    if (a.name) {
+      const xs = a.poly.map(p => p[0]), ys = a.poly.map(p => p[1]);
+      const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
+      const cx = Math.min(...xs) + w / 2, cy = Math.min(...ys) + h / 2;
+      const label = el('text', { class: 'area-label', x: cx, y: -cy, 'font-size': Math.max(0.3, Math.min(0.8, Math.min(w, h) / 4)),
+        'text-anchor': 'middle', 'dominant-baseline': 'central' });
+      // A tall, narrow strip reads along its length.
+      if (h > 2 * w) label.setAttribute('transform', `rotate(-90 ${cx} ${-cy})`);
+      label.textContent = a.name;
+      areas.append(label);
+    }
+  });
   const rooms = el('g', { class: 'rooms' });
   const tint = roomTint(doc);
   if (tint) rooms.append(tint);
@@ -59,7 +75,12 @@ function drawDrawing() {
     });
     texts.append(node);
   });
-  svg.append(rooms, lines, texts);
+  const rot = el('g', { id: 'plan-rot' });
+  rot.append(areas, rooms, lines, texts);
+  svg.append(rot);
+  applyRotation();
+  drawHere();
+  if (window.roomsRedraw) roomsRedraw();
 }
 
 // The rooms the server found, one faint colour each: the grid painted onto a
@@ -92,32 +113,267 @@ function roomTint(doc) {
 
 function fit() {
   if (!plan.doc) return;
-  const [x0, y0, x1, y1] = plan.doc.bounds;
-  const pad = Math.max(x1 - x0, y1 - y0) * 0.04 || 1;
-  setView({ x: x0 - pad, y: -y1 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad });
+  let [x0, y0, x1, y1] = plan.doc.bounds;
+  // The drawing's bounds leave out the outside areas, which are not in it.
+  ((plan.doc.sketch && plan.doc.sketch.areas) || []).forEach(a => a.poly.forEach(([x, y]) => {
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }));
+  // The corners as the rotated group shows them (SVG space, y down).
+  const r = plan.rot * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
+  const pts = [[x0, -y0], [x1, -y0], [x0, -y1], [x1, -y1]].map(([x, y]) => [x * c - y * s, x * s + y * c]);
+  const vx0 = Math.min(...pts.map(p => p[0])), vx1 = Math.max(...pts.map(p => p[0]));
+  const vy0 = Math.min(...pts.map(p => p[1])), vy1 = Math.max(...pts.map(p => p[1]));
+  const pad = Math.max(vx1 - vx0, vy1 - vy0) * 0.04 || 1;
+  setView({ x: vx0 - pad, y: vy0 - pad, w: vx1 - vx0 + 2 * pad, h: vy1 - vy0 + 2 * pad });
 }
 
 function setView(v) {
   plan.view = v;
   document.getElementById('plan-svg').setAttribute('viewBox', `${v.x} ${v.y} ${v.w} ${v.h}`);
   placeMarkers();
+  if (window.roomsRedraw) roomsRedraw();
 }
 
 // Screen pixels <-> drawing units, through the SVG's own matrix (which
 // already accounts for preserveAspectRatio's letterboxing).
 function toScreen(x, y) {
   const svg = document.getElementById('plan-svg');
-  const m = svg.getScreenCTM(), box = document.getElementById('plan-stage').getBoundingClientRect();
+  const m = drawingCTM(), box = document.getElementById('plan-stage').getBoundingClientRect();
   if (!m) return null;
   const p = new DOMPoint(x, -y).matrixTransform(m);
   return { left: p.x - box.left, top: p.y - box.top };
 }
 
+// Through the rotated group, so a marker, a tap and a drop land on the same
+// spot of the house whatever way the plan is turned.
+function drawingCTM() {
+  const g = document.getElementById('plan-rot');
+  return (g || document.getElementById('plan-svg')).getScreenCTM();
+}
+
 function toDrawing(clientX, clientY) {
-  const m = document.getElementById('plan-svg').getScreenCTM();
+  const m = drawingCTM();
   if (!m) return null;
   const p = new DOMPoint(clientX, clientY).matrixTransform(m.inverse());
   return { x: Math.round(p.x * 1000) / 1000, y: Math.round(-p.y * 1000) / 1000 };
+}
+
+// --- turning the plan -------------------------------------------------------------
+// Three ways, chosen with the 🧭 button and kept on this phone:
+//   auto     upright on a wide screen, a quarter turn clockwise on a tall one;
+//   compass  what is in front of you is at the top (the phone's own compass,
+//            calibrated once by pointing it at the street: the plan's right);
+//   fixed    as drawn.
+// Never while rooms are being edited: the editor works on the plan as drawn.
+plan.rot = 0;
+plan.rotMode = localStorage.getItem('plan.rotMode') || 'auto';
+plan.heading = null;                                   // the phone's, degrees from north
+plan.streetHeading = Number(localStorage.getItem('plan.streetHeading'));   // the plan's +x
+if (!Number.isFinite(plan.streetHeading) || localStorage.getItem('plan.streetHeading') === null) plan.streetHeading = null;
+
+function wantedRotation() {
+  if (typeof rooms !== 'undefined' && rooms.on) return 0;
+  if (plan.rotMode === 'fixed') return 0;
+  if (plan.rotMode === 'compass' && plan.heading !== null && plan.streetHeading !== null) {
+    // Facing the street (the plan's +x) puts the street at the top: a quarter
+    // turn anticlockwise. Every other heading turns from there.
+    return ((plan.streetHeading - plan.heading - 90) % 360 + 540) % 360 - 180;
+  }
+  // The phone held upright (the window, not the plan's box: the box measures
+  // nothing while the plan is still loading).
+  return window.innerHeight > window.innerWidth ? 90 : 0;
+}
+
+function applyRotation() {
+  const g = document.getElementById('plan-rot');
+  if (!g) return;
+  plan.rot = wantedRotation();
+  g.setAttribute('transform', `rotate(${plan.rot})`);
+  // Words stay upright: each label turns back by the same angle about itself.
+  g.querySelectorAll('text').forEach(tx => {
+    if (!tx.dataset.base) tx.dataset.base = tx.getAttribute('transform') || ' ';
+    const x = tx.getAttribute('x'), y = tx.getAttribute('y');
+    tx.setAttribute('transform', `${tx.dataset.base.trim()} rotate(${-plan.rot} ${x} ${y})`.trim());
+  });
+}
+
+// A new angle: turn, then frame the house again (a quarter turn changes its shape).
+function rotationChanged(refit) {
+  const before = plan.rot;
+  applyRotation();
+  if (plan.rot !== before) { if (refit) fit(); else placeMarkers(); }
+}
+
+function readHeading(e) {
+  if (typeof e.webkitCompassHeading === 'number') return e.webkitCompassHeading;
+  if (e.absolute && typeof e.alpha === 'number') return (360 - e.alpha) % 360;
+  return null;
+}
+
+let lastTurnAt = 0;
+function onOrientation(e) {
+  const h = readHeading(e);
+  if (h === null) return;
+  plan.heading = h;
+  if (plan.rotMode !== 'compass' || Date.now() - lastTurnAt < 120) return;
+  lastTurnAt = Date.now();
+  const g = document.getElementById('plan-rot');
+  if (g && Math.abs(((wantedRotation() - plan.rot) + 540) % 360 - 180) >= 3) {
+    applyRotation(); placeMarkers();
+  }
+}
+
+function setRotMode(mode) {
+  plan.rotMode = mode;
+  localStorage.setItem('plan.rotMode', mode);
+  const b = document.getElementById('plan-turn');
+  if (b) { b.title = t('devices.plan_turn_' + mode); b.dataset.mode = mode; b.textContent = mode === 'compass' ? '🧭' : mode === 'auto' ? '⤾' : '⬆'; }
+  rotationChanged(true);
+}
+
+function wireRotation() {
+  window.addEventListener('deviceorientationabsolute', onOrientation);
+  window.addEventListener('deviceorientation', e => { if (typeof e.webkitCompassHeading === 'number') onOrientation(e); });
+  window.addEventListener('resize', () => rotationChanged(true));
+  const b = document.getElementById('plan-turn');
+  if (!b) return;
+  b.addEventListener('click', () => {
+    if (plan.rotMode === 'auto') {
+      if (plan.heading === null) { alert(t('devices.plan_turn_no_compass')); setRotMode('fixed'); return; }
+      if (plan.streetHeading === null || confirm(t('devices.plan_turn_recalibrate'))) {
+        if (!confirm(t('devices.plan_turn_calibrate'))) { setRotMode('fixed'); return; }
+        plan.streetHeading = plan.heading;
+        localStorage.setItem('plan.streetHeading', String(Math.round(plan.heading)));
+      }
+      setRotMode('compass');
+    } else if (plan.rotMode === 'compass') setRotMode('fixed');
+    else setRotMode('auto');
+  });
+  setRotMode(plan.rotMode);
+}
+
+// --- you are here: the room the phone is in, live (a mini map with the compass) ---
+// Needs the Alfred app (it listens) and rooms calibrated on the Location
+// section. Every few seconds while on and the page is in front: a short
+// listen, the devices service's answer, the room lit and a marker in it.
+// A new room re-centres the view on it; the zoom stays where you left it.
+plan.here = null;            // {room, confidence}
+plan.follow = false;
+const HERE_EVERY_MS = 6000;
+
+function hereRoom() {
+  const rs = (plan.doc && plan.doc.sketch && plan.doc.sketch.rooms) || [];
+  return plan.here ? rs.find(r => r.name === plan.here.room) : null;
+}
+
+function roomMiddle(r) {
+  const xs = r.poly.map(p => p[0]), ys = r.poly.map(p => p[1]);
+  return { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 };
+}
+
+function drawHere() {
+  const g = document.getElementById('plan-rot');
+  if (!g) return;
+  g.querySelector('polygon.here')?.remove();
+  const r = plan.follow && hereRoom();
+  if (!r) return;
+  const poly = el('polygon', { class: 'here ' + plan.here.confidence, points: r.poly.map(pt).join(' ') });
+  const after = g.querySelector('g.areas');
+  g.insertBefore(poly, after ? after.nextSibling : g.firstChild);
+}
+
+function centreOn(x, y) {
+  const v = plan.view; if (!v) return;
+  const rad = plan.rot * Math.PI / 180, c = Math.cos(rad), s = Math.sin(rad);
+  const vx = x * c - (-y) * s, vy = x * s + (-y) * c;      // drawing -> the rotated group's space
+  setView({ ...v, x: vx - v.w / 2, y: vy - v.h / 2 });
+}
+
+async function hereTick() {
+  if (!plan.follow) return;
+  if (!document.hidden && typeof nearbyScan === 'function') {
+    try {
+      const scan = await nearbyScan(2000);
+      const r = await api('api/locate', { method: 'POST', body: JSON.stringify({ scan }) });
+      const before = plan.here && plan.here.room;
+      plan.here = r.room ? { room: r.room, confidence: r.confidence } : null;
+      document.getElementById('plan-here').title = plan.here
+        ? t('devices.here_status', { room: plan.here.room, conf: t('devices.locate_conf_' + plan.here.confidence) })
+        : t('devices.here_unknown');
+      drawHere(); placeMarkers();
+      const room = hereRoom();
+      if (room && plan.here.room !== before) { const m = roomMiddle(room); centreOn(m.x, m.y); }
+    } catch (e) { /* a missed listen: try again next time */ }
+  }
+  if (plan.follow) plan.hereTimer = setTimeout(hereTick, HERE_EVERY_MS);
+}
+
+function setFollow(on) {
+  plan.follow = on;
+  clearTimeout(plan.hereTimer);
+  const b = document.getElementById('plan-here');
+  b.classList.toggle('primary', on);
+  if (!on) { plan.here = null; drawHere(); placeMarkers(); b.title = t('devices.here_off'); return; }
+  b.title = t('devices.here_looking');
+  hereTick();
+}
+
+function wireHere() {
+  const b = document.getElementById('plan-here');
+  if (!b) return;
+  if (!window.AndroidNearby) { b.hidden = true; return; }    // only the app can listen
+  b.title = t('devices.here_off');
+  b.addEventListener('click', () => setFollow(!plan.follow));
+}
+
+// --- the household's phones: whose is in which room ---------------------------
+// From each phone's last placement (the app listens in the background at home,
+// and whenever someone talks to Alfred). An admin sees everyone, anyone else
+// only themselves -- the service decides, this only draws. A person goes in
+// the middle of their room's label; several in one room stand side by side.
+plan.people = [];
+const PEOPLE_EVERY_MS = 60000;
+
+async function peopleTick() {
+  if (!document.hidden) {
+    try { plan.people = (await api('api/people')).people || []; placeMarkers(); }
+    catch (e) { /* the next tick will do */ }
+  }
+  setTimeout(peopleTick, PEOPLE_EVERY_MS);
+}
+
+function ago(s) {
+  const m = Math.round(s / 60);
+  return m < 1 ? t('devices.person_now') : m < 60 ? t('devices.person_minutes', { n: m })
+    : t('devices.person_hours', { n: Math.round(m / 60) });
+}
+
+function peopleMarkers() {
+  const rooms = (plan.doc && plan.doc.rooms) || [];
+  const byRoom = {};
+  for (const p of plan.people) {
+    if (p.me && plan.follow) continue;               // the live "you" marker says it better
+    const r = rooms.find(r => r.name === p.room);
+    if (r) (byRoom[r.name] = byRoom[r.name] || { r, ps: [] }).ps.push(p);
+  }
+  const out = [];
+  for (const { r, ps } of Object.values(byRoom)) {
+    const s = toScreen(r.x, r.y);
+    if (!s) continue;
+    ps.forEach((p, i) => {
+      const m = document.createElement('div');
+      m.className = 'marker person ' + p.confidence + (p.age_s > 1800 ? ' stale' : '');
+      m.textContent = (p.name.trim()[0] || '?').toUpperCase();
+      m.title = t('devices.person_seen', { name: p.me ? t('devices.here_you') : p.name, room: p.room, ago: ago(p.age_s) });
+      const label = document.createElement('span');
+      label.className = 'label'; label.textContent = p.me ? t('devices.here_you') : p.name;
+      m.append(label);
+      m.style.left = `${s.left + (i - (ps.length - 1) / 2) * 40}px`;
+      m.style.top = `${s.top - 28}px`;
+      out.push(m);
+    });
+  }
+  return out;
 }
 
 // --- device markers ------------------------------------------------------------
@@ -126,8 +382,9 @@ function isOn(d) { return ON_STATES.includes((d.primary_state || {}).state); }
 
 function marker(d) {
   const b = document.createElement('button');
-  b.className = 'marker' + (isOn(d) ? ' on' : '') + (d.missing ? ' missing' : '');
-  b.textContent = ICONS[d.kind] || ICONS.other;
+  b.className = 'marker' + (isOn(d) ? ' on' : '') + (d.missing ? ' missing' : '') +
+    (d.id === plan.picked ? ' picked' : '') + (d.id === identLatest() ? ' found' : '');
+  b.textContent = iconOf(d);
   b.title = `${d.name}${d.room ? ' — ' + d.room : ''}`;
   b.dataset.id = d.id;
   const label = document.createElement('span');
@@ -141,26 +398,178 @@ function placeMarkers() {
   const layer = document.getElementById('plan-markers');
   if (!plan.doc) { layer.replaceChildren(); return; }
   const here = devices.filter(d => d.status === 'active' && (d.position || {}).plan === plan.id);
-  layer.replaceChildren(...here.map(d => {
+  const marks = here.map(d => {
     const m = marker(d), s = toScreen(d.position.x, d.position.y);
     if (s) { m.style.left = `${s.left}px`; m.style.top = `${s.top}px`; }
     return m;
-  }));
+  });
+  marks.push(...peopleMarkers());
+  if (typeof findMarkers === 'function') marks.push(...findMarkers());
+  const room = plan.follow && typeof hereRoom === 'function' && hereRoom();
+  if (room) {
+    const mid = roomMiddle(room), s = toScreen(mid.x, mid.y);
+    const me = document.createElement('div');
+    me.className = 'marker you ' + plan.here.confidence;
+    me.textContent = '📍';
+    const label = document.createElement('span');
+    label.className = 'label'; label.textContent = t('devices.here_you');
+    me.append(label);
+    if (s) { me.style.left = `${s.left}px`; me.style.top = `${s.top}px`; }
+    marks.push(me);
+  }
+  layer.replaceChildren(...marks);
+}
+
+// The devices not on the plan yet, one row per kind (lights first: there are
+// most of them), in the order a person walking the house would name them.
+const KIND_ORDER = ['light', 'switch', 'plug', 'fan', 'camera', 'media', 'climate', 'cover', 'lock',
+  'vacuum', 'sensor', 'binary_sensor', 'button', 'repeater', 'other'];
+function looseDevices() {
+  const num = s => (/^\d+$/.test(s) ? Number(s) : Infinity);
+  return devices.filter(d => d.status === 'active' && !d.position)
+    .sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) ||
+      num(a.name) - num(b.name) || a.name.localeCompare(b.name));
 }
 
 function fillTray() {
   const tray = document.getElementById('plan-tray');
-  const loose = devices.filter(d => d.status === 'active' && !d.position)
-    .sort((a, b) => (a.room || '~').localeCompare(b.room || '~') || a.name.localeCompare(b.name));
-  document.getElementById('plan-tray-hint').textContent =
-    loose.length ? t('devices.plan_unplaced') : t('devices.plan_all_placed');
-  tray.replaceChildren(...loose.map(d => {
+  const loose = looseDevices();
+  if (plan.picked && !devices.some(d => d.id === plan.picked)) plan.picked = null;
+  const picked = devices.find(d => d.id === plan.picked);
+  document.getElementById('plan-tray-hint').textContent = picked
+    ? t('devices.plan_tap_spot', { name: picked.name })
+    : loose.length ? t('devices.plan_unplaced') : t('devices.plan_all_placed');
+  const rows = [];
+  let kind = null, line = null;
+  for (const d of loose) {
+    if (d.kind !== kind) {
+      kind = d.kind;
+      line = document.createElement('div');
+      line.className = 'tray-row';
+      const label = document.createElement('span');
+      label.className = 'tray-kind';
+      label.textContent = `${ICONS[kind] || ICONS.other} ${t('devices.kind_' + kind)}`;
+      line.append(label);
+      rows.push(line);
+    }
     const chip = document.createElement('button');
-    chip.className = 'chip';
-    chip.textContent = `${ICONS[d.kind] || ICONS.other} ${d.name}`;
+    chip.className = 'chip' + (d.id === plan.picked ? ' picked' : '') + (isOn(d) ? ' on' : '') +
+      (d.id === identLatest() ? ' found' : '');
+    chip.textContent = d.name;
     chip.addEventListener('pointerdown', e => startDrag(e, d, null));
-    return chip;
+    line.append(chip);
+  }
+  tray.replaceChildren(...rows);
+  document.getElementById('plan-stage').classList.toggle('picking', !!picked);
+}
+
+// Tap-to-place: a device picked (from the tray, or one already on the plan to
+// move it), then a tap on the plan puts it there. A name that is only a
+// number -- what the bulbs are called in Home Assistant -- is asked for then,
+// with the kind and the room it landed in offered; then the next device of
+// the same kind is picked, so a row of lamps is a row of taps.
+function pick(d) {
+  plan.picked = plan.picked === d.id ? null : d.id;
+  fillTray(); placeMarkers();
+}
+
+async function placePicked(clientX, clientY) {
+  const d = devices.find(x => x.id === plan.picked);
+  const p = d && toDrawing(clientX, clientY);
+  if (!p) return;
+  const nextOfKind = looseDevices().filter(x => x.kind === d.kind && x.id !== d.id)[0];
+  try {
+    await update(d.id, { position: { plan: plan.id, ...p } });
+    const placed = devices.find(x => x.id === d.id);
+    if (placed && (!placed.name || /^\d+$/.test(placed.name.trim()))) {
+      const offer = [t('devices.kind1_' + placed.kind), placed.room].filter(Boolean).join(' ');
+      const name = prompt(t('devices.plan_name_device', { name: placed.name }), offer);
+      if (name && name.trim()) await update(d.id, { name: name.trim() });
+    }
+    plan.picked = !d.position && nextOfKind ? nextOfKind.id : null;
+  } catch (err) { alert(err.message); }
+  fillTray(); placeMarkers();
+}
+
+// --- finding a light by switching it by hand -------------------------------
+// The person flips a light at its wall switch or in its own app; the page
+// watches what the backends already report and shows which one changed, then
+// picks it so the next tap on the plan places it. Read-only on purpose: this
+// page never switches a light to find it -- no flashing, and never turning on
+// one somebody left off.
+const IDENT_POLL_MS = 1500;
+const ident = { on: false, timer: null, last: null, hits: [] };
+
+function hel(tag, attrs = {}) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) if (v) e.setAttribute(k, v);
+  return e;
+}
+
+function identLatest() { return ident.on && ident.hits.length ? ident.hits[0].id : null; }
+
+async function identPoll() {
+  let now;
+  try { now = (await api('api/states')).states; } catch { return; }
+  let changed = null;
+  if (ident.last) {
+    for (const [id, st] of Object.entries(now)) {
+      const was = ident.last[id];
+      if (!was) continue;
+      const flip = was.state !== st.state;
+      const dim = !flip && st.state === 'on' && was.brightness != null && st.brightness != null &&
+        Math.abs(st.brightness - was.brightness) >= 25;          // about a tenth of the range
+      if (flip || dim) {
+        changed = { id, how: flip ? (st.state === 'on' ? 'turned_on' : 'turned_off') : 'dimmed', at: Date.now() };
+        ident.hits = [changed, ...ident.hits.filter(h => h.id !== id)].slice(0, 4);
+      }
+    }
+  }
+  ident.last = now;
+  if (changed && plan.editing && !plan.dragging) {
+    plan.picked = changed.id;               // the next tap on the plan places it
+    try { devices = (await api('api/devices')).devices; } catch { /* keep the old list */ }
+    if (window.planRender) window.planRender();
+  }
+  drawIdent();
+}
+
+function drawIdent() {
+  const list = document.getElementById('plan-ident');
+  if (!ident.on) { list.replaceChildren(); return; }
+  if (!ident.hits.length) {
+    const w = hel('p', { class: 'hint' }); w.textContent = t('devices.find_waiting');
+    list.replaceChildren(w); return;
+  }
+  list.replaceChildren(...ident.hits.map((h, i) => {
+    const d = devices.find(x => x.id === h.id);
+    if (!d) return hel('span');
+    const row = hel('div', { class: 'ident-hit' + (i === 0 ? ' latest' : '') });
+    const what = hel('span', { class: 'what' });
+    const where = (d.position || {}).plan === plan.id ? t('devices.find_on_plan')
+      : d.room || t('devices.find_not_placed');
+    what.textContent = `${iconOf(d)} ${d.name} — ${t('devices.find_' + h.how)} · ${where}`;
+    const when = hel('span', { class: 'when' });
+    when.textContent = t('devices.find_ago', { n: Math.max(0, Math.round((Date.now() - h.at) / 1000)) });
+    const go = hel('button', { class: d.id === plan.picked ? 'primary' : '' });
+    go.textContent = t(d.position ? 'devices.find_move' : 'devices.find_place');
+    go.addEventListener('click', () => { plan.picked = d.id; fillTray(); placeMarkers(); drawIdent(); });
+    row.append(what, when, go);
+    return row;
   }));
+}
+
+function identSet(on) {
+  ident.on = on;
+  clearInterval(ident.timer); ident.timer = null;
+  ident.last = null;
+  if (!on) ident.hits = [];
+  const b = document.getElementById('plan-identify');
+  b.textContent = t(on ? 'devices.find_stop' : 'devices.find');
+  b.classList.toggle('primary', on);
+  document.getElementById('plan-ident-hint').hidden = !on;
+  if (on) { identPoll(); ident.timer = setInterval(identPoll, IDENT_POLL_MS); }
+  drawIdent(); placeMarkers(); fillTray();
 }
 
 // --- dragging, and tapping ---------------------------------------------------
@@ -177,7 +586,7 @@ function startDrag(e, d, markerEl) {
       plan.dragging = true;
       ghost = document.createElement('div');
       ghost.className = 'marker ghost';
-      ghost.textContent = ICONS[d.kind] || ICONS.other;
+      ghost.textContent = iconOf(d);
       document.body.append(ghost);
       if (markerEl) markerEl.style.visibility = 'hidden';
     }
@@ -189,7 +598,8 @@ function startDrag(e, d, markerEl) {
     window.removeEventListener('pointercancel', up);
     plan.dragging = false;
     if (!ghost) {                       // a tap
-      if (markerEl && !plan.editing) tap(d, markerEl);
+      if (plan.editing) pick(d);       // placing: never switches anything
+      else if (markerEl) tap(d, markerEl);
       return;
     }
     ghost.remove();
@@ -230,9 +640,9 @@ async function tap(d, markerEl) {
 
 function zoom(factor, clientX, clientY) {
   const v = plan.view; if (!v) return;
-  const c = toDrawing(clientX, clientY) || { x: v.x + v.w / 2, y: -(v.y + v.h / 2) };
-  const cy = -c.y;
-  setView({ x: c.x - (c.x - v.x) * factor, y: cy - (cy - v.y) * factor, w: v.w * factor, h: v.h * factor });
+  const m = document.getElementById('plan-svg').getScreenCTM();
+  const c = m ? new DOMPoint(clientX, clientY).matrixTransform(m.inverse()) : { x: v.x + v.w / 2, y: v.y + v.h / 2 };
+  setView({ x: c.x - (c.x - v.x) * factor, y: c.y - (c.y - v.y) * factor, w: v.w * factor, h: v.h * factor });
 }
 
 function wirePanZoom() {
@@ -270,6 +680,14 @@ function wirePanZoom() {
   stage.addEventListener('pointerup', end);
   stage.addEventListener('pointercancel', end);
   new ResizeObserver(() => placeMarkers()).observe(stage);
+  // A tap on the plan (not a pan: the finger barely moved) places the picked device.
+  let down = null;
+  stage.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY }; }, true);
+  stage.addEventListener('click', e => {
+    if (!plan.editing || !plan.picked || !down || e.target.closest('.marker, .fit')) return;
+    if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) return;
+    placePicked(e.clientX, e.clientY);
+  });
 }
 
 // --- plans: choosing, adding, replacing --------------------------------------
@@ -303,6 +721,7 @@ function drawTabs() {
   }));
   document.getElementById('plan-menu').hidden = !plan.doc;
   document.getElementById('plan-edit').hidden = !plan.doc;
+  if (window.roomsShow) roomsShow();
 }
 
 function pickFile(then) {
@@ -348,12 +767,16 @@ function wirePlanButtons() {
   document.getElementById('plan-fit').addEventListener('click', fit);
   document.getElementById('plan-edit').addEventListener('click', () => {
     plan.editing = !plan.editing;
+    if (!plan.editing) plan.picked = null;
+    fillTray(); placeMarkers();
     const b = document.getElementById('plan-edit');
     b.textContent = t(plan.editing ? 'devices.plan_done' : 'devices.plan_edit');
     b.classList.toggle('primary', plan.editing);
     document.getElementById('plan-tray-wrap').hidden = !plan.editing;
     document.getElementById('plan-stage').classList.toggle('editing', plan.editing);
+    if (!plan.editing && ident.on) identSet(false);
   });
+  document.getElementById('plan-identify').addEventListener('click', () => identSet(!ident.on));
   document.querySelectorAll('#plan-menu button').forEach(b =>
     b.addEventListener('click', () => b.closest('details').removeAttribute('open')));
 }
@@ -361,9 +784,16 @@ function wirePlanButtons() {
 // Called by app.js after every render: the markers and the tray follow the list.
 window.planRender = () => { placeMarkers(); fillTray(); };
 window.planBusy = () => plan.dragging;
+// The map tab was hidden while the plan loaded, so its first fit had no size.
+window.planShown = () => { if (plan.doc) { fit(); placeMarkers(); } };
 
 window.planStart = async () => {
   wirePlanButtons();
   wirePanZoom();
+  wireRotation();
+  wireHere();
+  if (window.roomsStart) roomsStart();
   await loadPlans();
+  peopleTick();
+  if (window.findStart) window.findStart();
 };

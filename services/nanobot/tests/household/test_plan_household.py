@@ -19,7 +19,7 @@ from nanobot.agent import runner as R
 from nanobot.bus.queue import MessageBus
 from nanobot.config.schema import Config
 from nanobot.household import plan as plan_tool
-from nanobot.household import turn_router
+from nanobot.household import plan_steps, turn_router
 from nanobot.household.loop import HouseholdAgentLoop
 from nanobot.household.runtime import RUNTIME
 from nanobot.providers.base import LLMResponse, ToolCallRequest
@@ -586,3 +586,27 @@ def test_the_excerpt_a_sub_agent_gets_leaves_out_stored_runtime_context():
     text = conversation_context(SimpleNamespace(messages=[
         {"role": "user", "content": stored}, {"role": "assistant", "content": "Listo."}]))
     assert "Usuario: cruzá las luces con HA" in text and "Current Time" not in text
+
+
+@pytest.mark.asyncio
+async def test_setting_the_plan_again_keeps_what_it_found_without_its_numbers():
+    """2026-12-04: a two-step plan ran both steps, was set again with one, and
+    running it was an IndexError -- step 2's result was still filed under 2."""
+    prompts = []
+
+    async def executor(k):
+        prompts.append(plan_steps._step_prompt("", "identify the lights", plan, k))
+        return {"text": f"found {k}", "by": "m", "tools": ["find"]}
+    plan = plan_tool.TurnPlan(spec=_spec())
+    plan.executor = executor
+    plan_tool.begin(plan)
+    tool = plan_tool.PlanTool()
+    await tool.execute("set", steps=["list the lights", "blink each one"])
+    await tool.execute("run", step=1)
+    await tool.execute("run", step=2)
+    await tool.execute("set", steps=["blink these: A, B"], acts=[1])
+    out = await tool.execute("run", step=1)
+    assert "IndexError" not in out and "found 1" in out
+    assert "(list the lights) found:\nfound 1" in prompts[-1]
+    assert "(blink each one) found:\nfound 2" in prompts[-1]
+    assert plan.found() and all("Step 2" not in f for f in plan.found())

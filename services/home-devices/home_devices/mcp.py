@@ -5,11 +5,13 @@ its own credentials, so a restart of this container costs the assistants
 nothing, and there is no session to lose. Only what nanobot's MCP client uses:
 ``initialize``, notifications, ``ping``, ``tools/list`` and ``tools/call``.
 
-Three tools, and no more, because every tool listed is in every prompt the
+Four tools, and no more, because every tool listed is in every prompt the
 assistant sends: ``find`` (what there is, where, in what state, able to do
 what -- and, with ``unresolved``, what a scan could not name or place), ``set``
-(do something to one device or to a room) and ``label`` (the household's
-answer: a device's name, room and aliases, or ignore it). Names the assistant
+(do something to one device or to a room), ``label`` (the household's
+answer: a device's name, room and aliases, or ignore it) and ``rooms`` (the
+house itself, from the floor plans: floors, rooms, their size, which open into
+which, what is drawn in them and which devices are in each). Names the assistant
 passes back are the ones ``find`` returned.
 
 Who may call: a bearer token derived from the shared secret for this service
@@ -28,6 +30,7 @@ from aiohttp import web
 
 from . import control
 from .places import Places
+from .registry import Registry
 
 log = logging.getLogger("home-devices.mcp")
 
@@ -74,7 +77,7 @@ TOOLS = [
                 "unresolved": {"type": "boolean", "description": "Only devices with no room or no real name"},
                 "kind": {"type": "string", "enum": list(("light", "switch", "plug", "fan", "cover",
                                                          "climate", "lock", "media", "vacuum", "sensor",
-                                                         "binary_sensor", "button", "camera", "other"))},
+                                                         "binary_sensor", "button", "camera", "repeater", "other"))},
             },
             "additionalProperties": False,
         },
@@ -114,24 +117,50 @@ TOOLS = [
         "name": "label",
         "description": (
             "Record what the household calls a device: its `name`, its `room`, extra `aliases` "
-            "(added to the ones it has), or `ignore` it so it leaves every list. Only with what a "
+            "(added to the ones it has), or `ignore` it so it leaves every list (`ignore: false` brings an ignored one back). Only with what a "
             "person told you -- never a guess from a backend's label. What is set here wins over "
             "every backend's name and room for good. To tell which lamp is which before asking, "
-            "`set` it with action `identify`."),
+            "`set` it with action `identify`. A bare LAN bulb that `find` with `unresolved` says is "
+            "`likely` the same as a named light: ask the person, then pass `same_as`."),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "device": {"type": "string", "description": "A name from `find`"},
+                "device": {"type": "string", "description": "A name or id from `find` (the id when "
+                           "two devices share a name)"},
                 "name": {"type": "string"},
                 "room": {"type": "string"},
                 "aliases": {"type": "array", "items": {"type": "string"}},
                 "ignore": {"type": "boolean"},
+                "same_as": {"type": "string", "description": "Another device that is the same "
+                            "physical one (a `likely.same_as` from `find`, once the person agreed): "
+                            "the two records become one"},
             },
             "required": ["device"],
             "additionalProperties": False,
         },
     },
+    {
+        "name": "rooms",
+        "description": (
+            "The house from its floor plans: each floor and its rooms, every room with its area "
+            "(`area_m2`), the rooms a door leads to (`doors_to`), what is drawn in it (`labels`: "
+            "'Cama', 'Sofá') and the devices in it with their state. Also rooms devices name that "
+            "are on no plan, and the devices with no room at all. For 'what rooms are there', "
+            "'what is in the office', 'how big is the living room', 'how do I get to the "
+            "kitchen'. Narrow with `room` or `floor`. To switch something, use `find` and `set`."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "room": {"type": "string", "description": "One room, as people say it"},
+                "floor": {"type": "string", "description": "A floor's name"},
+            },
+            "additionalProperties": False,
+        },
+    },
 ]
+
+
+MAX_DO = 20
 
 
 class McpServer:
@@ -188,7 +217,7 @@ class McpServer:
 
     @staticmethod
     def _brief(d: dict, places: Places | None = None) -> dict:
-        out = {"name": d["name"], "room": d["room"], "kind": d["kind"]}
+        out = {"id": d["id"], "name": d["name"], "room": d["room"], "kind": d["kind"]}
         if places and places.plans:
             floor = places.floor_of(d)
             if floor:
@@ -220,7 +249,10 @@ class McpServer:
             return self.find(**{k: args.get(k) for k in ("query", "room", "kind", "floor", "near",
                                                             "unresolved")})
         if name == "label":
-            return self.label(**{k: args.get(k) for k in ("device", "name", "room", "aliases", "ignore")})
+            return self.label(**{k: args.get(k) for k in ("device", "name", "room", "aliases", "ignore",
+                                                          "same_as")})
+        if name == "rooms":
+            return self.rooms(room=args.get("room"), floor=args.get("floor"))
         if name == "set":
             return await self.set(**{k: args.get(k) for k in ("device", "room", "floor", "kind", "action",
                                                                 "value", "rgb", "do")})
@@ -246,8 +278,29 @@ class McpServer:
             why.append("no room")
         return why
 
-    def label(self, device=None, name=None, room=None, aliases=None, ignore=None) -> dict:
-        view = control.resolve(self._views(), device or "")
+    def _likely(self, dev_id: str, proposals: dict) -> dict | None:
+        """What watching it switch says this LAN bulb is (pairing.py)."""
+        p = proposals.get(dev_id)
+        if not p:
+            return None
+        devs = self.app.registry.devices
+        name = lambda i: Registry.display(devs[i])["name"] if i in devs else i  # noqa: E731
+        if "same_as" in p:
+            return {"same_as": name(p["same_as"]),
+                    "why": f"switched together with it {p['together']} times"
+                           + (", out of step once" if p["apart"] else ", never out of step"),
+                    "confirm": "ask the person, then `label` with `same_as`"}
+        out = {"one_of": [name(i) for i in p["one_of"]]}
+        if p.get("room"):
+            out["room"] = p["room"]
+        return out
+
+    def label(self, device=None, name=None, room=None, aliases=None, ignore=None, same_as=None) -> dict:
+        # Ignored devices too: un-ignoring one has to be able to find it.
+        views = [d for d in self._views() if d.get("status") in ("active", "ignored")]
+        view = control.resolve_in(views, device or "")
+        if same_as:
+            return self._merge(view, control.resolve_in(views, same_as))
         changes: dict = {}
         if name is not None and str(name).strip():
             changes["name"] = str(name).strip()
@@ -256,8 +309,13 @@ class McpServer:
         if aliases:
             have = self.app.registry.devices[view["id"]].get("aliases", [])
             changes["aliases"] = list(dict.fromkeys(have + [str(a).strip() for a in aliases if str(a).strip()]))
-        if ignore:
+        if ignore is True:
             changes["status"] = "ignored"
+        elif ignore is False and view.get("status") == "ignored":
+            # Taking it back (a camera ignored by mistake, 2026-12-04): this
+            # used to fail as "nothing to change", and the model went looking
+            # for another way in through the shell.
+            changes["status"] = "active"
         if not changes:
             raise control.ActionError("nothing to change: give a name, a room, aliases or ignore")
         try:
@@ -267,16 +325,35 @@ class McpServer:
         after = self.app.device_view(self.app.registry.devices[view["id"]])
         return {"device": {**self._brief(after, self._places()), "status": after["status"]}}
 
+    def _merge(self, a: dict, b: dict) -> dict:
+        """Two records of one bulb become one: the LAN-only record goes into
+        the named one, whichever way round they were given."""
+        devs = self.app.registry.devices
+        lan_only = lambda v: {r["backend"] for r in devs[v["id"]].get("routes", [])} == {"wiz"}  # noqa: E731
+        src, dst = (b, a) if lan_only(b) and not lan_only(a) else (a, b)
+        try:
+            merged = self.app.registry.merge(src["id"], dst["id"])
+        except (KeyError, ValueError) as exc:
+            raise control.ActionError(str(exc)) from exc
+        self.app.pairing.forget(src["id"])
+        after = self.app.device_view(merged)
+        return {"merged": src["name"], "into": {**self._brief(after, self._places()), "status": after["status"]}}
+
     def find(self, query=None, room=None, kind=None, floor=None, near=None, unresolved=None) -> dict:
         views = self._views()
         if unresolved:
+            proposals = self.app.pairing_proposals()
             out = []
             for d in views:
                 if d["status"] != "active" or d.get("missing"):
                     continue
                 why = self.unresolved(d)
                 if why:
-                    out.append({**self._brief(d), "unresolved": why})
+                    item = {**self._brief(d), "unresolved": why}
+                    guess = self._likely(d["id"], proposals)
+                    if guess:
+                        item["likely"] = guess
+                    out.append(item)
             return {"devices": out}
         places = self._places()
         active = [d for d in views if d["status"] == "active"]
@@ -318,6 +395,76 @@ class McpServer:
             out["note"] = "No accepted devices yet: someone has to accept them on the Devices page."
         return out
 
+    def rooms(self, room=None, floor=None) -> dict:
+        views = self._views()
+        places = self._places()
+        active = [d for d in views if d["status"] == "active"]
+
+        def short(d):
+            out = {"name": d["name"], "kind": d["kind"]}
+            st = d.get("primary_state")
+            if st:
+                out["state"] = st["state"]
+            if d.get("missing"):
+                out["missing"] = True
+            return out
+
+        by_room: dict[str, list[dict]] = {}
+        for d in active:
+            if d.get("room"):
+                by_room.setdefault(control.fold(d["room"]), []).append(short(d))
+
+        plans = sorted(places.plans.values(), key=lambda p: (p.get("order") or 0, p["name"]))
+        if floor:
+            plans = [places.find_floor(floor)]
+        want = None
+        if room:
+            known = [{"room": r["name"]} for p in plans for r in p.get("rooms", [])]
+            known += [{"room": d["room"]} for d in active if d.get("room")]
+            want = control.fold(control.match_room(known, room))
+
+        floors, on_plans = [], set()
+        for p in plans:
+            doors, labels = places.doors(p), places.labels_in(p)
+            rooms = []
+            for r in p.get("rooms", []):
+                key = control.fold(r["name"])
+                on_plans.add(key)
+                if want and key != want:
+                    continue
+                entry = {"name": r["name"]}
+                area = places.area_m2(p, r["name"])
+                if area:
+                    entry["area_m2"] = area
+                if doors.get(r["name"]):
+                    entry["doors_to"] = doors[r["name"]]
+                if labels.get(r["name"]):
+                    entry["labels"] = labels[r["name"]]
+                entry["devices"] = by_room.get(key, [])
+                rooms.append(entry)
+            if rooms:
+                floors.append({"name": p["name"], "rooms": rooms})
+        out: dict = {}
+        if floors:
+            out["floors"] = floors
+        if not floor:
+            # Rooms the devices name that no plan draws (or there are no plans).
+            spelled = {control.fold(d["room"]): d["room"] for d in active if d.get("room")}
+            other = [{"name": spelled[k], "devices": by_room[k]} for k in sorted(spelled)
+                     if k not in on_plans and (not want or k == want)]
+            if other:
+                out["rooms_on_no_plan" if places.plans else "rooms"] = other
+        if not room:
+            loose = [d for d in active if not d.get("room") and not d.get("missing")]
+            if floor:
+                loose = [d for d in loose if (places.plan_of(d) or {}).get("id") == plans[0]["id"]]
+            if loose:
+                out["no_room"] = {"count": len(loose), "names": [d["name"] for d in loose[:30]],
+                                  "note": "give them a room with `label` when someone says where they are"}
+        if not places.plans and not room:
+            out["note"] = "No floor plan yet: rooms come only from the devices. Plans are drawn on the Devices page."
+        return out
+
     async def set(self, device=None, room=None, floor=None, kind=None, action=None, value=None, rgb=None,
                   do=None) -> dict:
         """One action, or with `do` several ("fan off and the office light on")
@@ -329,17 +476,27 @@ class McpServer:
             if not isinstance(do, list) or not all(isinstance(i, dict) for i in do):
                 raise control.ActionError("`do` is a list of {device|room|floor, action, value, rgb}")
             done = []
-            for item in do[:20]:
+            for item in do[:MAX_DO]:
+                asked = item.get("device") or item.get("room") or item.get("floor") or "?"
                 try:
                     out = await self._set_one(**{k: item.get(k) for k in
                                                  ("device", "room", "floor", "kind", "action", "value", "rgb")})
                     done.extend(out)
-                except control.ActionError as exc:
-                    asked = item.get("device") or item.get("room") or item.get("floor") or "?"
-                    done.append({"name": asked, "error": str(exc)})
+                # A bulb that does not answer is one item's failure, not the
+                # batch's: it raised ConnectionError past this loop and the
+                # other 27 identifies were never tried (2026-12-04), so the
+                # model sent the same 28 again.
+                except (control.ActionError, ConnectionError, TimeoutError) as exc:
+                    done.append({"name": asked, "error": str(exc) or type(exc).__name__})
             if all("error" in r for r in done):
                 raise control.ActionError("; ".join(r["error"] for r in done))
-            return {"done": done}
+            out = {"done": done}
+            if len(do) > MAX_DO:
+                # Said, not dropped: the rest were silently ignored before.
+                out["not_done"] = [i.get("device") or i.get("room") or i.get("floor") or "?"
+                                   for i in do[MAX_DO:]]
+                out["note"] = f"only {MAX_DO} actions per call: send the ones in not_done in another call"
+            return out
         return {"done": await self._set_one(device, room, floor, kind, action, value, rgb)}
 
     async def _set_one(self, device=None, room=None, floor=None, kind=None, action=None, value=None,

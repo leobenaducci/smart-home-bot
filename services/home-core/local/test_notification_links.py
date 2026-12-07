@@ -178,6 +178,15 @@ check("a finished Studio job opens the Studio on its project",
       r.status_code == 200 and sent and app_opens(sent[-1]) == "/studio" and q(sent[-1]).get("project") == "abc123",
       (r.status_code, sent))
 
+u = A.chat_link(date="2026-12-02", conv=1796180000000)
+check("a message filed in a conversation of its own opens that conversation",
+      q(u).get("date") == "2026-12-02" and q(u).get("conv") == "1796180000000", u)
+check("a conv that is not a conversation start is left out", "conv=" not in A.chat_link(date="2026-12-02", conv="20261202"))
+check("conv without a date is left out (the page reads it only with one)", "conv=" not in A.chat_link(conv=1796180000000))
+src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py"), encoding="utf-8").read()
+check("the agent-event push carries the conversation it filed the message in",
+      "click=chat_link(date=day, space=space, conv=conv)" in src)
+
 print()
 if failures:
     print(f"{len(failures)} FAILED: " + "; ".join(failures))

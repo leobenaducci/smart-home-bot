@@ -99,6 +99,21 @@ class MainActivity : FragmentActivity() {
     private var cameraImageUri: Uri? = null
     private var pendingPermissionRequest: PermissionRequest? = null
 
+    /** The OS permissions a page's media request needs: the mic for audio,
+     *  the camera for video. Anything else a page asks for is not granted. */
+    private fun osPermissionsFor(req: PermissionRequest): List<String> = req.resources.mapNotNull {
+        when (it) {
+            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
+            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
+            else -> null
+        }
+    }.distinct()
+
+    /** Only the mic and camera of what a page asked for: nothing else is handed over. */
+    private fun mediaResources(req: PermissionRequest): Array<String> = req.resources.filter {
+        it == PermissionRequest.RESOURCE_AUDIO_CAPTURE || it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+    }.toTypedArray()
+
     // Native audio capture (fallback for WebView getUserMedia, which fails with
     // "Could not start audio source" on some devices even though Chrome works).
     private var recorder: MediaRecorder? = null
@@ -310,9 +325,10 @@ class MainActivity : FragmentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
         pendingPermissionRequest?.let { req ->
-            val ok = grants[Manifest.permission.RECORD_AUDIO] == true
-            runOnUiThread { if (ok) req.grant(req.resources) else req.deny() }
-            if (!ok) toastMicDenied()
+            // Every OS permission the page's request needs, now held.
+            val ok = osPermissionsFor(req).all { hasPermission(it) }
+            runOnUiThread { if (ok) req.grant(mediaResources(req)) else req.deny() }
+            if (!ok && Manifest.permission.RECORD_AUDIO in osPermissionsFor(req)) toastMicDenied()
             pendingPermissionRequest = null
         }
         ensureNtfyServiceState()
@@ -327,6 +343,60 @@ class MainActivity : FragmentActivity() {
     private val bgLocationLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted -> if (granted) syncGeofences() }
+
+    // --- Nearby scan (window.AndroidNearby): which room, and a registered tag ---
+    // Asked the first time the page wants a scan, not at startup: most people
+    // never open the Ubicación section, and a Bluetooth prompt on first launch
+    // would be one more thing to say no to.
+    private var pendingNearby: Pair<Long, String>? = null
+    @Volatile private var beaconWatch: com.chat.app.nearby.BeaconWatch? = null
+    private val nearbyPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { _ ->
+        pendingNearby?.let { (ms, cb) -> pendingNearby = null; runNearby(ms, cb) }
+        // Bluetooth was the permission the background room listen lacked.
+        com.chat.app.nearby.HomeRoomWorker.schedule(applicationContext)
+    }
+
+    /** What a listen needs. */
+    private fun nearbyPerms(): List<String> =
+        if (Build.VERSION.SDK_INT >= 31) listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.ACCESS_FINE_LOCATION)
+        else listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+
+    /** What is asked with it: the beacon a phone broadcasts while it is looked
+     *  for (PhoneFinder), asked here because nobody is at that phone's screen
+     *  then. Asked once -- a no is final and never blocks a listen. */
+    private fun nearbyAsk(): List<String> =
+        if (Build.VERSION.SDK_INT >= 31) nearbyPerms() + Manifest.permission.BLUETOOTH_ADVERTISE else nearbyPerms()
+
+    private fun advertiseToAsk(): Boolean {
+        if (Build.VERSION.SDK_INT < 31 || hasPermission(Manifest.permission.BLUETOOTH_ADVERTISE)) return false
+        val prefs = getSharedPreferences("nearby", MODE_PRIVATE)
+        if (prefs.getBoolean("asked_advertise", false)) return false
+        prefs.edit().putBoolean("asked_advertise", true).apply()
+        return true
+    }
+
+    private fun runNearby(ms: Long, cb: String) {
+        if (!nearbyPerms().all { hasPermission(it) }) {
+            deliverNearby(cb, org.json.JSONObject().put("error", "permission").toString())
+            return
+        }
+        com.chat.app.nearby.NearbyScanner(this).scan(ms.coerceIn(500L, 10_000L)) { json ->
+            deliverNearby(cb, json.toString())
+        }
+    }
+
+    private fun deliverNearby(cb: String, json: String) {
+        // The callback name comes from the page: only a plain identifier is
+        // ever put into the script, and the payload goes in as a JS string.
+        val name = cb.filter { it.isLetterOrDigit() || it == '_' }.take(64)
+        if (name.isEmpty()) return
+        val payload = org.json.JSONObject.quote(json)
+        runOnUiThread {
+            webView.evaluateJavascript("window['$name'] && window['$name']($payload)", null)
+        }
+    }
 
     // --- File chooser result (gallery or camera) ---
     private val fileChooserLauncher = registerForActivityResult(
@@ -436,6 +506,12 @@ class MainActivity : FragmentActivity() {
         // an olive status bar looks like a bug in the app. The page hands us the
         // two colours it is actually using.
         webView.addJavascriptInterface(ThemeBridge(), "AndroidTheme")
+
+        // Nearby bridge — a short Bluetooth/Wi-Fi listen for the house's
+        // "which room am I in" and tag registration (devices page, chat).
+        // Safe for the same reason as the others: navigation is locked to our
+        // own domain.
+        webView.addJavascriptInterface(NearbyBridge(), "AndroidNearby")
         // EXPORTED: ACTION_DOWNLOAD_COMPLETE is sent by the system DownloadManager
         // (a different UID), so on Android 13+ a NOT_EXPORTED receiver never fires
         // and the install is never triggered. Safe — it's a protected broadcast
@@ -555,18 +631,24 @@ class MainActivity : FragmentActivity() {
                 return true
             }
 
+            // The microphone (voice) and, since the floor-plan walk, the camera:
+            // /chat/plan-capture/camera films the house from inside the app,
+            // which is the only browser on the phone that can sign in (the
+            // public chat name admits enrolled devices only). Only this app's
+            // own pages are granted anything; a page from anywhere else gets a
+            // refusal, as before.
             override fun onPermissionRequest(request: PermissionRequest) {
-                val wantsAudio = request.resources.any {
-                    it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
-                }
                 runOnUiThread {
-                    if (!wantsAudio) { request.deny(); return@runOnUiThread }
-                    if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
-                        request.grant(request.resources)
+                    val ours = request.origin?.host == Uri.parse(BASE_URL).host
+                    val wanted = osPermissionsFor(request)
+                    if (!ours || wanted.isEmpty()) { request.deny(); return@runOnUiThread }
+                    val missing = wanted.filterNot { hasPermission(it) }
+                    if (missing.isEmpty()) {
+                        request.grant(mediaResources(request))
                     } else {
-                        // Ask the OS for mic; the launcher grants the web request on success.
+                        // Ask the OS; the launcher grants the web request on success.
                         pendingPermissionRequest = request
-                        permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                        permissionLauncher.launch(missing.toTypedArray())
                     }
                 }
             }
@@ -1024,12 +1106,61 @@ class MainActivity : FragmentActivity() {
         // it may still be unanswered. enqueueUniquePeriodicWork(KEEP) makes it
         // idempotent, so opening the app does not push the next run out.
         LocationPingWorker.schedule(applicationContext)
+        // The room listen for the floor plan, behind its own permissions
+        // (Bluetooth too); a no-op until they are granted.
+        com.chat.app.nearby.HomeRoomWorker.schedule(applicationContext)
     }
 
     // ---------------------------------------------------------------------
     // Location bridge (window.AndroidLocation.getLocation()) — returns the
     // latest fix as JSON {"lat","lon","acc","ts"}, or "" if none/no permission.
     // ---------------------------------------------------------------------
+    inner class NearbyBridge {
+        @JavascriptInterface
+        fun scan(ms: Int, cb: String) {
+            runOnUiThread {
+                val ready = nearbyPerms().all { hasPermission(it) }
+                if (ready && !advertiseToAsk()) runNearby(ms.toLong(), cb)
+                else { pendingNearby = ms.toLong() to cb; nearbyPermLauncher.launch(nearbyAsk().toTypedArray()) }
+            }
+        }
+
+        /** "ok", or "permission" when a scan would first ask for it. */
+        @JavascriptInterface
+        fun status(): String = if (nearbyPerms().all { hasPermission(it) }) "ok" else "permission"
+
+        /**
+         * The find card's live meter (BeaconWatch): one scan kept open, and
+         * `cb` called four times a second with {rssi, n, since_ms} for this
+         * beacon. "ok", "permission" (use scan() once, which asks) or "off".
+         */
+        @JavascriptInterface
+        fun watch(uuid: String, major: Int, minor: Int, cb: String): String {
+            if (!nearbyPerms().all { hasPermission(it) }) return "permission"
+            val name = cb.filter { it.isLetterOrDigit() || it == '_' }.take(64)
+            if (name.isEmpty()) return "off"
+            val done = java.util.concurrent.CountDownLatch(1)
+            var ok = false
+            runOnUiThread {
+                beaconWatch?.stop()
+                val w = com.chat.app.nearby.BeaconWatch(this@MainActivity,
+                    Triple(uuid.lowercase(), major, minor)) { json -> deliverNearby(name, json.toString()) }
+                ok = w.start()
+                beaconWatch = if (ok) w else null
+                done.countDown()
+            }
+            done.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            return if (ok) "ok" else "off"
+        }
+
+        @JavascriptInterface
+        fun unwatch() = runOnUiThread { beaconWatch?.stop(); beaconWatch = null }
+
+        /** What the open watch heard lately, as a scan() result; "" with none open. */
+        @JavascriptInterface
+        fun snapshot(): String = beaconWatch?.snapshot()?.toString() ?: ""
+    }
+
     inner class LocationBridge {
         @JavascriptInterface
         fun getLocation(): String {
@@ -1200,6 +1331,17 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun setBetaChannel(on: Boolean) {
             getSharedPreferences("alfred", MODE_PRIVATE).edit().putBoolean("beta_channel", on).apply()
+        }
+
+        /** Keep the screen on while `on` -- the floor-plan filming page, which
+         *  records from a phone held in a hand nobody is tapping with. The
+         *  WebView has no Screen Wake Lock API, so the screen timed out and
+         *  Android stopped the camera mid-walk (2026-12-03). The flag belongs
+         *  to this window only and goes when the page asks, or the app leaves. */
+        @JavascriptInterface
+        fun keepScreenOn(on: Boolean) = runOnUiThread {
+            if (on) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
 
         /** Which speech-to-text path the assist overlay uses:
@@ -1452,6 +1594,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         super.onPause()
+        // The live meter listens only while the chat is in front; the page
+        // asks again when it is visible.
+        beaconWatch?.stop(); beaconWatch = null
         CookieManager.getInstance().flush() // persist session cookie to disk
     }
 

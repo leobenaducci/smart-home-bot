@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import secrets
 import hashlib
+import hmac
 import ipaddress
 import math
 import threading
@@ -252,12 +253,16 @@ HOMECORE_PUBLIC_URL = os.environ.get(
     'HOMECORE_PUBLIC_URL', 'https://portal.home:8443').rstrip('/')
 
 
-def chat_link(prefill=None, welcome=None, date=None, space=None):
+def chat_link(prefill=None, welcome=None, date=None, space=None, conv=None):
     """URL to the Alfred chat page. `prefill` stages text in the input box;
     `welcome` shows a short bot greeting/context bubble on open, so a
     notification tap lands the user in a chat that already speaks to them;
     `date` opens that day's conversation (chats are per day) instead of today's;
-    `space` opens that profession's page instead of the ordinary chat.
+    `space` opens that profession's page instead of the ordinary chat;
+    `conv` (with `date`) opens that one conversation of the day. A message filed
+    under a conversation of its own -- the nightly review starts a fresh one --
+    is not the conversation the page would open for the day, so a tap without
+    it landed in an empty chat.
 
     `space` matters because a reply filed into a profession's history is not in
     the ordinary chat's — a tap that landed on /chat showed the user nothing at
@@ -277,6 +282,8 @@ def chat_link(prefill=None, welcome=None, date=None, space=None):
         params.append('welcome=' + quote(welcome))
     if date:
         params.append('date=' + quote(str(date)))
+        if conv and re.fullmatch(r'\d{10,16}', str(conv)):
+            params.append('conv=' + str(conv))
     if params:
         url += '?' + '&'.join(params)
     return url
@@ -753,6 +760,12 @@ _PROXIED_MOUNTS = ('/camaras/',)
 _CSRF_FORM_MAX_BYTES = 64 * 1024
 
 
+def _writable_mount_prefixes():
+    """`/<mount>/` for every plugin mount that takes writes. PLUGIN_MOUNTS is
+    read near the end of this module, after the routes that call this."""
+    return tuple(m['path'] + '/' for m in globals().get('PLUGIN_MOUNTS') or () if m['writes'])
+
+
 def _csrf_ok():
     if request.method not in ('POST', 'PUT', 'DELETE', 'PATCH'):
         return True
@@ -784,8 +797,12 @@ def _csrf_ok():
     # session cookie (SESSION_COOKIE_SAMESITE='Lax'), so it dies before this is
     # consulted; and a browser old enough to omit the header falls through to
     # the token exactly as before.
+    #
+    # A writable plugin mount is the same case and gets the same scope: its
+    # pages are often somebody else's application (a file browser, say) that
+    # posts its own login and uploads and has never heard of this token.
     if (request.headers.get('Sec-Fetch-Site') == 'same-origin'
-            and request.path.startswith(_PROXIED_MOUNTS)):
+            and request.path.startswith(_PROXIED_MOUNTS + _writable_mount_prefixes())):
         return True
     expected = session.get('csrf_token')
     provided = request.headers.get('X-CSRF-Token')
@@ -1031,7 +1048,9 @@ def _security_headers(response):
             "script-src 'self' 'unsafe-inline'; "
             "style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data: blob:; "
-            "font-src 'self'; "
+            # data: fonts are inlined icon fonts (a carried file browser's,
+            # say). A font cannot run anything.
+            "font-src 'self' data:; "
             "connect-src 'self'; "
             "media-src 'self' blob:; "
             "frame-ancestors 'self'; "
@@ -1093,7 +1112,7 @@ def _service_caller():
     presented = request.headers.get('X-Service-Token', '')
     if not (PROXY_SHARED_SECRET and presented):
         return ''
-    for name in ('voice-gateway', 'home-cameras', 'nanobot'):
+    for name in ('voice-gateway', 'home-cameras', 'nanobot', 'nanobot-house'):
         if secrets.compare_digest(presented, _service_token(name)):
             return name
     return ''
@@ -2202,8 +2221,8 @@ def _offers_fallback(turn):
     # Not on Alfred himself: a fix request's turns end with a question of their
     # own -- "shall I apply it?", "shall I publish?" -- and «Publish to master»
     # under an investigation offered the one step it must not take yet.
-    if turn.get('project') == IMPROVE_PROJECT:
-        return ''
+    if turn.get('project') in (IMPROVE_PROJECT, HOUSE_PROJECT):
+        return ''   # nothing to publish: no branch behind either
     text = (turn.get('text') or '').rstrip()
     if not text or ':::' in text:
         return ''
@@ -2477,6 +2496,7 @@ _ASK_BLOCK_RE = re.compile(r'^[ \t]*:::ask[ \t]*\n([\s\S]*?)\n[ \t]*:::[ \t]*$',
 # ":::si-no" is the whole reason this exists rather than only the client knowing.
 _SINO_BLOCK_RE = re.compile(r'^[ \t]*:::si-?no[ \t]*\n?([\s\S]*?)\n?[ \t]*:::[ \t]*$', re.MULTILINE)
 _GOTO_BLOCK_RE = re.compile(r'^[ \t]*:::goto[ \t]*\n[\s\S]*?\n[ \t]*:::[ \t]*$', re.MULTILINE)
+_FIND_BLOCK_RE = re.compile(r'^[ \t]*:::find[ \t]*\n[\s\S]*?\n[ \t]*:::[ \t]*$', re.MULTILINE)
 _ASK_Q_RE = re.compile(r'^\s*(?:q|pregunta|question)\s*:\s*(.+?)\s*$', re.MULTILINE | re.IGNORECASE)
 
 
@@ -2499,7 +2519,7 @@ def _strip_ui_blocks(text):
         first = next((ln.strip() for ln in body.split('\n') if ln.strip()), '')
         return first
 
-    out = _GOTO_BLOCK_RE.sub('', _SINO_BLOCK_RE.sub(_sino, _ASK_BLOCK_RE.sub(_ask, text)))
+    out = _FIND_BLOCK_RE.sub('', _GOTO_BLOCK_RE.sub('', _SINO_BLOCK_RE.sub(_sino, _ASK_BLOCK_RE.sub(_ask, text))))
     return re.sub(r'\n{3,}', '\n\n', out).strip()
 
 
@@ -4515,6 +4535,10 @@ def chat_persona():
 # POST/PUT/DELETE, and those go straight through here to plain-http LAN boxes.
 # No proxied app reads it — it means nothing on the far side — so forwarding it
 # only spreads the other half of this app's session credential around the house.
+# This app's sign-in, the proxy's and a trusted device's: never sent to a far
+# side, whatever a mount asks for (deploy.py MOUNT_COOKIES_NEVER).
+_NEVER_CARRIED_COOKIES = {'session', 'hc_session', 'device_token'}
+
 _PROXY_SKIP_HEADERS = {'connection', 'keep-alive', 'proxy-authenticate',
                        'proxy-authorization', 'te', 'trailers', 'host',
                        'transfer-encoding', 'upgrade', 'content-length',
@@ -4644,6 +4668,11 @@ def chat_projects():
     if IMPROVE_DIR and _opencode_url(session['user']):
         projects.insert(0, {'slug': IMPROVE_PROJECT, 'name': t('improve.project_name'),
                             'special': True})
+    # Beside it, for the same people: Alfred's work on the house, not on code.
+    if _opencode_url(session['user']):
+        at = 1 if projects and projects[0]['slug'] == IMPROVE_PROJECT else 0
+        projects.insert(at, {'slug': HOUSE_PROJECT, 'name': t('chat.house_project_name'),
+                             'special': True})
     return jsonify(projects=projects)
 
 
@@ -5327,13 +5356,16 @@ def _relay_and_release(resp):
         resp.close()
 
 
-def _house_proxy(upstream_base, prefix, path, max_bytes=None):
+def _house_proxy(upstream_base, prefix, path, max_bytes=None, cookies=()):
     """Forward to another house server as the logged-in member.
 
     Same trusted-proxy pair finance gets, plus X-Forwarded-Prefix: unlike the
     finance dashboard, these apps write their own absolute paths, and they can
     only keep them inside this mount if they are told what the mount is.
     `max_bytes`: a cap of the caller's own (a plugin mount's `max_upload_mb`).
+    `cookies`: the names of the far side's own cookies to carry (a plugin
+    mount's `cookies:`); every other cookie stays here, this app's session
+    above all.
     """
     cap = max_bytes or HOUSE_PROXY_MAX_BYTES
     # Before a byte is read where the size is declared, and by reading no more
@@ -5351,6 +5383,10 @@ def _house_proxy(upstream_base, prefix, path, max_bytes=None):
     headers['X-Proxy-User'] = user
     headers['X-Proxy-Secret'] = _proxy_user_token(user)
     headers['X-Forwarded-Prefix'] = prefix
+    carried = '; '.join(f'{n}={request.cookies[n]}' for n in cookies
+                        if n in request.cookies and n not in _NEVER_CARRIED_COOKIES)
+    if carried:
+        headers['Cookie'] = carried
     try:
         # (connect, read). The read timeout has to be generous and *per read*
         # rather than total: a camera's MJPEG feed is one response that never
@@ -5909,11 +5945,54 @@ def chat_agent_event():
             # to land where the message was actually filed.
             reminder = body.get('reminder') or {}
             send_ntfy(topic, _strip_ui_blocks(text)[:200], title='Alfred', tags='speech_balloon',
-                      click=chat_link(date=day, space=space),
+                      click=chat_link(date=day, space=space, conv=conv),
                       actions=_reminder_actions(reminder) if reminder.get('job') else None)
         return jsonify(ok=True, pushed=bool(topic))
 
     return jsonify(error='type desconocido'), 400
+
+
+@app.route('/chat/agent-notify', methods=['POST'])
+def chat_agent_notify():
+    """`ntfy-send` from inside an assistant: a push that is also in the chat.
+
+        {"topic": "Alex", "title": "Backups", "message": "..."}
+
+    A scheduled job that alerts with `ntfy-send` ran with no conversation of
+    its own, so its push carried no link and its words were nowhere else: the
+    tap opened today's chat and showed nothing, and "then reply in the chat"
+    had no chat to reply in. Here the message is filed as a conversation of
+    its own in today's chat, titled, and pushed with a link that opens it.
+
+    Proxy-authenticated, like /chat/agent-event, so an instance writes only as
+    its own person -- and only to that person's own topic. Any other topic is
+    refused with `filed: false`, and the script publishes it straight to ntfy
+    as it always did (the house assistant, a message for somebody else).
+    """
+    if not getattr(g, 'is_proxy', False):
+        return jsonify(error='forbidden'), 403
+    username = session['user']
+    body = request.get_json(silent=True) or {}
+    topic = str(body.get('topic') or '').strip()
+    message = _strip_skill_blocks(str(body.get('message') or '').strip())
+    title = str(body.get('title') or '').strip()[:80] or 'Alfred'
+    own = _ntfy_topic(username)
+    if not message:
+        return jsonify(ok=False, filed=False, error='empty'), 400
+    if not own or topic.lower() != own.lower():
+        return jsonify(ok=False, filed=False, error='not this person\'s topic'), 409
+    day = _tasks_today().isoformat()
+    conv = int(time.time() * 1000)
+    text = message if title == 'Alfred' else f'**{title}**\n\n{message}'
+    entry = {'role': 'bot', 'text': text, 'ts': conv, 'conv': conv}
+    if not append_user_history(username, entry, day):
+        return jsonify(ok=True, filed=True, duplicate=True)
+    if _user_watching(username):
+        return jsonify(ok=True, filed=True, pushed=False)
+    pushed = send_ntfy(own, _strip_ui_blocks(message)[:200], title=title, tags='bell',
+                       click=chat_link(date=day, conv=conv))
+    app.logger.info('push: agent-notify for %s (%s) pushed=%s', username, title, pushed)
+    return jsonify(ok=True, filed=True, pushed=bool(pushed), conv=conv, date=day)
 
 
 # --- One profession asking another for something -----------------------------
@@ -5949,8 +6028,8 @@ def _delegate_chat_id(username, space):
     being filed into the target profession's history, which the person never
     opened and would not expect to find it in.
     """
-    return (f'homeweb:{username}:{_tasks_today().isoformat()}'
-            f':{DELEGATE_SCOPE}-{CHAT_SPACES[space]["scope"]}')
+    scope = CHAT_SPACES[space]["scope"] if space else 'alfred'
+    return f'homeweb:{username}:{_tasks_today().isoformat()}:{DELEGATE_SCOPE}-{scope}'
 
 
 def _run_nanobot_turn(username, chat_id, text, timeout, profile=None, images=None):
@@ -6003,10 +6082,15 @@ def chat_api_delegate():
     """
     username = session['user']
     body = request.get_json(silent=True) or {}
-    space = _valid_space(body.get('to'))
-    if not space:
+    # `alfred`: the person's everyday Alfred, with every household skill --
+    # the share, the lights, the lists. The Programmer has a shell and the code
+    # broker and none of those, and said so instead of doing the job: "I can't
+    # reach normal Alfred from this session" (2026-12-06).
+    to_alfred = (body.get('to') or '').strip().lower() in ('alfred', 'assistant')
+    space = None if to_alfred else _valid_space(body.get('to'))
+    if not space and not to_alfred:
         return jsonify(error=f'unknown profession: {body.get("to")!r}. '
-                             f'Son: {", ".join(CHAT_SPACES)}'), 400
+                             f'Son: alfred, {", ".join(CHAT_SPACES)}'), 400
     brief = (body.get('brief') or '').strip()
     if not brief:
         return jsonify(error='`brief` is missing: what you are asking them for'), 400
@@ -6022,20 +6106,32 @@ def chat_api_delegate():
                                  'contesta con lo que tengas y no la repitas'), 409
         _delegations_inflight[username] = now
 
-    meta = CHAT_SPACES[space]
+    meta = CHAT_SPACES[space] if space else {'title': 'Alfred', 'scope': 'alfred'}
     caller = _valid_space(body.get('from'))
     asked_by = CHAT_SPACES[caller]['title'] if caller else 'Alfred'
-    prompt = (
-        f'{_standing(_space_block(space, username))}\n\n'
-        f'[Commission from {asked_by}]\n'
-        'Another Alfred in this same house is asking you for this so they can '
-        'give it to the person they are talking to. Work as you always do and '
-        '**deliver the piece**: produce the file with the `document` skill and '
-        'answer with the download link exactly as the script printed it, plus '
-        "one line on what you did. Don't greet anybody, don't ask anything back "
-        '— what reads you is another Alfred, not the person — and do not '
-        'delegate to anybody else.\n\n'
-        f'{brief}')
+    if to_alfred:
+        prompt = (
+            f'[Request from {asked_by}]\n'
+            f'The {asked_by}, another Alfred in this same house working for the same person, '
+            'cannot do this from where it is and is asking you. Do it with your own tools and '
+            'skills, as if the person had asked you, and answer with the result itself: what you '
+            'found or did, the contents asked for, any link exactly as the tool printed it. '
+            "Don't greet anybody and don't ask anything back -- what reads you is another "
+            'Alfred, not the person -- and do not delegate to anybody else. If you cannot do it, '
+            'say exactly why in one line.\n\n'
+            f'{brief}')
+    else:
+        prompt = (
+            f'{_standing(_space_block(space, username))}\n\n'
+            f'[Commission from {asked_by}]\n'
+            'Another Alfred in this same house is asking you for this so they can '
+            'give it to the person they are talking to. Work as you always do and '
+            '**deliver the piece**: produce the file with the `document` skill and '
+            'answer with the download link exactly as the script printed it, plus '
+            "one line on what you did. Don't greet anybody, don't ask anything back "
+            '— what reads you is another Alfred, not the person — and do not '
+            'delegate to anybody else.\n\n'
+            f'{brief}')
     chat_id = _delegate_chat_id(username, space)
 
     def _finish(answer):
@@ -6472,6 +6568,11 @@ def _nanobot_for(username):
 # worktrees -- rather than one of the code broker's projects. A fix request's
 # conversation is always on it.
 IMPROVE_PROJECT = 'alfred-self'
+# Alfred's work on the house rather than on code: adding a printer, checking
+# the lights or the Zigbee network, something done through the MCP servers. No
+# repository is behind it, so it is built in like the one above rather than a
+# registry row, and its conversations are told to stay out of checkouts.
+HOUSE_PROJECT = 'alfred-house'
 
 
 def _improve_block(username):
@@ -6537,6 +6638,14 @@ def _project_block(project, username=None):
         return ''
     if project == IMPROVE_PROJECT:
         return _improve_block(username) if IMPROVE_DIR else ''
+    if project == HOUSE_PROJECT:
+        return ('[The project this conversation is about]\n'
+                'None of the code projects: this conversation is work on the house '
+                'with your own tools -- its devices, printers and network, and the '
+                'MCP servers you can reach. Do not `checkout` a project or change '
+                'any repository, your own included. If the job turns out to need a '
+                'code change, say so and suggest a fix request instead. Look before '
+                'you change anything, and change only what was asked for.')
     return (f'[The project this conversation is about]\n'
             f'It is `{project}`. When you are asked to change "this app" or '
             f'"the project", that is the one: `checkout("{project}")` before '
@@ -6647,8 +6756,37 @@ def _event_context_block(username, content, space=None, now_ms=None):
             '"recordame más tarde" is about that chore.]\n' + '\n'.join(lines))
 
 
+def _valid_here(body):
+    """The room the page worked out from the phone's radio (home-devices'
+    locate), or None. Only its shape is checked: it is the person's own phone
+    saying where it is, so there is nothing to protect against beyond a
+    malformed value reaching Alfred's context."""
+    h = body.get('here')
+    if not isinstance(h, dict):
+        return None
+    room = str(h.get('room') or '').strip()[:80]
+    conf = h.get('confidence') if h.get('confidence') in ('high', 'medium', 'low') else ''
+    if not room or not conf:
+        return None
+    alt = [str(a).strip()[:80] for a in (h.get('alt') or []) if str(a).strip()][:2] \
+        if isinstance(h.get('alt'), list) else []
+    return {'room': room, 'confidence': conf, 'alt': alt}
+
+
+def _here_line(here):
+    """One line for this turn's context: where in the house the person is."""
+    if not here:
+        return ''
+    if here['confidence'] == 'high':
+        return f"[In the house, the person asking is in: {here['room']} (from their phone; sure)]"
+    if here['confidence'] == 'medium' and not here['alt']:
+        return f"[In the house, the person asking is probably in: {here['room']} (from their phone)]"
+    rooms = ' or '.join([here['room']] + here['alt'])
+    return f"[In the house, the person asking might be in: {rooms} (from their phone; not sure)]"
+
+
 def _compose_turn_content(username, content, images, docs, space, seed=None,
-                          project=None, reply_to=None):
+                          project=None, reply_to=None, here=None):
     """What nanobot is actually sent for one turn.
 
     The whole assembly — location, attachments, the space's standing
@@ -6666,7 +6804,7 @@ def _compose_turn_content(username, content, images, docs, space, seed=None,
     would have forgotten it.
     """
     content = _strip_turn_markers(content)
-    loc_line = _location_context_line(username)
+    loc_line = '\n'.join(filter(None, [_location_context_line(username), _here_line(here)]))
     text = f"{_turn_context(loc_line)}\n{content}" if loc_line else content
     # Directly above the question, because that is what it is about. Somebody
     # who swipes a message and writes "and the other one?" has said something
@@ -6729,7 +6867,7 @@ def _compose_turn_content(username, content, images, docs, space, seed=None,
 
 
 def _turn_launch(username, day, conv, space, msg_content, api, nanobot_id,
-                 project=None):
+                 project=None, engine=None):
     """Hand one composed turn to a worker that owns it from here on.
 
     Nothing about whether it finishes depends on the request staying open (see
@@ -6738,6 +6876,9 @@ def _turn_launch(username, day, conv, space, msg_content, api, nanobot_id,
     """
     chat_id = _conv_chat_id(username, day, conv, space)
     turn = _turn_new(username, chat_id, day, conv, space, project=project)
+    # A Programmer run that must start on one engine whatever the local-first
+    # order says (the nightly review: Go, `_opencode_engine`).
+    turn['force_engine'] = engine
     threading.Thread(
         target=_turn_worker,
         # `powerful` is False even inside a profession: the profession's name
@@ -6782,7 +6923,8 @@ def chat_send():
     project = _valid_project(body, space)
     msg_content = _compose_turn_content(username, content, images, docs, space,
                                         project=project,
-                                        reply_to=_valid_reply(body))
+                                        reply_to=_valid_reply(body),
+                                        here=_valid_here(body))
 
     # The page names the conversation this message belongs to (it persisted the
     # user message with that same start). No `conv` — stale cached page — falls
@@ -6796,6 +6938,8 @@ def chat_send():
     day = _conversation_day(username, day, conv_req, space)
     conv, _ = _conv_resolve(username, day, requested=conv_req if conv_req > 0 else None,
                             space=space)
+    if space == OPENCODE_SPACE:
+        _improve_link_sent(username, day, conv, content)
 
     # Anything Alfred spawns into the *background* is still delivered separately
     # through /chat/agent-event, so a task may take three hours and the phone
@@ -7634,6 +7778,10 @@ def _opencode_engine(turn, msg_content=''):
         return 'go'
     if _go_is_out():
         return 'local'
+    # The nightly review asks for Go outright: nobody is there to press
+    # "Retry on Go", and Go is what the household chose it for (CLAUDE.md).
+    if turn.get('force_engine') == 'go':
+        return 'go'
     if not OPENCODE_LOCAL_FIRST:
         return 'go'
     if _opencode_asked_for_go(turn['user'], msg_content):
@@ -8532,8 +8680,10 @@ def _improve_conn():
         status TEXT NOT NULL DEFAULT 'open'
     )''')
     cols = {r[1] for r in conn.execute('PRAGMA table_info(improve_requests)')}
+    # `note`: why a request was closed (`./home-stack improve close`) --
+    # fixed, obsolete or a duplicate, in a sentence the person can read.
     for col, decl in (('day', "TEXT NOT NULL DEFAULT ''"), ('conv', 'INTEGER NOT NULL DEFAULT 0'),
-                      ('origin', "TEXT NOT NULL DEFAULT ''")):
+                      ('origin', "TEXT NOT NULL DEFAULT ''"), ('note', "TEXT NOT NULL DEFAULT ''")):
         if col not in cols:
             conn.execute(f'ALTER TABLE improve_requests ADD COLUMN {col} {decl}')
     return conn
@@ -8734,6 +8884,71 @@ def _improve_start(username, rid, problem, context):
     return day, conv
 
 
+_IMPROVE_PROMPT_RE = re.compile(r'\s*Fix request #(\d{1,9}), asked of Alfred:')
+
+
+def _improve_link_sent(username, day, conv, content):
+    """A request's prompt sent in the Programmer makes that conversation the
+    request's own -- where `improve publish` reads the person's yes. A request
+    the nightly review filed is never started from the portal (it waits for the
+    person), so until 2026-12-06 its conversation was never recorded and
+    publishing any of them was refused: "no conversation to read an approval
+    from". Only the person's own request, and only one not yet linked."""
+    m = _IMPROVE_PROMPT_RE.match(content or '')
+    if not m or not conv:
+        return
+    conn = _improve_conn()
+    try:
+        conn.execute("UPDATE improve_requests SET conv = ?, day = ?, "
+                     "status = CASE WHEN status = 'open' THEN 'investigating' ELSE status END "
+                     'WHERE id = ? AND username = ? AND COALESCE(conv, 0) = 0',
+                     (int(conv), day, int(m.group(1)), username))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@app.route('/improve/api/review', methods=['POST'])
+@api_login_required
+def improve_review_start():
+    """The nightly review's write-up, as a Programmer run on Go (CLAUDE.md:
+    Go is for `opencode serve`, whoever starts the run). The timer's code
+    picked the evidence and wrote the prompt; this opens a conversation of the
+    reader's own in the Programmer space, titled as the review, and starts it.
+    `improve review` polls `GET .../review/<turn>` for the answer."""
+    username = session['user']
+    prompt = str((request.get_json(silent=True) or {}).get('prompt') or '').strip()
+    if not prompt:
+        return jsonify(error='no prompt'), 400
+    if not _opencode_url(username):
+        return jsonify(ok=False, error='the Programmer does not run on opencode for this member'), 409
+    api, nanobot_id = _nanobot_for(username)
+    if not api:
+        return jsonify(ok=False, error='no assistant for this member'), 409
+    day = _writing_day(None)
+    conv = int(time.time() * 1000)
+    append_user_history(username, {'role': 'user', 'text': prompt, 'ts': conv, 'conv': conv},
+                        day, OPENCODE_SPACE)
+    _improve_link_sent(username, day, conv, prompt)
+    msg_content = _compose_turn_content(username, prompt, [], [], OPENCODE_SPACE,
+                                        project=IMPROVE_PROJECT)
+    turn = _turn_launch(username, day, conv, OPENCODE_SPACE, msg_content, api, nanobot_id,
+                        project=IMPROVE_PROJECT, engine='go')
+    return jsonify(ok=True, turn=turn['id'], day=day, conv=conv)
+
+
+@app.route('/improve/api/review/<turn_id>')
+@api_login_required
+def improve_review_poll(turn_id):
+    """Where the review's run is: `done` and, once done, the answer's text."""
+    with _turns_lock:
+        turn = _turns.get(turn_id)
+    if not turn or turn['user'] != session['user']:
+        return jsonify(ok=False, error='no such run (finished more than 20 minutes ago?)'), 404
+    return jsonify(ok=True, done=bool(turn['done']), text=turn['text'] if turn['done'] else '',
+                   error=turn.get('error'), engine=turn.get('engine'))
+
+
 def _improve_turn(username, day, conv, text, api, nanobot_id):
     """One turn of a fix request's Programmer conversation, as the person's own
     message, on the project that is Alfred himself."""
@@ -8817,18 +9032,47 @@ def improve_request_publish():
                    card=_improve_card(username, rid, (day, conv)))
 
 
+IMPROVE_CLOSED_AS = ('fixed', 'obsolete', 'duplicate', 'wontfix')
+
+
+@app.route('/improve/api/requests/<int:rid>/close', methods=['POST'])
+@api_login_required
+def improve_request_close(rid):
+    """Close one of the caller's fix requests, saying why
+    (`./home-stack improve close`). Nothing closed them before, so every
+    request a nightly review filed stayed open for good."""
+    body = request.get_json(silent=True) or {}
+    status = str(body.get('status') or '')
+    note = ' '.join(str(body.get('note') or '').split())[:600]
+    if status not in IMPROVE_CLOSED_AS:
+        return jsonify(ok=False, error=f"close as one of {', '.join(IMPROVE_CLOSED_AS)}"), 400
+    if not note:
+        return jsonify(ok=False, error='say why: note is empty'), 400
+    conn = _improve_conn()
+    try:
+        row = conn.execute('SELECT status, problem FROM improve_requests WHERE id = ? AND username = ?',
+                           (rid, session['user'])).fetchone()
+        if not row:
+            return jsonify(ok=False, error=f'no fix request #{rid} of yours'), 404
+        with conn:
+            conn.execute('UPDATE improve_requests SET status = ?, note = ? WHERE id = ?', (status, note, rid))
+    finally:
+        conn.close()
+    return jsonify(ok=True, id=rid, was=row[0], now=status, problem=row[1])
+
+
 @app.route('/improve/api/requests', methods=['GET'])
 @api_login_required
 def improve_request_list():
     conn = _improve_conn()
     try:
-        rows = conn.execute('SELECT id, created_at, problem, status FROM improve_requests '
+        rows = conn.execute('SELECT id, created_at, problem, status, note FROM improve_requests '
                             'WHERE username = ? ORDER BY id DESC LIMIT 20',
                             (session['user'],)).fetchall()
     finally:
         conn.close()
     return jsonify(requests=[{'id': r[0], 'created_at': r[1], 'problem': r[2][:300],
-                              'status': r[3]} for r in rows])
+                              'status': r[3], **({'note': r[4]} if r[4] else {})} for r in rows])
 
 
 @app.route('/improve/api/requests/<int:rid>/prompt')
@@ -10363,18 +10607,21 @@ def _opencode_recover_once():
     try:
         # Only sessions made on the opencode now installed: another's ids mean
         # nothing to this one, or worse, name something it migrated.
-        rows = conn.execute('SELECT chat_id, session_id, directory FROM sessions '
-                            'WHERE created > ? AND api = ?',
-                            (int(time.time()) - OPENCODE_RECOVER_DAYS * 86400,
-                             OPENCODE_API)).fetchall()
+        rows = conn.execute('SELECT chat_id, session_id, directory FROM sessions WHERE api = ?',
+                            (OPENCODE_API,)).fetchall()
     finally:
         conn.close()
+    # Recent by the day the conversation was last *written* (the key's day,
+    # which _opencode_carry moves forward), not by when its session was made:
+    # a conversation started on 2026-11-27 and still going on 2026-12-06 was
+    # skipped, and a portal restart mid-turn lost the Programmer's answer.
+    since = (datetime.now(TASKS_TZ) - timedelta(days=OPENCODE_RECOVER_DAYS)).strftime('%Y-%m-%d')
     filed = 0
     for key, sid, directory in rows:
         # A local turn's session files its missed reply in the same place.
         chat_id = key[len(OPENCODE_LOCAL_PREFIX):] if key.startswith(OPENCODE_LOCAL_PREFIX) else key
         parts = chat_id.split(':')
-        if len(parts) < 4 or parts[0] != 'homeweb':
+        if len(parts) < 4 or parts[0] != 'homeweb' or parts[2] < since:
             continue
         user, day = parts[1], parts[2]
         conv, space = _chat_id_conv(parts)
@@ -11670,6 +11917,8 @@ def files_list():
         for e in smbclient.scandir(unc):
             if e.name in FILES_HIDDEN:
                 continue  # hidden deploy folder — never list it (incl. admin root browse)
+            if _UPLOAD_PART_RE.match(e.name):
+                continue  # a chunked upload still arriving; see files_upload_chunk
             try:
                 st = e.stat()
                 size, mtime = st.st_size, int(st.st_mtime)
@@ -11810,6 +12059,69 @@ def files_upload():
         except Exception:
             errors.append(name)
     return jsonify(ok=not errors, saved=saved, errors=errors)
+
+
+# --- Chunked, resumable uploads ------------------------------------------------
+# One request per file was fine on the wifi and lost on a phone: the chat proxy
+# holds a request's whole body before passing it on, and a video of a few
+# hundred MB over mobile data is one long request that any dropped connection
+# throws away entire. The page now sends files in pieces of a few MB, each its
+# own request, into a hidden part file beside the destination; a piece that
+# fails is sent again, and the server says how much it already has, so a drop
+# costs one piece and an interrupted upload picks up where it stopped. The last
+# piece renames the part file into place.
+UPLOAD_CHUNK_MAX = 16 * 1024 * 1024
+_UPLOAD_ID_RE = re.compile(r'^[0-9a-f]{16,64}$')
+_UPLOAD_PART_RE = re.compile(r'^\.upload-[0-9a-f]{16,64}\.part$')
+
+
+@app.route('/files/api/upload-chunk', methods=['GET', 'POST'])
+@api_login_required
+def files_upload_chunk():
+    src = request.args if request.method == 'GET' else request.form
+    upload_id = str(src.get('upload_id') or '')
+    if not _UPLOAD_ID_RE.match(upload_id):
+        return jsonify(error='Invalid upload id'), 400
+    dir_unc = _files_resolve(session['user'], src.get('path', ''))
+    if dir_unc is None:
+        return jsonify(error='Acceso denegado'), 403
+    part = fr'{dir_unc}\.upload-{upload_id}.part'
+    try:
+        have = smbclient.stat(part).st_size
+    except OSError:
+        have = 0
+    if request.method == 'GET':
+        return jsonify(size=have)
+
+    name = os.path.basename((request.form.get('name') or '').replace('\\', '/'))
+    if not name or name in ('.', '..') or _UPLOAD_PART_RE.match(name):
+        return jsonify(error='Invalid name'), 400
+    try:
+        offset = int(request.form.get('offset', ''))
+        total = int(request.form.get('total', ''))
+    except ValueError:
+        return jsonify(error='Invalid offset'), 400
+    if total < 0 or offset < 0:
+        return jsonify(error='Invalid offset'), 400
+    # Not where the server is: the page resumes from what it is told here.
+    if offset != have:
+        return jsonify(error='offset', size=have), 409
+    piece = request.files.get('chunk')
+    data = piece.stream.read(UPLOAD_CHUNK_MAX + 1) if piece else b''
+    if len(data) > UPLOAD_CHUNK_MAX:
+        return jsonify(error='That piece is too large.'), 413
+    if offset + len(data) > total:
+        return jsonify(error='More than the file\'s size'), 400
+    try:
+        with smbclient.open_file(part, mode='ab') as out:
+            out.write(data)
+        have = offset + len(data)
+        if have < total:
+            return jsonify(size=have)
+        smbclient.replace(part, fr'{dir_unc}\{name}')
+    except Exception as ex:
+        return jsonify(error=str(ex)), 500
+    return jsonify(size=have, saved=name)
 
 
 @app.route('/files/api/mkdir', methods=['POST'])
@@ -18074,9 +18386,9 @@ def geo_ring():
     data = request.get_json(silent=True) or {}
     target = (_resolve_assignee(data.get('user')) if data.get('user') else me) or me
     if target != me and not _tasks_is_admin(me):
-        return jsonify(error='Solo un administrador puede hacer sonar otro telefono'), 403
+        return jsonify(error=t('geo.ring_admin_only')), 403
     if not _ntfy_topic(target):
-        return jsonify(error='Esa persona no tiene notificaciones configuradas'), 503
+        return jsonify(error=t('geo.no_notifications')), 503
     try:
         seconds = int(data.get('seconds') or GEO_RING_DEFAULT_S)
     except (TypeError, ValueError):
@@ -18099,9 +18411,135 @@ def geo_ring_stop():
     data = request.get_json(silent=True) or {}
     target = (_resolve_assignee(data.get('user')) if data.get('user') else me) or me
     if target != me and not _tasks_is_admin(me):
-        return jsonify(error='Solo un administrador puede hacer sonar otro telefono'), 403
+        return jsonify(error=t('geo.ring_admin_only')), 403
     _geo_push_control(target, 'ring_phone_stop')
     return jsonify(ok=True, user=target)
+
+
+# --- Finding a phone inside the house ---------------------------------------
+# "Where is Mora's phone?" The rule is locate's: the phone's owner (from another
+# device) or an admin. The portal signs a five-minute search and pushes it to
+# the phone, which then listens every few seconds and broadcasts a Bluetooth
+# beacon; home-devices places both phones on the plan, triangulates the beacon
+# from the finder's walk and draws the meter (home_devices/finder.py, which
+# reads the same token -- the two must agree on its shape).
+FIND_PHONE_S = 300
+FIND_PHONE_WAIT_S = 12
+FIND_BEACON_UUID = '6f2c1b9e-4d3a-4e8f-9b17-2a5c0d8e7f31'
+FIND_BEACON_MAJOR = 4701
+_find_active: dict = {}          # (target, finder) -> the search running now
+_find_active_lock = threading.Lock()
+
+
+def _find_sig(payload):
+    return hmac.new(PROXY_SHARED_SECRET.encode(), f'find:{payload}'.encode(),
+                    hashlib.sha256).hexdigest()[:32]
+
+
+def _find_token(target, finder, until, minor):
+    payload = f'{target}|{finder}|{int(until)}|{int(minor)}'
+    return base64.urlsafe_b64encode(payload.encode()).decode().rstrip('=') + '.' + _find_sig(payload)
+
+
+def _find_read(tok):
+    """(target, finder, until, minor) of a valid search token, or None."""
+    try:
+        body, sig = str(tok).split('.', 1)
+        payload = base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)).decode()
+        target, finder, until, minor = payload.split('|')
+        if not PROXY_SHARED_SECRET or not hmac.compare_digest(sig, _find_sig(payload)):
+            return None
+        return target, finder, int(until), int(minor)
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _find_first_fix(tok, finder):
+    """Wait briefly for the phone's first placement, read from home-devices
+    as the finder (their own proxy token)."""
+    base = os.environ.get('HOME_DEVICES_LOCAL_URL', '').rstrip('/')
+    if not base:
+        return None
+    deadline = time.time() + FIND_PHONE_WAIT_S
+    last_seen = None
+    while time.time() < deadline:
+        time.sleep(1.5)
+        try:
+            r = requests.get(f'{base}/api/find/{tok}', timeout=4, headers={
+                'X-Proxy-User': finder, 'X-Proxy-Secret': _proxy_user_token(finder)})
+            target = (r.json() or {}).get('target') or {}
+            if target.get('room'):
+                return target
+            last_seen = target.get('last_seen') or last_seen
+        except (requests.RequestException, ValueError):
+            pass
+    return {'last_seen': last_seen} if last_seen else None
+
+
+@app.route('/geo/api/find-phone', methods=['POST'])
+@api_login_required
+def geo_find_phone():
+    me = session['user']
+    data = request.get_json(silent=True) or {}
+    target = (_resolve_assignee(data.get('user')) if data.get('user') else me) or me
+    if target != me and not _tasks_is_admin(me):
+        return jsonify(error=t('geo.find_admin_only')), 403
+    if not _ntfy_topic(target):
+        return jsonify(error=t('geo.no_notifications')), 503
+    # The same question again while a search runs is the same search. Alfred's
+    # shell hands a call this slow to the background after a couple of
+    # seconds, and the model, seeing no answer yet, asked twice more: three
+    # searches, the phone following the last, the map the first (2026-12-06).
+    now = int(time.time())
+    with _find_active_lock:
+        active = _find_active.get((target, me))
+        if active and active['until'] - now > 60:
+            tok, until, minor, repeat = active['token'], active['until'], active['minor'], True
+        else:
+            until, minor, repeat = now + FIND_PHONE_S, secrets.randbelow(65534) + 1, False
+            tok = _find_token(target, me, until, minor)
+            _find_active[(target, me)] = {'token': tok, 'until': until, 'minor': minor}
+    if not repeat:
+        _geo_push_control(target, 'phone_find', {'token': tok, 'until': until, 'uuid': FIND_BEACON_UUID,
+                                                 'major': FIND_BEACON_MAJOR, 'minor': minor})
+        _geo_notify_watched(me, target, 'locate')
+    fix = _find_first_fix(tok, me) if data.get('wait', True) else None
+    out = {'ok': True, 'user': target, 'name': _tasks_display_name(target), 'until': until,
+           'url': f'/home-devices/?find={tok}#map',
+           # The meter, in the chat itself (the `:::find` card): Alfred pastes it
+           # after saying where the phone is.
+           'card': f':::find\nsearch: {tok}\n:::'}
+    if fix and fix.get('room'):
+        out.update(room=fix.get('room'), confidence=fix.get('confidence'), age_s=fix.get('age_s'))
+    else:
+        if fix and fix.get('last_seen'):
+            ls = fix['last_seen']
+            out['last_seen'] = ls
+            minutes = max(1, round(ls['age_s'] / 60))
+            out['note'] = (f"The phone has not placed itself yet (a locked phone hears little). Its last "
+                           f"known place in the house: {ls['room']}, {minutes} min ago. Say that, and that "
+                           "the meter card below keeps looking for five minutes.")
+        else:
+            out['note'] = ('The phone has not answered yet: it may be off, out of the house or '
+                           'without the app running. The meter card below keeps looking for five minutes.')
+    return jsonify(out)
+
+
+@app.route('/geo/api/find-phone/stop', methods=['POST'])
+@api_login_required
+def geo_find_phone_stop():
+    me = session['user']
+    found = _find_read((request.get_json(silent=True) or {}).get('token'))
+    if not found:
+        return jsonify(error='No such search'), 404
+    target, finder, _until, _minor = found
+    if me not in (target, finder) and not _tasks_is_admin(me):
+        return jsonify(error='Not your search'), 403
+    with _find_active_lock:
+        if (_find_active.get((target, finder)) or {}).get('token') == (request.get_json(silent=True) or {}).get('token'):
+            _find_active.pop((target, finder), None)
+    _geo_push_control(target, 'phone_find_stop', {'token': (request.get_json(silent=True) or {}).get('token')})
+    return jsonify(ok=True)
 
 
 @app.route('/geo/api/track', methods=['POST'])
@@ -20174,6 +20612,8 @@ USAGE_RATES = {
     'openai/gpt-oss-20b':                            (0.05, 0.2, 0.05),
     'glm-5.3-flash':                                 (0.075, 0.25, 0.015),
     'arize-ai/qwen-2-1.5b-instruct':                 (0.1, 0.1, 0.1),
+    'claude-haiku-5-5':                              (0.1, 0.5, 0.01),   # 2026-12-05, Zen
+    'gpt-6-luna':                                    (0.1, 0.5, 0.01),   # 2026-12-05, Zen
     'deepseek-ai/DeepSeek-V4-Flash-0731':            (0.14, 0.28, 0.03),
     'deepseek-v4-flash':                             (0.14, 0.28, 0.028),
     'Qwen/Qwen3.8-Flash':                            (0.15, 0.47, 0.15),
@@ -20241,6 +20681,12 @@ USAGE_RATES = {
     'gemini-3-pro':                                  (2, 12, 0.2),
     'gemini-3.1-pro':                                (2, 12, 0.2),
     'gpt-5.6-sol':                                   (2, 10, 0.2),
+    # 2026-12-05, models.dev's `opencode` entry: the roles moved to these and
+    # every turn on them was recorded unpriced. sol's calls past 272k tokens
+    # cost twice this; a record is a whole turn, so that tier is not seen here.
+    'gpt-6-sol':                                     (2, 10, 0.2),
+    'claude-sonnet-5-5':                             (2, 10, 0.1),
+    'gpt-6-astra':                                   (10, 50, 1),
     'grok-4.5':                                      (2, 6, 0.3),
     'grok-4.6':                                      (2, 6, 0.5),
     'Qwen/Qwen3.7-Max':                              (2.5, 7.5, 0.5),
@@ -20570,6 +21016,8 @@ def init_usage_db():
         CREATE INDEX IF NOT EXISTS idx_turn_events_day ON turn_events(day);
         CREATE INDEX IF NOT EXISTS idx_turn_events_turn ON turn_events(turn_id);
     ''')
+    _spend_init(conn)
+    _usage_backfill_unpriced(conn)
     conn.commit()
     conn.close()
 
@@ -20764,11 +21212,53 @@ def _usage_label(scope):
     return (scope or 'Alfred normal', '🤵')
 
 
-def _usage_cost(model, prompt, cached, completion):
+def _usage_free(provider, model):
+    """A record nothing bills per token: the household's own card (an Ollama or
+    llama.cpp server, the local model's providers, pi on it) or a flat
+    subscription (NanoGPT). Zero is the cost of the turn, not "unknown" --
+    which is what NULL says, and why 9,000 local turns used to read as
+    unpriced (2026-12-06)."""
+    p = str(provider or '').lower()
+    # ollama.com is billed: `ollama_cloud` shares the prefix with the house's
+    # own Ollama servers and is the one that is not free.
+    return ((p.startswith(('ollama', 'llamacpp', 'everyday_local', 'programmer_local'))
+             and p != 'ollama_cloud')
+            or p == 'nanogpt' or str(model or '').startswith('/'))
+
+
+def _usage_backfill_unpriced(conn):
+    """Price the rows recorded unpriced that can be priced now: the free ones
+    (`_usage_free`), and the last 60 days of a model whose rate was added after
+    it started running -- the roles moved to Zen's 2026-12 models for weeks
+    before the table named them. Only NULLs are touched, so a stored price is
+    never re-valued, and every boot after the first finds nothing to do.
+    Needs the provider column, which a database older than it lacks."""
+    if 'provider' not in {r[1] for r in conn.execute('PRAGMA table_info(token_usage)')}:
+        return
+    rows = conn.execute(
+        "SELECT id, provider, model, prompt_tokens, cached_tokens, completion_tokens "
+        "FROM token_usage WHERE cost_usd IS NULL").fetchall()
+    cutoff = (datetime.now() - timedelta(days=60)).strftime('%Y-%m-%d')
+    recent = {r[0] for r in conn.execute(
+        'SELECT id FROM token_usage WHERE cost_usd IS NULL AND day >= ?', (cutoff,))}
+    for rid, provider, model, p, c, o in rows:
+        if _usage_free(provider, model):
+            cost = 0.0
+        elif rid in recent:
+            cost = _usage_cost(model, p or 0, c or 0, o or 0)
+        else:
+            continue
+        if cost is not None:
+            conn.execute('UPDATE token_usage SET cost_usd = ? WHERE id = ?', (cost, rid))
+
+
+def _usage_cost(model, prompt, cached, completion, provider=''):
     """Dollar-equivalent for one record. Uncached input is billed at `input`,
     the rest at `cache_read` — about three fifths of it, measured over 1,415
     real runs. Enough that a model has to be chosen on both numbers, and not
     so much that `cache_read` alone decides: notification triage caches 34%."""
+    if _usage_free(provider, model):
+        return 0.0
     rate = USAGE_RATES.get(model)
     if not rate:
         return None
@@ -20778,10 +21268,11 @@ def _usage_cost(model, prompt, cached, completion):
 
 
 @app.route('/chat/usage', methods=['POST'])
-@api_login_required
 def usage_ingest():
     """One completed run, as nanobot saw it."""
-    username = session['user']
+    username = _spend_caller()
+    if not username:
+        return jsonify(error='No autenticado'), 401
     data = request.get_json(silent=True) or {}
     u = data.get('usage') or {}
 
@@ -20827,7 +21318,7 @@ def usage_ingest():
     # `unpriced` and reports on the page. It is unambiguous because the
     # migration backfilled every pre-existing row, so a NULL from here on
     # means "nobody could price this when it ran" and nothing else.
-    row = row + (_usage_cost(row[4], row[5], row[6], row[7]),)
+    row = row + (_usage_cost(row[4], row[5], row[6], row[7], data.get('provider') or ''),)
     route = data.get('route') if isinstance(data.get('route'), dict) else {}
     row = row + (str(route.get('tier') or '')[:16], str(route.get('label') or '')[:16],
                  str(route.get('source') or '')[:24])
@@ -20861,7 +21352,225 @@ def usage_ingest():
             conn.execute('DELETE FROM turn_events WHERE day < ?', (cutoff,))
     finally:
         conn.close()
+    _spend_check(username)
     return jsonify(ok=True)
+
+
+# --- What one person may spend in a month -------------------------------------
+#
+# Household decision, 2026-12-06: a soft limit warns the person and the admins
+# once; at the hard limit the person's own messages stop (scheduled tasks and
+# the house's own events keep running) until an admin approves, and the
+# approval starts both limits again from what was spent by then -- so another
+# soft-limit's worth warns again and another hard-limit's worth stops again.
+# Calendar months in the household's time. The flat OpenCode Go plan is not
+# counted: nothing is billed per turn there. The house assistant (voice at the
+# speakers) is a "person" here too, `house`, reporting with its service token.
+SPEND_SOFT_USD = _usage_budget('SPEND_SOFT_USD')
+SPEND_HARD_USD = _usage_budget('SPEND_HARD_USD')
+HOUSE_LOGIN = 'house'
+# Providers as `usage_ingest` stores them (lower case, letters, digits, _).
+_SPEND_UNCOUNTED_PROVIDERS = ('opencodego', 'opencode_go')
+
+
+def _spend_caller():
+    """Whose spend a request reports or asks about: the signed-in member, or
+    `house` for the house assistant's service token; '' for anybody else."""
+    if _service_caller() == 'nanobot-house':
+        return HOUSE_LOGIN
+    if 'user' in session and _csrf_ok():
+        return session['user']
+    return ''
+
+
+def _spend_init(conn):
+    conn.executescript('''
+        CREATE TABLE IF NOT EXISTS spend_approvals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            month TEXT NOT NULL,          -- YYYY-MM, the household's month
+            baseline REAL NOT NULL,       -- what was spent when it was approved
+            approved_by TEXT NOT NULL,
+            approved_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_spend_approvals ON spend_approvals(username, month);
+        -- One warning per limit per approval: (who, month, which, from what).
+        CREATE TABLE IF NOT EXISTS spend_alerts (
+            username TEXT NOT NULL,
+            month TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            baseline REAL NOT NULL,
+            at INTEGER NOT NULL,
+            PRIMARY KEY (username, month, kind, baseline)
+        );
+    ''')
+
+
+def _spend_state(conn, username):
+    today = _tasks_today()
+    month = today.strftime('%Y-%m')
+    spent = conn.execute(
+        'SELECT COALESCE(SUM(cost_usd), 0) FROM token_usage WHERE username = ? AND day >= ? '
+        "AND provider NOT IN (?, ?) AND model NOT LIKE 'opencode-go/%'",
+        (username, today.replace(day=1).isoformat(), *_SPEND_UNCOUNTED_PROVIDERS)).fetchone()[0]
+    row = conn.execute(
+        'SELECT baseline, approved_by, approved_at FROM spend_approvals '
+        'WHERE username = ? AND month = ? ORDER BY approved_at DESC, id DESC LIMIT 1',
+        (username, month)).fetchone()
+    baseline = row[0] if row else 0.0
+    used = max(0.0, spent - baseline)
+    if SPEND_HARD_USD and used >= SPEND_HARD_USD:
+        state = 'blocked'
+    elif SPEND_SOFT_USD and used >= SPEND_SOFT_USD:
+        state = 'warned'
+    else:
+        state = 'ok' if (SPEND_SOFT_USD or SPEND_HARD_USD) else 'off'
+    return {'user': username, 'month': month, 'spent': round(spent, 4),
+            'baseline': round(baseline, 4), 'used': round(used, 4),
+            'soft': SPEND_SOFT_USD, 'hard': SPEND_HARD_USD, 'state': state,
+            'approved_by': row[1] if row else None, 'approved_at': row[2] if row else None}
+
+
+def _spend_name(login):
+    return t_for(login, 'spend.house') if login == HOUSE_LOGIN else _tasks_display_name(login)
+
+
+def _spend_money(v):
+    return f'${v:,.2f}'
+
+
+def _spend_check(username):
+    """After a turn is recorded: the warning or the stop, each once per
+    approval. Never raises -- a turn that already ran must not fail here."""
+    if not (SPEND_SOFT_USD or SPEND_HARD_USD):
+        return
+    try:
+        conn = _usage_conn()
+        try:
+            st = _spend_state(conn, username)
+            now = int(time.time())
+
+            def first(kind):
+                cur = conn.execute('INSERT OR IGNORE INTO spend_alerts '
+                                   '(username, month, kind, baseline, at) VALUES (?,?,?,?,?)',
+                                   (username, st['month'], kind, st['baseline'], now))
+                return cur.rowcount > 0
+            send = None
+            if st['state'] == 'blocked':
+                hard = first('hard')
+                first('soft')               # crossing both at once warns once, as the stop
+                send = 'hard' if hard else None
+            elif st['state'] == 'warned' and first('soft'):
+                send = 'soft'
+            conn.commit()
+        finally:
+            conn.close()
+        if send:
+            _spend_notify(send, st)
+    except Exception:
+        app.logger.exception('spend limit check failed for %s', username)
+
+
+def _spend_notify(kind, st):
+    user = st['user']
+    params = {'used': _spend_money(st['used']), 'soft': _spend_money(st['soft'] or 0),
+              'hard': _spend_money(st['hard'] or 0)}
+    if user != HOUSE_LOGIN:
+        _notify_user(user, t_for(user, f'spend.{kind}_user', **params),
+                     title=t_for(user, f'spend.{kind}_title'), tags=['money_with_wings'],
+                     click=chat_link())
+    # The admins approve from the push itself: the app has no page for /stats,
+    # so a button that answers in place is the one that works on a phone.
+    for a in ADVANCED_USERS:
+        actions = ([{'action': 'http', 'label': t_for(a, 'spend.approve_btn'), 'method': 'POST',
+                     'url': f'{HOMECORE_PUBLIC_URL}/stats/api/spend/approve-native',
+                     'body': json.dumps({'user': user}), 'clear': True}]
+                   if kind == 'hard' else None)
+        _notify_user(a, t_for(a, f'spend.{kind}_admin', name=_spend_name(user), **params),
+                     title=t_for(a, f'spend.{kind}_title'), tags=['money_with_wings'],
+                     click=chat_link(), actions=actions)
+
+
+@app.route('/chat/budget')
+def spend_budget():
+    """Whether the caller's own messages may run: the assistant asks before a
+    person's message, and shows `message` instead of answering when blocked."""
+    username = _spend_caller()
+    if not username:
+        return jsonify(error='No autenticado'), 401
+    conn = _usage_conn()
+    try:
+        st = _spend_state(conn, username)
+    finally:
+        conn.close()
+    if st['state'] == 'blocked':
+        st['message'] = t_for(username, 'spend.blocked_chat', used=_spend_money(st['used']),
+                              hard=_spend_money(st['hard'] or 0))
+    return jsonify(st)
+
+
+@app.route('/stats/api/spend')
+@api_login_required
+def spend_overview():
+    """Every person's month, for the admins: spent, since approval, state."""
+    if session['user'] not in ADVANCED_USERS:
+        return jsonify(error='forbidden'), 403
+    conn = _usage_conn()
+    try:
+        month_start = _tasks_today().replace(day=1).isoformat()
+        people = {r[0] for r in conn.execute(
+            'SELECT DISTINCT username FROM token_usage WHERE day >= ?', (month_start,))}
+        rows = [dict(st, name=_spend_name(u),
+                     approved_by_name=_tasks_display_name(st['approved_by']) if st['approved_by'] else None)
+                for u in sorted(people) for st in [_spend_state(conn, u)]]
+    finally:
+        conn.close()
+    return jsonify(soft=SPEND_SOFT_USD, hard=SPEND_HARD_USD,
+                   people=sorted(rows, key=lambda r: -r['used']))
+
+
+def _spend_approve(admin, who):
+    """Both limits start again from what *who* has spent by now. (state, error)."""
+    if admin not in ADVANCED_USERS:
+        return None, ('forbidden', 403)
+    if not who or (who != HOUSE_LOGIN and not find_user(who)):
+        return None, ('unknown person', 400)
+    conn = _usage_conn()
+    try:
+        st = _spend_state(conn, who)
+        conn.execute('INSERT INTO spend_approvals (username, month, baseline, approved_by, '
+                     'approved_at) VALUES (?,?,?,?,?)',
+                     (who, st['month'], st['spent'], admin, int(time.time())))
+        conn.commit()
+        st = _spend_state(conn, who)
+    finally:
+        conn.close()
+    if who != HOUSE_LOGIN and who != admin:
+        _notify_user(who, t_for(who, 'spend.approved_user', admin=_tasks_display_name(admin),
+                                soft=_spend_money(st['soft'] or 0),
+                                hard=_spend_money(st['hard'] or 0)),
+                     title=t_for(who, 'spend.approved_title'), tags=['white_check_mark'],
+                     click=chat_link())
+    return st, None
+
+
+@app.route('/stats/api/spend/approve', methods=['POST'])
+@api_login_required
+def spend_approve():
+    """An admin lets a person go on, from /stats."""
+    who = str((request.get_json(silent=True) or {}).get('user') or '').strip()
+    st, err = _spend_approve(session['user'], who)
+    return (jsonify(error=err[0]), err[1]) if err else jsonify(st)
+
+
+@app.route('/stats/api/spend/approve-native', methods=['POST'])
+@_geo_native_auth
+def spend_approve_native():
+    """The same, from the button on the admins' push. Native-app path (session
+    cookie, CSRF-exempt), as the reminder and chore buttons."""
+    who = str((request.get_json(silent=True) or {}).get('user') or '').strip()
+    st, err = _spend_approve(session['user'], who)
+    return (jsonify(error=err[0]), err[1]) if err else jsonify(st)
 
 
 def _clean_local_name(name):
@@ -26587,7 +27296,9 @@ def _read_plugin_mounts():
                     'house_only': m.get('house_only') is not False,
                     'writes': m.get('writes') is not False,
                     'max_bytes': m['max_bytes'] if isinstance(m.get('max_bytes'), int) else None,
-                    'wasm': m.get('wasm') is True})
+                    'wasm': m.get('wasm') is True,
+                    'cookies': [c for c in m.get('cookies') or []
+                                if isinstance(c, str) and c not in _NEVER_CARRIED_COOKIES]})
     return out
 
 
@@ -26600,7 +27311,7 @@ def _carry_mount(m):
     def forward(sub=''):
         if m['house_only'] and not _at_home():
             return jsonify(error='Available only at home or over the VPN.'), 404
-        return _house_proxy(m['upstream'], path, sub, max_bytes=m['max_bytes'])
+        return _house_proxy(m['upstream'], path, sub, max_bytes=m['max_bytes'], cookies=m['cookies'])
 
     def token():
         resp = jsonify(csrf=_ensure_csrf_token())

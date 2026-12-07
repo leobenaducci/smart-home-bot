@@ -169,6 +169,12 @@ smb_failed() {
 }
 
 echo "==> publishing to //${SMB_HOST}/${SMB_SHARE}"
+# Replaced, not overwritten: the NAS's Samba (2026-12-05) refuses to overwrite a
+# file the account did not create -- `latest.json` had been written by another
+# -- but lets it delete one and create another, so the release manifest went
+# unpublished while the APK beside it landed. Its own call, because deleting a
+# manifest that is not there yet is an NT_STATUS that must not fail the run.
+smb "cd alfred-app; del ${MANIFEST}" >/dev/null || true
 out="$(smb "mkdir alfred-app; cd alfred-app; put \"$work/${APK_NAME}\" ${APK_NAME}; put \"$work/${MANIFEST}\" ${MANIFEST}")" || true
 if smb_failed "$out"; then
     echo "$out" >&2
@@ -177,6 +183,14 @@ if smb_failed "$out"; then
 fi
 echo "    alfred-app/${APK_NAME}"
 echo "    alfred-app/${MANIFEST}"
+
+# A beta stops here. It is for whoever opted in, through the in-app updater
+# (latest-beta.json); the family folder is "the app" for everyone else, and a
+# beta there replaced the release people install by hand (2026-12-06).
+if [ "$CHANNEL" = "beta" ]; then
+    echo "==> done. ${APK_NAME} is in alfred-app/ (beta: the family folder keeps the release)."
+    exit 0
+fi
 
 # The family copy. Newest only: this folder is where somebody looks for "the
 # app", and a list of thirty builds is a worse answer than one file. The old

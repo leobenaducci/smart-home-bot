@@ -125,7 +125,12 @@ def turn_messages(ctx: Any) -> list[dict[str, Any]]:
 def route_dict(route: Any) -> dict[str, Any] | None:
     if route is None:
         return None
-    out = {"tier": route.tier, "label": route.label, "source": route.source}
+    # `local`: the household's own model answered (localFirst) -- what the
+    # portal's `route_source` column shows, next to the classifier's sources.
+    out = {"tier": route.tier, "label": route.label,
+           "source": "local" if getattr(route, "local", False) else route.source}
+    if getattr(route, "arm", ""):
+        out["arm"] = route.arm
     if getattr(route, "ms", None) is not None:
         out["classifier_ms"] = route.ms
     if getattr(route, "escalated_from", None):

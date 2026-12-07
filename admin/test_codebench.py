@@ -195,6 +195,20 @@ with tempfile.TemporaryDirectory() as tmp:
     check("no Studio answering: it goes by the card's memory alone",
           r._borrow_card(interrupt=True) == (1, ""), asked)
 
+print("\nthe sandbox's seccomp profile")
+_REPO = pathlib.Path(__file__).resolve().parent.parent
+_prof = json.loads((_REPO / "deploy" / "codebench" / "seccomp.json").read_text())
+_pers = [r for r in _prof["syscalls"] if "personality" in r["names"]]
+check("it refuses what it does not name, as Docker's default does",
+      _prof["defaultAction"] == "SCMP_ACT_ERRNO" and len(_prof["syscalls"]) > 50)
+check("personality stays limited to single values, never allowed outright",
+      _pers and all(r.get("args") and r["args"][0]["op"] == "SCMP_CMP_EQ" for r in _pers), _pers)
+check("and the one value added is ADDR_NO_RANDOMIZE, which ASan's tests need",
+      sorted(r["args"][0]["value"] for r in _pers) == [0, 8, 131072, 131080, 262144, 4294967295],
+      [r["args"][0]["value"] for r in _pers])
+_src = (_REPO / "admin" / "codebench.py").read_text()
+check("the sandbox is started with it", 'f"seccomp={prof}"' in _src and "*sec," in _src)
+
 print()
 if failures:
     print(f"{len(failures)} FAILED: " + "; ".join(failures))

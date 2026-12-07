@@ -69,6 +69,21 @@ All started by the admin container through the docker socket:
 - the network `codebench` between them. It is a plain bridge, so opencode can
   fetch its provider package; opencode's own `webfetch` is denied.
 
+The sandbox runs with **address-space randomisation off**. The C++ problems
+build with AddressSanitizer, whose shadow memory sits at fixed addresses; on a
+host with `vm.mmap_rnd_bits` at 32 (Ubuntu 24.04 and later) a randomised
+mapping sometimes lands there, and the test binary dies at start with
+`AddressSanitizer:DEADLYSIGNAL` -- at random, for the model's own `make test`
+as well as the grader's. A model then spends its budget on a crash that is not
+in its code (the Coder lost a whole problem to it on 2026-12-03). `solve.py`
+sets the personality bit `ADDR_NO_RANDOMIZE` and re-executes itself, so every
+process below it inherits it. Docker's default seccomp profile refuses that
+value, so the sandbox is started with `deploy/codebench/seccomp.json`: Docker's
+default profile (moby/profiles, Apache-2.0) with that one value added and
+nothing else. Under any other profile the call fails and the run goes on as
+before. The host setting is left alone; lowering it to 28 would also work, but
+for every process on the machine.
+
 The sandbox image is built on the first run after any change to it, tagged
 by a hash of its contents. Results are files in the admin state directory
 (`codebench/results/`), one per run. A run is cut short if the admin

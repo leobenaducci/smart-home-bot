@@ -947,6 +947,26 @@ def member_locales(cfg: dict) -> str:
     return ",".join(pairs)
 
 
+def member_people(cfg: dict) -> str:
+    """`"<login id>:<a|m>:<name>,..."` -- who each login is, for a service that
+    shows people (home-devices puts the phones on the floor plan) and must
+    show only an admin everyone. `a` is an admin, `m` a member. Keyed on the
+    login for the same reason as member_locales(); an inactive member is left
+    out, and so is anyone without a login. `,` and `:` in a name become
+    spaces, so the value always splits.
+    """
+    logins = portal_logins(cfg)
+    pairs = []
+    for member in (cfg.get("members") or []):
+        mid = str(member.get("id") or "").strip()
+        login = logins.get(mid)
+        if not login or member.get("active") is False:
+            continue
+        name = re.sub(r"[,:]", " ", str(member.get("display_name") or mid)).strip() or mid
+        pairs.append(f"{login}:{'a' if member.get('admin') else 'm'}:{name}")
+    return ",".join(pairs)
+
+
 # Tesseract's name for each locale this stack ships -- only for the ones the
 # paperless-ngx image carries, which bundles deu, eng, fra, ita and spa. zh and
 # ja are left out rather than named: a language the image lacks fails every
@@ -1325,11 +1345,14 @@ OPENCODE_FALLBACK_BACKEND = 11461
 OPENCODE_FALLBACK_LAN_PORT = 11462
 OPENCODE_FALLBACK_LAN_MODES = ("off", "reserved", "demand")
 # The two engines that can serve it. Strata is a container with its own
-# llama.cpp, for the GGUFs only it runs (Qwen3.8-Flash-Next); pinned, because
-# the tag is what was measured here (5/5 on the coding problems, 2026-11-05;
-# 0.2.13 again 5/5 against 0.2.11 on 2026-11-16, prompt reading level).
+# engines, for the files only it runs: the GGUFs of Qwen3.8-Flash-Next and the
+# `.strata` packs (Inkling 2 Mini). Pinned, because the tag is what was
+# measured here: 5/5 on the coding problems through pi on 2026-12-03, the Coder
+# GGUF in 18 min on 0.2.24 against 35 on 0.2.13, and Inkling 2 Mini SQ-10 in
+# 5 min, the whole model on one 12 GB card.
 OPENCODE_FALLBACK_ENGINES = ("llamacpp", "strata")
-STRATA_IMAGE = "ghcr.io/niko1221/strata:0.2.13-cuda13"
+OPENCODE_STRATA_FILES = (".gguf", ".strata")
+STRATA_IMAGE = "ghcr.io/niko1221/strata:0.2.24-cuda13"
 # The env var opencode reads the local model's key from ({env:...} in its
 # config), so the config itself stays free of credentials.
 OPENCODE_FALLBACK_KEY_ENV = "PROGRAMMER_LOCAL_API_KEY"
@@ -1344,14 +1367,14 @@ OMP_SERVE_PORT_BASE = 4196
 # server serves one model and does not check the name.
 OMP_MODEL_ID = "programmer-local"
 _FALLBACK_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}(:[A-Za-z0-9._-]{1,63})?"
-                                r"|/var/lib/home-stack/models/[\w./-]{1,300}\.gguf")
+                                r"|/var/lib/home-stack/models/[\w./-]{1,300}\.(gguf|strata)")
 
 
 def opencode_fallback(cfg: dict) -> dict:
     """`cloud.opencode.fallback`, checked, or {} when there is none.
 
-    `model` is an Ollama model name (read from Ollama's store) or a .gguf under
-    the models directory -- checked by shape, because it ends up on a command
+    `model` is an Ollama model name (read from Ollama's store) or a .gguf (or,
+    for Strata, a .strata pack) under the models directory -- checked by shape, because it ends up on a command
     line. It must fit the card whole: a model that spills onto the CPU is what
     the household turned down. `gpu` is the card it borrows (the Studio's), and
     `context` the window, one slot.
@@ -1362,7 +1385,7 @@ def opencode_fallback(cfg: dict) -> dict:
         return {}
     if not _FALLBACK_MODEL_RE.fullmatch(model) or ".." in model:
         raise SystemExit(f"cloud.opencode.fallback.model is {model!r}: an Ollama model name "
-                         "or a .gguf under /var/lib/home-stack/models")
+                         "or a .gguf or .strata file under /var/lib/home-stack/models")
     try:
         gpu = int(conf.get("gpu", 1))
         context = int(conf.get("context", 65536))
@@ -1383,11 +1406,14 @@ def opencode_fallback(cfg: dict) -> dict:
     if engine not in OPENCODE_FALLBACK_ENGINES:
         raise SystemExit(f"cloud.opencode.fallback.engine is {engine!r}: "
                          + " or ".join(OPENCODE_FALLBACK_ENGINES))
-    if engine == "strata" and not model.endswith(".gguf"):
+    if model.endswith(".strata") and engine != "strata":
+        raise SystemExit("cloud.opencode.fallback: a .strata file is Strata's; set engine: strata")
+    if engine == "strata" and not model.endswith(OPENCODE_STRATA_FILES):
         # Strata reads files, not Ollama's store: a split model is named by
-        # its first part, and the folder holding it is what it is given.
-        raise SystemExit("cloud.opencode.fallback: Strata serves a .gguf under "
-                         "/var/lib/home-stack/models, not an Ollama name")
+        # its first part, and the folder holding it is what it is given (a
+        # `.strata` pack's tokenizer and config sit beside it).
+        raise SystemExit("cloud.opencode.fallback: Strata serves a .gguf or .strata "
+                         "file under /var/lib/home-stack/models, not an Ollama name")
     harness = str(conf.get("harness") or "opencode").strip()
     if harness not in OPENCODE_FALLBACK_HARNESSES:
         raise SystemExit(f"cloud.opencode.fallback.harness is {harness!r}: "
@@ -1406,6 +1432,129 @@ def opencode_fallback(cfg: dict) -> dict:
             "omp_compact_at": omp_compact,
             "provider": OPENCODE_FALLBACK_PROVIDER, "port": OPENCODE_FALLBACK_PORT,
             "backend": OPENCODE_FALLBACK_BACKEND, "lan_port": OPENCODE_FALLBACK_LAN_PORT}
+
+
+# Everyday Alfred's local model (`cloud.everyday_local`): a Strata pack on the
+# Studio's card while nobody else wants the card, and the assistants' cloud
+# model whenever it is down (deploy/host/everyday-local.py, nanobot's
+# `localFirst`). Its own image pin, apart from STRATA_IMAGE: the Programmer's
+# Coder was measured on that one, and Qwen4 on this one (0.2.28, 2026-12-05).
+EVERYDAY_LOCAL_IMAGE = "ghcr.io/niko1221/strata:0.2.28-cuda13"
+EVERYDAY_LOCAL_CONTAINER = "everyday-local"
+EVERYDAY_LOCAL_PORT = 8080
+EVERYDAY_LOCAL_PROVIDER = "everyday_local"
+EVERYDAY_LOCAL_ROLES = ("everyday", "planner", "subagent")
+# Files a .strata pack reads beside it, mounted when present: the PLE table
+# (Q8 first, as measured) and the tokenizer folder.
+EVERYDAY_LOCAL_EXTRA_FILES = ("Qwen4-35B-A3B-PLE-Q8_0.gguf", "tokenizer")
+
+
+def everyday_local(cfg: dict) -> dict:
+    """`cloud.everyday_local`, checked, or {} when there is none.
+
+    `model` is a .strata pack under the models directory (checked by shape: it
+    ends up on a command line), `build` the size Strata names it by
+    (Compact), `served` the id the server answers to and the assistants ask
+    for, `gpu` the card it borrows (the Studio's), `context` the window per
+    slot and `parallel` the slots, `roles` the ones that go local first."""
+    conf = (cfg.get("cloud") or {}).get("everyday_local") or {}
+    model = str(conf.get("model") or "").strip()
+    if not model:
+        return {}
+    if (not re.fullmatch(r"/var/lib/home-stack/models/[\w./-]{1,300}\.strata", model)
+            or ".." in model):
+        raise SystemExit(f"cloud.everyday_local.model is {model!r}: a .strata pack under "
+                         "/var/lib/home-stack/models")
+    try:
+        gpu = int(conf.get("gpu", 1))
+        context = int(conf.get("context", 65536))
+        parallel = int(conf.get("parallel", 2))
+    except (TypeError, ValueError):
+        raise SystemExit("cloud.everyday_local.gpu, .context and .parallel are numbers")
+    if not 0 <= gpu <= 15 or not 4096 <= context <= 262144 or not 1 <= parallel <= 8:
+        raise SystemExit("cloud.everyday_local: gpu 0-15, context 4096-262144, parallel 1-8")
+    roles = conf.get("roles", ["everyday", "planner"])
+    if not isinstance(roles, list) or not roles or any(r not in EVERYDAY_LOCAL_ROLES for r in roles):
+        raise SystemExit("cloud.everyday_local.roles is a list of " + ", ".join(EVERYDAY_LOCAL_ROLES))
+    build = str(conf.get("build") or "").strip()
+    served = str(conf.get("served") or "").strip()
+    for key, value in (("build", build), ("served", served)):
+        if value and not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", value):
+            raise SystemExit(f"cloud.everyday_local.{key} is {value!r}")
+    if not served:
+        raise SystemExit("cloud.everyday_local.served: the model id the server answers to "
+                         "(its /v1/models), e.g. qwen4-35b-a3b-compact")
+    return {"model": model, "build": build, "served": served, "gpu": gpu, "context": context,
+            "parallel": parallel, "roles": roles, "family": str(conf.get("family") or "").strip()}
+
+
+def derive_everyday_local_key(shared_secret: str) -> str:
+    """What the local model asks of the assistants. Derived like the
+    Programmer's, so a rotated PROXY_SHARED_SECRET rotates it; Strata does not
+    serve beyond its own loopback without one."""
+    return hashlib.sha256(f"{shared_secret}:everyday-local".encode()).hexdigest()
+
+
+def write_everyday_local(target, cfg: dict, cfgroot: str, secrets: dict, out) -> None:
+    """The host side of `cloud.everyday_local`: its settings, the script and
+    the unit, running exactly when the setting is there. Unset, the unit is
+    stopped and disabled -- which stops the container and gives the card back."""
+    user_units = f"{cfgroot}/systemd/user"
+    conf = everyday_local(cfg)
+    shared = (secrets.get("PROXY_SHARED_SECRET") or "").strip()
+    studio = studio_url(cfg)
+    if not conf or not shared or not studio:
+        if conf:
+            out.warn("cloud.everyday_local is set but "
+                     + ("PROXY_SHARED_SECRET is not" if not shared else "there is no Studio to lend the card")
+                     + "; everyday Alfred stays on its cloud model")
+        target.run("systemctl --user disable --now everyday-local.service >/dev/null 2>&1; true", check=False)
+        return
+    networks = ["nanobot-net"]
+    if "nanobot-house" in ((cfg.get("services") or {})):
+        networks.append("nanobot-house-house_default")
+    env_text = "\n".join([
+        "# Written by ./home-stack deploy from cloud.everyday_local.",
+        f"MODEL={conf['model']}",
+        f"BUILD={conf['build']}",
+        f"FAMILY={conf['family']}",
+        f"GPU={conf['gpu']}",
+        f"CONTEXT={conf['context']}",
+        f"PARALLEL={conf['parallel']}",
+        "KV=int8",
+        f"IMAGE={EVERYDAY_LOCAL_IMAGE}",
+        f"CONTAINER={EVERYDAY_LOCAL_CONTAINER}",
+        f"NETWORKS={' '.join(networks)}",
+        f"EXTRA_FILES={':'.join(EVERYDAY_LOCAL_EXTRA_FILES)}",
+        f"API_KEY={derive_everyday_local_key(shared)}",
+        f"STUDIO_URL={studio}",
+        f"STUDIO_SECRET={derive_studio_secret(shared)}",
+        f"STATE_FILE={cfgroot}/home-stack/everyday-local.state.json",
+    ]) + "\n"
+    target.run(f"mkdir -p {shlex.quote(user_units)} {shlex.quote(cfgroot)}/home-stack")
+    dest_env = f"{cfgroot}/home-stack/everyday-local.env"
+    dest_py = f"{cfgroot}/home-stack/everyday-local.py"
+    before = "".join(getattr(target.run(f"cat {shlex.quote(f)} 2>/dev/null", check=False, capture=True),
+                             "stdout", "") or "" for f in (dest_env, dest_py))
+    tmp = Path(tempfile.mkstemp(suffix=".env")[1])
+    tmp.write_text(env_text, encoding="utf-8")
+    try:
+        target.push_file(tmp, dest_env)
+        target.run(f"chmod 600 {shlex.quote(dest_env)}")
+    finally:
+        tmp.unlink(missing_ok=True)
+    target.push_file(ROOT / "deploy/host/everyday-local.py", dest_py)
+    target.push_file(ROOT / "deploy/host/everyday-local.service", f"{user_units}/everyday-local.service")
+    after = env_text + (ROOT / "deploy/host/everyday-local.py").read_text(encoding="utf-8")
+    target.run("systemctl --user daemon-reload", check=False)
+    verb = "restart" if before != after else "start"
+    r = target.run(f"systemctl --user enable everyday-local.service >/dev/null 2>&1; "
+                   f"systemctl --user {verb} everyday-local.service", check=False)
+    if getattr(r, "returncode", 1) == 0:
+        out.ok(f"everyday Alfred runs {Path(conf['model']).name} on card {conf['gpu']} while the "
+               f"card is free ({conf['context']} x {conf['parallel']}), its cloud model otherwise")
+    else:
+        out.warn("everyday-local.service did not start; everyday Alfred stays on its cloud model")
 
 
 def derive_programmer_local_key(shared_secret: str) -> str:
@@ -2055,6 +2204,17 @@ def derive(cfg: dict, secrets: dict) -> dict:
         "usage_budget_5h": str(budget.get("per_5h") or ""),
         "usage_budget_week": str(budget.get("per_week") or ""),
         "usage_budget_month": str(budget.get("per_month") or ""),
+        # A month's assistant spend per person (household decision, 2026-12-06):
+        # past `soft_usd` the person and the admins are warned, past `hard_usd`
+        # the person's own messages wait until an admin approves. Empty is no
+        # limit, the default, for the reason the budget above is empty.
+        "spend_soft_usd": str(((cfg.get("assistant") or {}).get("spend_limit") or {}).get("soft_usd") or ""),
+        "spend_hard_usd": str(((cfg.get("assistant") or {}).get("spend_limit") or {}).get("hard_usd") or ""),
+        # The house assistant's own spend: it has no member login, so it
+        # reports and asks for its budget with a service token, as `house`.
+        "usage_token_house": (
+            derive_service_token(secrets["PROXY_SHARED_SECRET"], "nanobot-house")
+            if secrets.get("PROXY_SHARED_SECRET") else ""),
         # Where a service's tree is rsynced. Exposed because the admin unit has
         # to mount it at the same path inside its container as out: it writes a
         # tree here and compose then bind-mounts paths out of it, and compose
@@ -2155,6 +2315,8 @@ def derive(cfg: dict, secrets: dict) -> dict:
         "member_logins": member_logins(cfg),
         # Which language each person reads the portal in. See member_locales().
         "member_locales": member_locales(cfg),
+        # Who each login is and whether they are an admin. See member_people().
+        "member_people": member_people(cfg),
         # What Paperless reads a scan as. See ocr_language().
         "ocr_language": ocr_language(cfg),
         # The languages this house ships, as the portal's own env expects them:
@@ -2194,6 +2356,11 @@ def derive(cfg: dict, secrets: dict) -> dict:
         # unset ${VAR}, so a switched-off provider gets a placeholder that
         # cannot authenticate rather than nothing.
         "openai_compatible_api_key": compat_key or "disabled",
+        # Never empty either: the assistants' config names the provider only
+        # when it is set, but compose exports the variable to every one.
+        "everyday_local_api_key": (derive_everyday_local_key(secrets["PROXY_SHARED_SECRET"].strip())
+                                   if everyday_local(cfg) and (secrets.get("PROXY_SHARED_SECRET") or "").strip()
+                                   else "disabled"),
         # The second ollama, for everything that looks at an image: the
         # assistant's vision role, the camera clip reviewer and Paperless's
         # built-in AI. It exists because OLLAMA_NUM_PARALLEL and
@@ -2354,7 +2521,7 @@ def derive(cfg: dict, secrets: dict) -> dict:
         # answer for the proxies, which only route the prefix and gate it.
         "plugin_mounts": json.dumps(mounts, separators=(",", ":")),
         "plugin_mounts_public": json.dumps(
-            [{k: m[k] for k in ("path", "house_only", "writes")} for m in mounts],
+            [{k: m[k] for k in ("path", "house_only", "writes", "cookies")} for m in mounts],
             separators=(",", ":")),
         # Whatever GPU exporter the household already runs, or empty. See the
         # note in the example config for why this stack does not ship one.
@@ -5144,6 +5311,35 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
                  f"which is neither `powerful` nor a profession this "
                  f"assistant declares -- the setting will not reach a turn.")
 
+    # Everyday Alfred's local model (cloud.everyday_local): the provider that
+    # reaches it on the assistants' network, and `localFirst`, which sends an
+    # everyday or planner turn there while it answers and to the cloud model
+    # while it does not (it is stopped whenever somebody else wants the card).
+    # Unset, both are taken out, so the file cannot keep pointing at a server
+    # nothing runs any more.
+    local = everyday_local(cfg)
+    if local:
+        doc.setdefault("providers", {})[EVERYDAY_LOCAL_PROVIDER] = {
+            "apiKey": "${EVERYDAY_LOCAL_API_KEY}",
+            "apiBase": f"http://{EVERYDAY_LOCAL_CONTAINER}:{EVERYDAY_LOCAL_PORT}/v1"}
+        defaults["localFirst"] = {"provider": EVERYDAY_LOCAL_PROVIDER, "model": local["served"],
+                                  "roles": local["roles"], "contextWindowTokens": local["context"]}
+    else:
+        (doc.get("providers") or {}).pop(EVERYDAY_LOCAL_PROVIDER, None)
+        defaults.pop("localFirst", None)
+
+    # A month of two models side by side (`assistant.rotation`): each
+    # conversation gets one arm, every turn of it the same one, and the usage
+    # report says which. `assistant.models` keeps naming the role's single
+    # model -- the one a turn with no conversation gets -- so nothing else
+    # that reads it has to learn about lists.
+    rotation = rotation_arms(cfg, profiles)
+    if rotation:
+        defaults["modelRotation"] = {role: [{"model": n, "provider": p} for n, p in arms]
+                                     for role, arms in rotation.items()}
+    else:
+        defaults.pop("modelRotation", None)
+
     # The fallback check above, for every other role. A role on a provider this
     # file does not declare is written in and fails on every turn: on
     # 2026-09-26 `everyday` moved to NanoGPT and the room assistant, whose
@@ -5158,6 +5354,9 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
              and (key in ("provider", "providerPowerful") or key.endswith("Provider"))}
     named.update({f"providerProfiles.{k}": v for k, v in (defaults.get("providerProfiles") or {}).items()
                   if isinstance(v, str) and v})
+    named.update({f"modelRotation.{role}[{i}]": arm["provider"]
+                  for role, arms in (defaults.get("modelRotation") or {}).items()
+                  for i, arm in enumerate(arms)})
     # Only a file that lists its providers can be held to them; every shipped
     # config does, and a fragment without the section is not a config to judge.
     missing = sorted({(v, k) for k, v in named.items() if v not in declared and v != "auto"}
@@ -5172,6 +5371,35 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
             f"{', '.join(sorted(declared)) or 'nothing'}.")
 
     return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+
+
+ROTATION_ROLES = ("everyday", "planner", "powerful")
+# The professions home-core has personas for (home-core/local/personas/).
+KNOWN_PROFESSIONS = ("programmer", "teacher", "designer", "doctor", "legal")
+
+
+def rotation_arms(cfg: dict, professions=()) -> dict[str, list[tuple[str, str]]]:
+    """`assistant.rotation`, checked: {role: [(model, provider), ...]}, two or
+    more different arms per role. A role is `everyday`, `planner` or one of
+    this assistant's professions (`designer`...); anything else would be
+    written in and read by nothing."""
+    raw = (cfg.get("assistant") or {}).get("rotation") or {}
+    if not isinstance(raw, dict):
+        raise SystemExit("assistant.rotation is a map of role -> list of models")
+    out = {}
+    for role, models in raw.items():
+        if role not in ROTATION_ROLES and role not in professions:
+            if role not in KNOWN_PROFESSIONS:
+                raise SystemExit(f"assistant.rotation.{role}: not a role that can rotate "
+                                 f"(everyday, planner or a profession)")
+            continue    # an assistant without that profession (the room one): not its setting
+        if not isinstance(models, list):
+            raise SystemExit(f"assistant.rotation.{role}: a list of two or more models")
+        arms = [split_model(str(m)) for m in models if str(m or "").strip()]
+        if len(arms) < 2 or len(set(arms)) != len(arms):
+            raise SystemExit(f"assistant.rotation.{role}: two or more different models")
+        out[role] = arms
+    return out
 
 
 def apply_service_wiring(config_json: str, wiring: dict, cfg: dict) -> str:
@@ -6187,6 +6415,14 @@ PROXY_PREFIX_ROUTES = frozenset("""
 MOUNT_MAX_UPLOAD_MB = 2048
 
 
+# A mount may name cookies its pages set for themselves and its server reads
+# (a file browser's own login, say): only those are forwarded, only on that
+# mount's paths. Both proxies otherwise drop every cookie, and these are never
+# forwarded whatever a plugin asks: the proxy's and the portal's sign-ins.
+MOUNT_COOKIE_RE = re.compile(r"[A-Za-z0-9_-]{1,32}\Z")
+MOUNT_COOKIES_NEVER = {"hc_session", "session", "device_token"}
+
+
 def _check_mounts(doc: dict, spec_file: Path) -> None:
     """A plugin's `mounts:`, refused rather than half-read when malformed."""
     mounts = doc.get("mounts")
@@ -6217,6 +6453,15 @@ def _check_mounts(doc: dict, spec_file: Path) -> None:
         mb = m.get("max_upload_mb")
         if mb is not None and not (isinstance(mb, int) and 1 <= mb <= MOUNT_MAX_UPLOAD_MB):
             raise DeployError(f"{spec_file}: mount {path}: `max_upload_mb` is a whole number, 1-{MOUNT_MAX_UPLOAD_MB}")
+        cookies = m.get("cookies")
+        if cookies is not None:
+            if not isinstance(cookies, list) or not all(
+                    isinstance(c, str) and MOUNT_COOKIE_RE.fullmatch(c) for c in cookies):
+                raise DeployError(f"{spec_file}: mount {path}: `cookies` is a list of cookie names")
+            own = sorted(set(cookies) & MOUNT_COOKIES_NEVER)
+            if own:
+                raise DeployError(f"{spec_file}: mount {path}: {', '.join(own)} is the stack's own "
+                                  f"sign-in cookie and is never forwarded")
 
 
 # An MCP server's name is the key nanobot files it under and the middle of every
@@ -6312,7 +6557,8 @@ def plugin_mounts(cfg: dict, plugins: list | None = None) -> list[dict]:
                         "house_only": m.get("house_only", True) is not False,
                         "writes": m.get("writes", True) is not False,
                         "max_bytes": mb * 1024 * 1024 if mb else None,
-                        "wasm": bool(m.get("wasm"))})
+                        "wasm": bool(m.get("wasm")),
+                        "cookies": list(m.get("cookies") or [])})
     seen: dict[str, int] = {}
     for m in out:
         seen[m["path"]] = seen.get(m["path"], 0) + 1
@@ -7285,6 +7531,10 @@ def deploy_service(name: str, spec: dict, cfg: dict, secrets: dict,
                 tmp.unlink(missing_ok=True)
             out.ok(f"{len(json.loads(rendered)['people'])} member(s) written to "
                    f"the family directory")
+
+        if unit.get("everyday_local"):
+            write_everyday_local(target, cfg, target.run(
+                'echo "${XDG_CONFIG_HOME:-$HOME/.config}"', capture=True).stdout.strip(), secrets, out)
 
         # `opencode_servers()` is the same question HomeCore is answered with,
         # so the two cannot disagree: empty here is exactly when OPENCODE_SERVERS

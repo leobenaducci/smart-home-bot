@@ -7,7 +7,7 @@ name: geo
 # model to follow) and enough trigger words to route a message here. The
 # interceptor only reads the name and the `SKILL.md` path off this line.
 # If this skill is ever demoted to on-demand, this needs to grow back.
-description: "Invoke with JSON: {\"skill\":\"geo\",\"action\":\"...\"}. Where the household is, saved places, reminders for arriving at or leaving a place, sharing my location, and ringing a lost phone. Use it as soon as a message asks where somebody is, talks about arriving at, leaving or saving a place, or asks to make a phone ring. Use when a message is about where somebody is, a saved place, or arriving at or leaving one."
+description: "Invoke with JSON: {\"skill\":\"geo\",\"action\":\"...\"}. Where the household is, saved places, reminders for arriving at or leaving a place, sharing my location, ringing a lost phone, and finding which room of the house a phone is in. Use it as soon as a message asks where somebody is, talks about arriving at, leaving or saving a place, or asks to make a phone ring. Use when a message is about where somebody is, a saved place, or arriving at or leaving one."
 metadata: {"nanobot":{"translatable":true,"always":true}}
 ---
 
@@ -90,6 +90,17 @@ admins only: `target_user` is who arrives, `notify_user` who gets told.
   am" use this, **never `track`**, which points at someone else's phone.
 - `ring_phone` -- make a phone ring even **on silent**, for "I can't find my
   phone". `stop_ring` quiets it.
+- `find_phone` -- **which room of the house** a phone is in, for "where is my
+  phone / Mora's phone in the house", "I lost my phone at home". The phone
+  listens and answers in ~10 s. **Lead with where it is**: `room` ("está en la
+  Oficina"); without it, `last_seen` ("la última vez estaba en la Oficina,
+  hace 70 min"); only with neither, that it has not answered yet -- never just
+  "it does not answer". Then paste `card` **verbatim on its own line**: it is a
+  meter in the chat that rises as they walk toward the phone, for five
+  minutes, and shows its room as it comes in. `url` opens the same on the
+  floor plan, for whoever asks for the map. Offer `ring_phone` alongside.
+  Call it **once**: it takes ~15 s, and asking again while it runs is the same
+  search.
 
 ```json
 {"skill": "geo", "action": "get_location", "target_user": "user4"}
@@ -101,6 +112,7 @@ admins only: `target_user` is who arrives, `notify_user` who gets told.
 {"skill": "geo", "action": "stop_sharing"}
 {"skill": "geo", "action": "ring_phone", "target_user": "user1"}
 {"skill": "geo", "action": "stop_ring", "target_user": "user1"}
+{"skill": "geo", "action": "find_phone", "target_user": "user2"}
 ```
 
 A GPS answer carries `map_note` when there is a `map` field, and `age_note` when

@@ -49,7 +49,30 @@ def plugin_catalogues():
         return []
 
 
+def duplicates(directory=HERE):
+    """Keys a catalogue spells twice. JSON keeps the last silently, so two
+    features that picked the same key show one of them the other's text: the
+    phone finder said "Waiting for a light to change" (2026-12-06)."""
+    out = {}
+    for p in sorted(directory.glob("*.json")):
+        seen, dup = set(), []
+        def hook(pairs, seen=seen, dup=dup):
+            for k, _ in pairs:
+                (dup.append(k) if k in seen else seen.add(k))
+            return dict(pairs)
+        json.loads(p.read_text(encoding="utf-8"), object_pairs_hook=hook)
+        if dup:
+            out[p.stem] = dup
+    return out
+
+
 def main():
+    dups = duplicates()
+    for locale, keys in dups.items():
+        print(f"{locale}.json spells a key twice (the last one wins): {', '.join(sorted(set(keys)))}",
+              file=sys.stderr)
+    if dups:
+        return 1
     reference = load("en")
     ref_keys = {k for k in reference if not k.startswith("_meta.")}
     locales = sorted(p.stem for p in HERE.glob("*.json") if p.stem != "en")

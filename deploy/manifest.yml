@@ -193,6 +193,10 @@ services:
           USAGE_BUDGET_5H: "{derived.usage_budget_5h}"
           USAGE_BUDGET_WEEK: "{derived.usage_budget_week}"
           USAGE_BUDGET_MONTH: "{derived.usage_budget_month}"
+          # A month's assistant spend per person: a warning, then a pause until an
+          # admin approves (assistant.spend_limit; empty is no limit).
+          SPEND_SOFT_USD: "{derived.spend_soft_usd}"
+          SPEND_HARD_USD: "{derived.spend_hard_usd}"
           # Which language each person reads the portal in, and which languages
           # this house ships at all. `_pick_locale` promised "then the member's
           # saved preference" and had nothing to consult: the container received
@@ -201,6 +205,10 @@ services:
           MEMBER_LOCALES: "{derived.member_locales}"
           HOME_STACK_DEFAULT_LOCALE: "{locale.default}"
           HOME_STACK_LOCALES: "{derived.locales_available}"
+          # The devices service, for a phone search's first answer (the
+          # portal waits for the lost phone to say which room it is in). Both
+          # on the host's network; empty-safe: the search still starts.
+          HOME_DEVICES_LOCAL_URL: "http://127.0.0.1:{services.home-devices.port}"
           HOUSE_ONLY_APPS: "{derived.house_only_apps}"
           # Pages the household's plugins ask the portal to carry (`mounts:` in
           # their plugin.yml), with where each answers.
@@ -233,8 +241,12 @@ services:
           NANOBOT_API_PORT_BASE: "{services.nanobot.api_port_base}"
           NANOBOT_WEBSOCKET_PORT_BASE: "{services.nanobot.websocket_port_base}"
         state:
+          # `plan_capture_video/` is the walks filmed for a floor plan
+          # (/chat/plan-capture/camera): hundreds of MB each and never changed
+          # after, so bulk -- out of the nightly archive, named in its meta.
           - { path: "{paths.state}/home-core/data", mount: /app/backup_data,
-              env: HOMECORE_DATA_DIR, renamed_from: "{paths.state}/home-web/data" }
+              env: HOMECORE_DATA_DIR, renamed_from: "{paths.state}/home-web/data",
+              bulk_dirs: [plan_capture_video] }
           # opencode_sessions.db lives in the directory above rather than in a
           # `state:` entry of its own. It is already outside the pushed tree,
           # already in the backup inventory and already covered by
@@ -606,6 +618,9 @@ services:
         # (hobbies, birthdate, relationships). Seeds that member's assistant
         # once, on first boot.
         member_profiles: "{paths.config}/nanobot/user-profiles"
+        # Everyday Alfred's local model on the Studio's card (cloud.everyday_local):
+        # its settings, script and user unit on the host, off when unset.
+        everyday_local: true
         # Which model answers as which persona, from `assistant.models`. The
         # site config is where that is chosen; this is what makes it true.
         model_config: config/config.json
@@ -763,6 +778,8 @@ services:
           # ${...} across the whole file and refuses to start on an unset one.
           OPENAI_COMPATIBLE_URL: "{derived.openai_compatible_url}"
           OPENAI_COMPATIBLE_API_KEY: "{derived.openai_compatible_api_key}"
+          # Everyday Alfred's local model (cloud.everyday_local), the key it asks for.
+          EVERYDAY_LOCAL_API_KEY: "{derived.everyday_local_api_key}"
           # A serving engine on the household's own hardware, pointed at rather
           # than deployed -- the same relationship the stack has with Ollama.
           # Its own slot, so `openai-compatible:` stays free for whatever else
@@ -1042,6 +1059,9 @@ services:
           SEARCH_LANGUAGE: "{locale.default}"
           NTFY_BASE_URL: "{derived.ntfy_url_from_container}"
           HOMECORE_URL: "https://{dns.portal}:{services.home-core.port}"
+          # The house assistant has no member login: it reports its spend and asks
+          # for its budget (`house`, assistant.spend_limit) with this service token.
+          HOMECORE_SERVICE_TOKEN: "{derived.usage_token_house}"
           # Same pair as the per-member instances: its config reads both as
           # ${...} and will not start on an unset reference.
           OLLAMA_URL: "{derived.ollama_url}"
@@ -1053,6 +1073,8 @@ services:
           # ${...} across the whole file and refuses to start on an unset one.
           OPENAI_COMPATIBLE_URL: "{derived.openai_compatible_url}"
           OPENAI_COMPATIBLE_API_KEY: "{derived.openai_compatible_api_key}"
+          # Everyday Alfred's local model (cloud.everyday_local), the key it asks for.
+          EVERYDAY_LOCAL_API_KEY: "{derived.everyday_local_api_key}"
           # A serving engine on the household's own hardware, pointed at rather
           # than deployed -- the same relationship the stack has with Ollama.
           # Its own slot, so `openai-compatible:` stays free for whatever else
@@ -1958,6 +1980,15 @@ services:
             mount: /config
             env: HOMEASSISTANT_CONFIG_DIR
             backup: essential
+            # Four files Home Assistant writes 0600 root and rewrites the same
+            # way on every save, so no copy made as the deploying user can read
+            # them -- and one unreadable file fails the whole run (every
+            # archive and mirror from 2026-09-17 to 2026-12-03). They are in
+            # Home Assistant's own nightly backups (backups/*.tar, readable,
+            # copied with the rest), which is where a restore takes them from.
+            # The names are unique in this tree; the one other `backup` is a
+            # cached icon folder.
+            skip_globs: [auth, http, core.config, backup]
         verify:
           # Something with an answer in it. `/` is a 200 carrying the
           # onboarding shell long before any integration has loaded, which is
@@ -2004,8 +2035,16 @@ services:
           # `new` (the default): what a scan finds waits in the page's inbox.
           # `all`: it is usable at once, and the inbox empties on every scan.
           HOME_DEVICES_ACCEPT: "{derived.home_devices_accept}"
+          # The cameras service's list, so each camera can go on the floor plan.
+          HOME_DEVICES_CAMERAS_URL: "http://{dns.cameras}:{services.home-cameras.web_port}"
           HOME_STACK_DEFAULT_LOCALE: "{locale.default}"
           MEMBER_LOCALES: "{derived.member_locales}"
+          # Names and admins, for the phones on the plan: only an admin sees
+          # where everyone else is (household decision, 2026-12-06).
+          MEMBER_PEOPLE: "{derived.member_people}"
+          # The portal, for "make it ring" and "stop" in a phone search: both
+          # run on the host's network, so loopback reaches it.
+          HOME_DEVICES_PORTAL_URL: "https://127.0.0.1:{services.home-core.port}"
         state:
           # The registry: every device's name, room, status and place on the
           # plan. The household typed all of it and no scan regenerates it.

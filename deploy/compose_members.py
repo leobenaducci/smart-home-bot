@@ -143,6 +143,7 @@ def member_env(cfg: dict, mid: str, index: int) -> list[str]:
         # be an empty string rather than absent.
         "OLLAMA_VISION_URL=${OLLAMA_VISION_URL:-}",
         "OPENAI_COMPATIBLE_API_KEY=${OPENAI_COMPATIBLE_API_KEY:-disabled}",
+        "EVERYDAY_LOCAL_API_KEY=${EVERYDAY_LOCAL_API_KEY:-disabled}",
         "OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}",
         "NANOGPT_API_KEY=${NANOGPT_API_KEY:-}",
         "OPENAI_API_KEY=${OPENAI_API_KEY:-}",
@@ -206,6 +207,11 @@ def member_env(cfg: dict, mid: str, index: int) -> list[str]:
         # their files under and what the share has years of files in. The five
         # hand-written blocks all said `userN`, which is a directory nobody has.
         f"FILE_SHARE_FOLDER={D.share_folder(m)}",
+        # Everybody's folder, as the portal names them (`user1:ana,user2:bo`).
+        # The skill tells a share-relative path (`ana/alfred/x.zip`) from one
+        # inside the person's own folder (`alfred/x.zip`) by its first part;
+        # without the real names it filed the first kind at `ana/ana/...`.
+        f"FILE_SHARE_FOLDERS={D.member_share_folders(cfg)}",
     ]
     # Sees everybody's folders on the share. From `members[].admin`, the one
     # place the household says who is a parent -- it was written into two of

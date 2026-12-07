@@ -42,6 +42,7 @@ services:
       - MEMBER_LOCALES=${MEMBER_LOCALES:-}
       - HOME_STACK_DEFAULT_LOCALE=${HOME_STACK_DEFAULT_LOCALE:-es}
       - HOME_STACK_LOCALES=${HOME_STACK_LOCALES:-es,en}
+      - HOME_DEVICES_LOCAL_URL=${HOME_DEVICES_LOCAL_URL:-}
       - CAMERAS_APP_URL=${CAMERAS_APP_URL:-http://127.0.0.1:21020}
       # The Studio (home-studio): empty unless it is switched on, which keeps
       # its page and its menu entry away.
@@ -110,6 +111,8 @@ services:
       - USAGE_BUDGET_5H=${USAGE_BUDGET_5H:-}
       - USAGE_BUDGET_WEEK=${USAGE_BUDGET_WEEK:-}
       - USAGE_BUDGET_MONTH=${USAGE_BUDGET_MONTH:-}
+      - SPEND_SOFT_USD=${SPEND_SOFT_USD:-}
+      - SPEND_HARD_USD=${SPEND_HARD_USD:-}
       # The card, for the graph on /stats. Empty is the shipped state and
       # means the page has no card section at all -- there is no sensible
       # default, because an address here is somebody else's machine.

@@ -12,6 +12,13 @@ say so, and it is corrected.
 - **The assistant is nanobot**: one container per member (`nanobot-<member>`)
   and one for the rooms (`nanobot-house`, voice; most personal skills are off
   there, `profession` included).
+- **`services/nanobot/` is a copy.** Its code, tests and `docker/household/`
+  Dockerfile are vendored from the household's nanobot rebase tree, which you
+  cannot reach; the next copy over them drops a change made only here. Fix
+  them here as usual, and end your answer with one line naming the nanobot
+  files you changed, so they are carried into the rebase tree (fix request
+  #32, 2026-12-06, was nearly lost that way). `config/`, the compose files,
+  `bench/` and `AGENTS.md` are this repository's own and need no such line.
 - **Its configuration** is `services/nanobot/config/config.json` plus
   `config/instances/<name>/` for what an instance changes. The per-member files
   are rendered by the deployer; an overlay deep-merges dictionaries and

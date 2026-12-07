@@ -76,7 +76,7 @@ def test_without_the_token_nothing_answers(tmp_path):
     run(tmp_path, scenario)
 
 
-def test_handshake_and_three_tools(tmp_path):
+def test_handshake_and_four_tools(tmp_path):
     async def scenario(c):
         init = await (await c.post("/mcp", json=rpc("initialize", {"protocolVersion": "2025-03-26"}),
                                    headers=AUTH)).json()
@@ -84,7 +84,7 @@ def test_handshake_and_three_tools(tmp_path):
         note = await c.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=AUTH)
         assert note.status == 202
         tools = (await (await c.post("/mcp", json=rpc("tools/list"), headers=AUTH)).json())["result"]["tools"]
-        assert [t["name"] for t in tools] == ["find", "set", "label"]
+        assert [t["name"] for t in tools] == ["find", "set", "label", "rooms"]
     run(tmp_path, scenario)
 
 
@@ -141,6 +141,34 @@ def test_set_does_several_things_in_one_call(tmp_path):
         assert err and "an action" in out["error"]
     ha = run(tmp_path, scenario)
     assert ha.calls == [("light", "turn_on", "light.oficina_tomi", {})]
+
+
+def test_a_device_that_does_not_answer_fails_only_its_own_item(tmp_path):
+    """2026-12-04: one WiZ bulb off the network raised ConnectionError out of
+    the `do` loop and none of the 28 identifies ran; past 20 the rest were
+    dropped without a word."""
+    reg, ha, app = setup(tmp_path)
+    reg.update("luz-paula", {"status": "active"})
+    real = ha.call_service
+
+    async def flaky(domain, service, entity_id, data):
+        if entity_id == "light.luz_paula":
+            raise ConnectionError("device at 192.0.2.7 did not answer")
+        await real(domain, service, entity_id, data)
+    ha.call_service = flaky
+
+    async def go():
+        async with TestClient(TestServer(app)) as c:
+            out, err = await call(c, "set", {"do": [{"device": "Luz Paula", "action": "on"},
+                                                    {"device": "Oficina Tomi", "action": "on"}]})
+            assert not err
+            assert "did not answer" in out["done"][0]["error"]
+            assert out["done"][1]["state"] == "on"
+            many = [{"device": "Oficina Tomi", "action": "on"}] * 22
+            out, err = await call(c, "set", {"do": many})
+            assert not err and len(out["done"]) == 20 and len(out["not_done"]) == 2
+            assert "another call" in out["note"]
+    asyncio.run(go())
 
 
 def test_find_and_set_take_a_room_as_people_say_it(tmp_path):
@@ -282,6 +310,38 @@ def test_label_can_ignore_a_device_and_refuses_an_empty_change(tmp_path):
     assert reg.devices["puerta"]["status"] == "ignored"
 
 
+def test_label_brings_an_ignored_device_back(tmp_path):
+    """A camera ignored by mistake: `ignore: false` used to fail as "nothing
+    to change", and ignored devices could not even be found (2026-12-04)."""
+    reg, ha, app = setup(tmp_path)
+
+    async def go():
+        async with TestClient(TestServer(app)) as c:
+            await call(c, "label", {"device": "Puerta", "ignore": True})
+            out, err = await call(c, "label", {"device": "Puerta", "ignore": False})
+            assert not err and out["device"]["status"] == "active", out
+    asyncio.run(go())
+    assert reg.devices["puerta"]["status"] == "active"
+
+
+def test_label_takes_an_id_when_two_devices_share_a_name(tmp_path):
+    """A light and a camera both called "Living": the name alone renamed the
+    wrong one, and the error gave no way to say which (2026-12-04)."""
+    reg, ha, app = setup(tmp_path)
+    reg.update("puerta", {"name": "Oficina Tomi"})
+
+    async def go():
+        async with TestClient(TestServer(app)) as c:
+            out, err = await call(c, "label", {"device": "Oficina Tomi", "room": "Oficina"})
+            assert err and "id puerta" in out["error"], out
+            out, err = await call(c, "label", {"device": "puerta", "name": "Puerta de calle"})
+            assert not err and out["device"]["id"] == "puerta", out
+            out, _ = await call(c, "find", {"query": "Oficina Tomi"})
+            assert all("id" in d for d in out["devices"])
+    asyncio.run(go())
+    assert reg.devices["puerta"]["name"] == "Puerta de calle"
+
+
 def test_each_item_of_do_names_its_fields():
     """A bare object schema reached a provider as "no fields", and the model
     filled the list with {}."""
@@ -304,3 +364,75 @@ def test_find_reads_a_name_as_people_say_it_like_set_does(tmp_path):
         out, _ = await call(c, "find", {"query": "kitchen fan"})
         assert out["devices"] == []
     run(tmp_path, scenario)
+
+
+# --- the house itself: rooms ---------------------------------------------------
+
+def test_rooms_lists_each_floors_rooms_with_their_devices_and_labels(tmp_path):
+    async def scenario(c):
+        out, err = await call(c, "rooms", {})
+        assert not err
+        assert [f["name"] for f in out["floors"]] == ["Planta baja", "Planta alta"]
+        baja = {r["name"]: r for r in out["floors"][0]["rooms"]}
+        # A device is in the room the household gave it, wherever its pin is.
+        assert [d["name"] for d in baja["Living"]["devices"]] == ["Luz Paula"]
+        assert baja["Living"]["labels"] == ["Ventana"]
+        assert baja["Dormitorio"]["devices"] == []
+        assert 0 < baja["Living"]["area_m2"] < 36                 # walls and furniture not counted
+        alta = out["floors"][1]["rooms"]
+        assert alta[0]["name"] == "Estudio" and [d["name"] for d in alta[0]["devices"]] == ["Lámpara alta"]
+        assert out["no_room"]["names"] == ["Puerta"]
+        assert [(r["name"], [d["name"] for d in r["devices"]]) for r in out["rooms_on_no_plan"]] == \
+            [("Oficina", ["Oficina Tomi"])]
+    run_with_plans(tmp_path, scenario)
+
+
+def test_rooms_narrows_to_a_room_or_a_floor_as_people_say_them(tmp_path):
+    async def scenario(c):
+        out, _ = await call(c, "rooms", {"room": "el dormitorio"})
+        assert [r["name"] for f in out["floors"] for r in f["rooms"]] == ["Dormitorio"]
+        assert "no_room" not in out
+        out, _ = await call(c, "rooms", {"floor": "planta alta"})
+        assert [f["name"] for f in out["floors"]] == ["Planta alta"]
+        out, err = await call(c, "rooms", {"room": "garage"})
+        assert err and "Estudio" in out["error"]
+    run_with_plans(tmp_path, scenario)
+
+
+def test_rooms_without_a_plan_come_from_the_devices(tmp_path):
+    async def scenario(c):
+        out, err = await call(c, "rooms", {})
+        assert not err and "floors" not in out and "No floor plan" in out["note"]
+        assert [r["name"] for r in out["rooms"]] == ["Oficina"]
+        assert out["no_room"]["names"] == ["Puerta"]
+    run(tmp_path, scenario)
+
+
+def test_a_sketched_plan_says_which_rooms_a_door_joins(tmp_path):
+    from home_devices.floorplan import PlanStore
+    from test_floorplan import SKETCH
+
+    reg, ha, app = setup(tmp_path)
+    store = PlanStore(tmp_path / "plans")
+    store.save_sketch({**SKETCH, "rooms": SKETCH["rooms"] + [
+        {"id": "c", "name": "Bodega", "x": 10, "y": 0, "w": 2, "h": 3}]}, "Casa")
+    reg.update("oficina-tomi", {"room": "Living"})
+
+    async def scenario(c):
+        out, _ = await call(c, "rooms", {})
+        rooms = {r["name"]: r for r in out["floors"][0]["rooms"]}
+        assert rooms["Cocina"]["doors_to"] == ["Living"] and rooms["Living"]["doors_to"] == ["Cocina"]
+        assert "doors_to" not in rooms["Bodega"]                  # a wall, no door
+        assert (rooms["Cocina"]["area_m2"], rooms["Living"]["area_m2"]) == (12.0, 18.0)
+
+    async def go():
+        async with TestClient(TestServer(app)) as client:
+            await scenario(client)
+    asyncio.run(go())
+
+
+def test_a_room_said_exactly_beats_one_that_only_contains_it():
+    from home_devices import control
+    devs = [{"room": "Oficina"}, {"room": "Baño Oficina"}]
+    assert control.match_room(devs, "la oficina") == "Oficina"
+    assert control.match_room(devs, "baño de la oficina") == "Baño Oficina"

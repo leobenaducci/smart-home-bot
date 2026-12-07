@@ -155,6 +155,10 @@ def create_gateway_app(
 
             os.environ["NANOBOT_HOUSEHOLD_API_PORT"] = str(api_port)
             os.environ["NANOBOT_HOUSEHOLD_API_HOST"] = api_host
+            # household: the shell may not read this process's credentials.
+            from nanobot.household.hardening import keep_environ_private
+
+            keep_environ_private()
         if ctx.invoked_subcommand is not None:
             if config is not None or workspace is not None:
                 ctx.fail(

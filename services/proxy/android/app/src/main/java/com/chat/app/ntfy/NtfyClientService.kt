@@ -87,6 +87,9 @@ class NtfyClientService : Service() {
         private const val NOTIF_REPLY_TAG = "notif_reply"
         private const val RING_TAG = "ring_phone"
         private const val RING_STOP_TAG = "ring_phone_stop"
+        // Looked for inside the house: a beacon and a room listen (PhoneFinder).
+        private const val FIND_TAG = "phone_find"
+        private const val FIND_STOP_TAG = "phone_find_stop"
         // One command for one device (volume, open an app, ring): DeviceCommands.
         private const val DEVICE_CMD_TAG = "device_cmd"
         // The family chat (HomeCore /family-chat). family_msg: alert until
@@ -395,6 +398,17 @@ class NtfyClientService : Service() {
         if (DEVICE_CMD_TAG in tags) {
             val o = try { JSONObject(json.optString("message")) } catch (e: Exception) { JSONObject() }
             com.chat.app.device.DeviceCommands.handle(applicationContext, o)
+            return
+        }
+        if (FIND_TAG in tags) {
+            val o = try { JSONObject(json.optString("message")) } catch (e: Exception) { JSONObject() }
+            AppLog.log(applicationContext, TAG, "phone search received")
+            com.chat.app.nearby.PhoneFinder.start(applicationContext, o)
+            return
+        }
+        if (FIND_STOP_TAG in tags) {
+            val o = try { JSONObject(json.optString("message")) } catch (e: Exception) { JSONObject() }
+            com.chat.app.nearby.PhoneFinder.stop(applicationContext, o.optString("token").ifBlank { null })
             return
         }
         if (RING_TAG in tags) {

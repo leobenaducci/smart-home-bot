@@ -159,3 +159,16 @@ def test_accept_all_empties_the_inbox_but_never_undoes_an_ignore(tmp_path):
 def test_an_unknown_accept_value_is_refused(tmp_path):
     with pytest.raises(ValueError):
         Registry(tmp_path / "devices.json", accept="some")
+
+
+def test_a_device_can_carry_its_own_icon(tmp_path):
+    from home_devices.registry import Registry, Candidate
+    import pytest
+    reg = Registry(tmp_path / "devices.json")
+    reg.observe("ha", [Candidate(key="ha:device:w1", backend="ha", name="Lavadora", kind="binary_sensor")])
+    reg.update("lavadora", {"icon": "🧺"})
+    assert reg.devices["lavadora"]["icon"] == "🧺"
+    with pytest.raises(ValueError):
+        reg.update("lavadora", {"icon": "<b>x</b>"})
+    reg.update("lavadora", {"icon": ""})
+    assert reg.devices["lavadora"]["icon"] == ""

@@ -42,13 +42,19 @@ def _homeweb() -> tuple[str, str, str]:
 
 async def _post(payload: dict[str, Any]) -> None:
     base, user, token = _homeweb()
+    # The house assistant has no member login: it reports as `house` with its
+    # service token, so its spend has a budget like a person's (2026-12-06).
+    service = os.environ.get("HOMECORE_SERVICE_TOKEN", "")
+    headers = ({"X-Proxy-Secret": token, "X-Proxy-User": user} if user and token
+               else {"X-Service-Token": service} if service else {})
+    if not headers:
+        return
     try:
         # verify=False: HomeCore serves its own self-signed cert on the home
         # network, same as every other call to it from here.
         async with httpx.AsyncClient(verify=False, timeout=_TIMEOUT_S) as client:
             r = await client.post(
-                f"{base}/chat/usage", json=payload,
-                headers={"X-Proxy-Secret": token, "X-Proxy-User": user})
+                f"{base}/chat/usage", json=payload, headers=headers)
             if r.status_code >= 400:
                 logger.debug("usage report refused ({}): {}", r.status_code, r.text[:120])
     except Exception as e:
@@ -109,8 +115,11 @@ def report_usage(session_key: str | None, model: str | None,
     if not usage:
         return
     base, user, token = _homeweb()
-    if not (base and user and token):
-        return  # an instance with no HomeCore (the voice one) simply does not report
+    # A member's instance reports with its login and proxy token, the house
+    # one with its service token (_post). The early return checked only the
+    # first, so the house never reported and its spend limit never moved.
+    if not (base and ((user and token) or os.environ.get("HOMECORE_SERVICE_TOKEN"))):
+        return  # an instance with no HomeCore simply does not report
     names = list(tools_used) if isinstance(tools_used, (list, tuple)) else []
     payload = {
         "session_key": session_key or "",
@@ -139,7 +148,7 @@ def report_usage(session_key: str | None, model: str | None,
         # `action` is the classifier being wrong, and that is measurable only
         # if the label travels with the bill.
         payload["route"] = {k: route[k] for k in (
-            "tier", "label", "source", "classifier_ms", "escalated", "escalated_from",
+            "tier", "label", "source", "classifier_ms", "escalated", "escalated_from", "arm",
         ) if k in route}
     try:
         task = asyncio.create_task(_post(payload))

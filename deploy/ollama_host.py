@@ -182,21 +182,38 @@ def ollama_blob(name: str) -> Path | None:
     return None
 
 
-def model_path(inst: dict) -> tuple[Path | None, str]:
-    """(path, "") where a llama.cpp setup's GGUF is or will be; (None, why) if nowhere."""
-    model = inst["model"]
-    m = OI.HF_RE.fullmatch(model)
+def file_path(spec: str) -> tuple[Path | None, str]:
+    """(path, "") where a GGUF named hf:… or by path is or will be; (None, why)
+    for an Ollama name with nothing in Ollama's store."""
+    m = OI.HF_RE.fullmatch(spec)
     if m:
         return Path(OI.MODELS_DIR) / "hf" / m.group(1) / m.group(2) / m.group(3), ""
-    if model.startswith("/"):
-        return Path(model), ""
-    blob = ollama_blob(model)
-    return (blob, "") if blob else (None, f"Ollama has no model {model!r} (ollama pull it first)")
+    if spec.startswith("/"):
+        return Path(spec), ""
+    blob = ollama_blob(spec)
+    return (blob, "") if blob else (None, f"Ollama has no model {spec!r} (ollama pull it first)")
 
 
-def fetch_hf(inst: dict, dest: Path) -> str:
-    """Download a hf: model once. "" or why not."""
-    m = OI.HF_RE.fullmatch(inst["model"])
+def model_path(inst: dict) -> tuple[Path | None, str]:
+    """(path, "") where a llama.cpp setup's GGUF is or will be; (None, why) if nowhere."""
+    return file_path(inst["model"])
+
+
+def extra_files(inst: dict) -> dict[str, Path]:
+    """The setup's drafter and picture reader, where they are or will be."""
+    out = {}
+    for key in ("draft", "mmproj"):
+        if inst.get(key):
+            path, _ = file_path(inst[key])
+            if path is not None:
+                out[key] = path
+    return out
+
+
+def fetch_hf(inst: dict, dest: Path, spec: str | None = None) -> str:
+    """Download a hf: file once (the model, or `spec`: its drafter or picture
+    reader). "" or why not."""
+    m = OI.HF_RE.fullmatch(spec or inst["model"])
     url = f"https://huggingface.co/{m.group(1)}/{m.group(2)}/resolve/main/{m.group(3)}"
     part = dest.with_name(dest.name + ".part")
     try:
@@ -254,7 +271,9 @@ def desired_llamacpp_unit(inst: dict, minors: dict[int, int]) -> tuple[str, str]
     path, why = model_path(inst)
     if why:
         return "", why
-    return OI.render_llamacpp_unit(inst, bin_dir, str(path), minors), ""
+    extra = extra_files(inst)
+    return OI.render_llamacpp_unit(inst, bin_dir, str(path), minors,
+                                   str(extra.get("draft") or ""), str(extra.get("mmproj") or "")), ""
 
 
 def llamacpp_changes(inst: dict, minors: dict[int, int]) -> tuple[list[str], str]:
@@ -272,6 +291,9 @@ def llamacpp_changes(inst: dict, minors: dict[int, int]) -> tuple[list[str], str
     path, _ = model_path(inst)
     if path is not None and not path.exists():
         changes.insert(0, f"download {inst['model']}")
+    for key, extra in extra_files(inst).items():
+        if not extra.exists():
+            changes.insert(0, f"download {inst[key]}")
     return changes, ""
 
 
@@ -572,6 +594,18 @@ def do_apply(cfg: dict, inv: dict, rows: list[dict], yes: bool) -> int:
                     print(f"  {unit}: {why}")
                     r["skip"] = True
                     continue
+            # The drafter and picture reader too: the unit names their paths,
+            # and one never downloaded is a server that does not start.
+            why = ""
+            for key, extra in extra_files(inst).items():
+                if not extra.exists() and OI.HF_RE.fullmatch(inst[key]):
+                    why = fetch_hf(inst, extra, spec=inst[key])
+                    if why:
+                        break
+            if why:
+                print(f"  {unit}: {why}")
+                r["skip"] = True
+                continue
             install_build(inst)
             text, why = desired_llamacpp_unit(inst, minors)
             if why:

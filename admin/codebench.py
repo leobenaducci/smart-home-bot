@@ -658,7 +658,12 @@ class Runner:
         job = job_for(self.root, pid, base_url, name, context)
         container = f"{RUN_PREFIX}{run_id}-{pid}"[:120]
         self._live.update(problem=pid, container=container, steps=[], started=time.time())
-        cmd = [self.docker, "run", "--rm", "-i", "--name", container, "--network", NETWORK,
+        # seccomp.json is Docker's default profile plus the one personality
+        # value solve.py's stable_layout() needs, so ASan's tests stop dying at
+        # random (see there). Without the file, Docker's default applies.
+        prof = self.root / "seccomp.json"
+        sec = ["--security-opt", f"seccomp={prof}"] if prof.is_file() else []
+        cmd = [self.docker, "run", "--rm", "-i", "--name", container, "--network", NETWORK, *sec,
                "--memory", "6g", "--pids-limit", "1024", "--cpus", str(min(6, os.cpu_count() or 2)),
                "-v", f"{CACHE_VOLUME}:/home/bench/.cache", image]
         result: dict = {}

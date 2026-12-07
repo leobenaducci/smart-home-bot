@@ -181,6 +181,8 @@ _DROP_REQUEST_HEADERS = {
     "host", "cookie", "content-length", "connection", "accept-encoding",
     "x-proxy-secret", "x-proxy-user", "x-proxy-lan",
 }
+# Never forwarded, whatever a plugin mount names (deploy.py MOUNT_COOKIES_NEVER).
+_NEVER_CARRIED_COOKIES = {COOKIE_NAME, "hc_session", "session", "device_token"}
 _DROP_RESPONSE_HEADERS = {
     "content-length", "transfer-encoding", "connection", "content-encoding",
     "set-cookie", "server", "date", "keep-alive",
@@ -693,13 +695,20 @@ def _unreachable(request: Request, detail: str) -> Response:
     )
 
 
-async def _forward_to_homeweb(request: Request, upstream: str, user: str) -> Response:
+async def _forward_to_homeweb(request: Request, upstream: str, user: str,
+                              cookies: tuple | list = ()) -> Response:
     """Reverse-proxy `request` to `upstream` on HomeCore local, injecting the
-    trusted X-Proxy-Secret / X-Proxy-User pair and streaming the response back."""
+    trusted X-Proxy-Secret / X-Proxy-User pair and streaming the response back.
+    `cookies`: names of a plugin mount's own cookies to carry; every other
+    cookie, this proxy's sign-in above all, stays here."""
     fwd_headers = {
         k: v for k, v in request.headers.items()
         if k.lower() not in _DROP_REQUEST_HEADERS
     }
+    carried = "; ".join(f"{n}={request.cookies[n]}" for n in cookies
+                        if n in request.cookies and n not in _NEVER_CARRIED_COOKIES)
+    if carried:
+        fwd_headers["Cookie"] = carried
     fwd_headers["X-Proxy-Secret"] = PROXY_SHARED_SECRET
     fwd_headers["X-Proxy-User"] = user
     # Tells HomeCore this caller is in the house, so the Apps menu can show the
@@ -1153,7 +1162,8 @@ def _read_plugin_mounts() -> list[dict]:
         logger.warning("PLUGIN_MOUNTS is not JSON: no plugin pages are routed")
         return []
     return [{"path": m["path"], "house_only": m.get("house_only") is not False,
-             "writes": m.get("writes") is not False}
+             "writes": m.get("writes") is not False,
+             "cookies": [c for c in (m.get("cookies") or []) if isinstance(c, str)]}
             for m in (raw if isinstance(raw, list) else [])
             if isinstance(m, dict) and _MOUNT_PATH.fullmatch(str(m.get("path") or ""))]
 
@@ -1169,7 +1179,8 @@ def _route_mount(mount: dict) -> None:
             if request.method == "GET":
                 return RedirectResponse("/login", status_code=302)
             return JSONResponse({"error": "No autenticado"}, status_code=401)
-        return await _forward_to_homeweb(request, _upstream_url(path, rest, request.url.query), user)
+        return await _forward_to_homeweb(request, _upstream_url(path, rest, request.url.query), user,
+                                         cookies=mount["cookies"])
 
     methods = (["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"] if mount["writes"]
                else ["GET", "HEAD"])

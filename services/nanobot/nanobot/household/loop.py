@@ -159,6 +159,7 @@ class HouseholdAgentLoop(AgentLoop):
                     chat_id=ctx.msg.chat_id,
                     session_metadata=session.metadata,
                     history=list(session.messages[-6:]),
+                    session_key=ctx.session_key,
                 )
             except Exception:
                 logger.exception("routing failed; the turn runs on the default model")
@@ -303,6 +304,18 @@ class HouseholdAgentLoop(AgentLoop):
             stop_reason=str(ctx.stop_reason or "")))
 
     async def _household_run_turn(self, ctx: TurnContext) -> None:
+        # The month's hard spend limit: a person's own message waits for an
+        # admin's approval, with HomeCore's sentence instead of an answer
+        # (household.spend_limit). Scheduled and system turns keep running.
+        from nanobot.household import spend_limit
+
+        if ctx.kind is TurnKind.USER and spend_limit.is_persons_message(
+                ctx.msg, ctx.session_key, inline=bool(ctx.attributes.get(INLINE_ATTR))):
+            if (text := await spend_limit.blocked_message()):
+                ctx.final_content = text
+                ctx.all_messages = _reply_only(ctx, text)
+                ctx.stop_reason = "spend_limit"
+                return
         route = ctx.attributes.get(ROUTE_ATTR)
         if (
             route is not None
@@ -350,7 +363,7 @@ class HouseholdAgentLoop(AgentLoop):
             return
         if not turn_router.should_escalate(route, ctx.stop_reason):
             return
-        strong = turn_router.escalation_runtime(self)
+        strong = turn_router.escalation_runtime(self, session_key=ctx.session_key)
         if strong is None or ctx.transcript_input is None:
             return
         tools_ran = any(m.get("role") == "tool" for m in ctx.all_messages)
@@ -411,7 +424,8 @@ class HouseholdAgentLoop(AgentLoop):
 
         ``dead_end`` (A4d): a cheap attempt that ended on ``escalateOn`` in a
         conversation where a later answer is an answer goes to a sub-agent
-        with what it already did, rather than to the powerful model. The
+        with what it already did, running on the powerful model (the person
+        is not kept waiting for it, and the cheap one has just failed). The
         session keeps the request and the acknowledgement, not the stuck
         trail, and the attempt is billed before the trail is dropped.
         """
@@ -421,8 +435,7 @@ class HouseholdAgentLoop(AgentLoop):
         parts = [delegate.conversation_context(ctx.session) if ctx.session else None]
         if plan.steps:
             parts.append(f"The plan so far (✓ done, · still to do):\n{plan.summary()}")
-            parts.append("\n\n".join(f"Step {i} ({plan.steps[i - 1]}) found:\n{plan.results[i][:800]}"
-                                      for i in sorted(plan.results)))
+            parts.append("\n\n".join(plan.found(limit=800)))
         if plan.interrupted:
             parts.append(f"Step {plan.interrupted} was stopped part-way: check what it already "
                          f"changed before doing it again.")
@@ -431,6 +444,10 @@ class HouseholdAgentLoop(AgentLoop):
             delegate.task_text(ctx.msg.content), context="\n\n".join(p for p in parts if p),
             origin_channel=ctx.msg.channel, origin_chat_id=ctx.msg.chat_id,
             session_key=ctx.session_key, harness=kind != "continue",
+            # A dead end is the cheap model failing at this very task: the
+            # sub-agent starts on the model that takes over, not another
+            # cheap one.
+            rescue=kind == "dead_end",
         )
         if kind == "continue":
             await household_plan.say(plan, "handoff")

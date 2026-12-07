@@ -157,6 +157,20 @@ async def test_a_dead_end_needs_no_powerful_model_to_go_to_a_sub_agent(tmp_path,
 
 
 @pytest.mark.asyncio
+async def test_a_dead_end_is_handed_to_the_model_that_takes_over(tmp_path, monkeypatch):
+    """The cheap model just failed at this task: the sub-agent is not another cheap attempt."""
+    spawned = _spawned(monkeypatch)
+    loop, calls = _loop(tmp_path, {
+        "tiny": LLMResponse(content='{"label": "action", "reason": "x"}'),
+        "cheap": LLMResponse(content=""),
+    })
+    RUNTIME.config = _config()
+    await loop.process_direct("descomprimí los zips", session_key="whatsapp-own:1",
+                              channel="whatsapp", chat_id="1")
+    assert spawned and spawned[0]["rescue"] is True
+
+
+@pytest.mark.asyncio
 async def test_background_work_saves_the_acknowledgement_the_person_read(tmp_path, monkeypatch):
     from nanobot.household import delegate
 

@@ -314,3 +314,63 @@ async def test_a_sub_agent_runs_a_tool_call_its_model_wrote_as_text(tmp_path):
         runtime=LLMRuntime.capture(provider, "worker", context_window_tokens=128_000))
     assert result == "The roses get water on Tuesday."
     assert any("Water the roses on Tuesday." in str(m.get("content")) for m in seen[-1])
+
+
+def _retired_cfg():
+    """This house's shape: the powerful sub-agent tier retired, a powerful role set."""
+    return Config.model_validate({"agents": {"defaults": {
+        "model": "cheap", "provider": "custom", "subagentModel": "worker",
+        "modelPowerful": "strong", "classifierModel": "tiny", "routing": {"mode": "active"},
+    }}})
+
+
+def test_without_a_powerful_sub_agent_a_failed_task_moves_to_the_powerful_role():
+    """2026-12-05: with subagentModelPowerful retired, a failed sub-agent had
+    nothing to move to and the person got "Falló"."""
+    from nanobot.household.subagents import should_escalate
+
+    cfg = _retired_cfg()
+    parent = LLMRuntime.capture(make_provider(), "cheap", context_window_tokens=1000)
+    assert should_escalate("error", "worker", config=cfg)
+    assert not should_escalate("error", "strong", config=cfg)  # already the strong one
+    assert subagent_runtime(parent, rescue=True, config=cfg).model == "strong"
+    # complex background work stays where the retirement put it
+    assert subagent_runtime(parent, complex=True, config=cfg).model == "worker"
+    # a powerful sub-agent tier, when set, still wins
+    assert subagent_runtime(parent, rescue=True, config=_cfg()).model == "thinker"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_task_continues_on_the_powerful_role(tmp_path, monkeypatch):
+    loop = _loop(tmp_path)
+    RUNTIME.config = _retired_cfg()
+    runs = []
+
+    async def fake_run(self, record):
+        runs.append(record.runtime.model)
+        return SimpleNamespace(stop_reason="error" if len(runs) == 1 else "completed")
+
+    monkeypatch.setattr("nanobot.agent.subagent.SubagentManager._run_admitted_subagent", fake_run)
+    record = SimpleNamespace(runtime=LLMRuntime.capture(loop.provider, "worker", context_window_tokens=1000),
+                             session=SimpleNamespace(messages=[{"role": "user", "content": "descomprimí"}]),
+                             status=SimpleNamespace(task_id="t1", label="unzip"),
+                             origin={"channel": "websocket", "chat_id": "homeweb:999000111:2026-12-05"})
+    outcome = await loop.subagents._run_admitted_subagent(record)
+    assert runs == ["worker", "strong"] and outcome.stop_reason == "completed"
+
+
+@pytest.mark.asyncio
+async def test_a_rescue_spawn_starts_on_the_powerful_role(tmp_path, monkeypatch):
+    loop = _loop(tmp_path)
+    RUNTIME.config = _retired_cfg()
+    seen = {}
+
+    async def fake_spawn(self, task, *args, runtime=None, **kw):
+        seen["model"] = runtime.model
+        return "started"
+
+    monkeypatch.setattr("nanobot.agent.subagent.SubagentManager.spawn", fake_spawn)
+    parent = LLMRuntime.capture(loop.provider, "cheap", context_window_tokens=1000)
+    await loop.subagents.spawn("descomprimí los zips", runtime=parent, rescue=True,
+                               session_key="websocket:homeweb:999000111:2026-12-05")
+    assert seen["model"] == "strong"

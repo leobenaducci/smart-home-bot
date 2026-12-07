@@ -11,6 +11,7 @@
     ./home-stack improve start <id> <repo>       a worktree on improve/<id> for request <id>
     ./home-stack improve commit <id> <repo> -m   commit the fix there, after the checks
     ./home-stack improve list [--login L]        fix requests, their worktrees, committed or published
+    ./home-stack improve close <id>... --as fixed|obsolete|duplicate|wontfix -m WHY
     ./home-stack improve status <id>             the request's worktrees and commits
     ./home-stack improve publish <id> <repo>     fast-forward the repository to the fix (and push a plugin's)
     ./home-stack improve deploy <id> <repo>      deploy what the published fix changed
@@ -178,12 +179,17 @@ def cmd_review(args) -> int:
     day = args.day or (datetime.now(tz).date() - timedelta(days=1)).isoformat()
     eps = collect_day(state, d, day, tz, 0.0, red, key)
     model = None
+    login = RV.recipient(cfg)
     if not args.no_model:
+        # The reader's Programmer writes it, on Go (CLAUDE.md). Nobody named to
+        # read it: nobody to run it as, and code only.
         import deploy  # noqa: PLC0415
-        model = RV.local_model(Path.home() / ".config" / "home-stack" / "opencode-providers.env",
-                               deploy.OPENCODE_FALLBACK_PORT, deploy.OMP_MODEL_ID)
-        if model is None:
-            print("  note: no key for the Programmer's local model; code only")
+        secret = _env_value(Path(deploy.SECRETS), "PROXY_SHARED_SECRET")
+        port = int(((cfg.get("services") or {}).get("home-core") or {}).get("port") or 0)
+        if login and secret and port:
+            model = RV.programmer(port, secret, login)
+        else:
+            print("  note: no reader, portal port or proxy secret for the Programmer; code only")
     lang = str((cfg.get("locale") or {}).get("default") or "en")
     rep = RV.review(eps, state, model, lang)
     if args.dry_run:
@@ -192,7 +198,6 @@ def cmd_review(args) -> int:
     path = RV.write(d, day, rep)
     print(f"review of {day}: {rep['flagged']} flagged, {len(rep['issues'])} issue(s), "
           f"{rep['source']} -> {path}")
-    login = RV.recipient(cfg)
     if not login:
         print("  not sent: assistant.improve.review.to names nobody")
         return 0
@@ -323,6 +328,53 @@ def requests(state: Path, login: str | None = None, limit: int = 20) -> list[dic
         con.close()
     return [{"id": r[0], "login": r[1], "created": r[2], "status": r[3], "problem": r[4]}
             for r in rows]
+
+
+CLOSED_AS = ("fixed", "obsolete", "duplicate", "wontfix")
+
+
+def close(state: Path, rid: int, status: str, note: str, post=None) -> dict:
+    """Close one fix request: a status and why.
+
+    Through the portal, which owns improve.db (root's, in its container) and
+    is the one writer: as the request's owner, the way the nightly review
+    files them (`review.portal`). Nothing closed one before this -- every
+    request the reviews filed stayed `open`, the fixed beside the real ones
+    (27 on 2026-12-06). `post(login)` is injected by tests."""
+    if status not in CLOSED_AS:
+        raise ValueError(f"close as one of {', '.join(CLOSED_AS)}")
+    note = " ".join(str(note or "").split())
+    if not note:
+        raise ValueError("say why (-m): the person reads it")
+    owner = next((q["login"] for q in requests(state, limit=100000) if q["id"] == rid), None)
+    if owner is None:
+        raise ValueError(f"no fix request #{rid}")
+    if post is None:
+        import deploy  # noqa: PLC0415
+        cfg = live_config()
+        secret = _env_value(Path(deploy.SECRETS), "PROXY_SHARED_SECRET")
+        port = int(((cfg.get("services") or {}).get("home-core") or {}).get("port") or 0)
+        if not (secret and port):
+            raise ValueError("no portal port or proxy secret to close it with")
+        post = lambda login: RV.portal(port, secret, login)  # noqa: E731
+    try:
+        out = post(owner)(f"/improve/api/requests/{rid}/close", {"status": status, "note": note})
+    except OSError as exc:
+        raise ValueError(f"the portal did not close #{rid}: {exc}") from exc
+    if not out.get("ok"):
+        raise ValueError(f"the portal did not close #{rid}: {out.get('error') or out}")
+    return out
+
+
+def cmd_close(args) -> int:
+    try:
+        for rid in args.id:
+            out = close(_state(live_config()), int(str(rid).lstrip("#")), args.as_, args.message)
+            print(f"#{out['id']}  {out['was']} -> {out['now']}  {' '.join(str(out.get('problem') or '').split())[:90]}")
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def fix_state(live: str | None, fix: str, rid: str) -> str:
@@ -488,6 +540,11 @@ def main(argv: list[str] | None = None) -> int:
     ls = sub.add_parser("list", help="fix requests and where each stands")
     ls.add_argument("--login", help="only this person's")
     ls.set_defaults(func=cmd_list)
+    cl = sub.add_parser("close", help="close fix requests: fixed, obsolete, duplicate or wontfix, and why")
+    cl.add_argument("id", nargs="+")
+    cl.add_argument("--as", dest="as_", required=True, choices=CLOSED_AS)
+    cl.add_argument("-m", "--message", required=True, help="why, in a sentence the person reads")
+    cl.set_defaults(func=cmd_close)
     ms = sub.add_parser("measure", help="numbers from usage.db")
     ms.add_argument("what", choices=sorted(M.KINDS))
     ms.add_argument("--days", type=int, default=7)

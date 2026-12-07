@@ -1178,8 +1178,9 @@ IMPACT = {
     # "saved, and the house behaves the old way" failure this table exists for.
     "dns": ["home-core", "local-proxy", "nanobot", "nanobot-house",
             "home-cameras", "home-voice", "mqtt", "nodered", "home-paperless",
-            "alfred-mcp", "home-studio"],
+            "alfred-mcp", "home-studio", "home-devices"],
     # home-studio because it tells the portal (by name) when a job is done.
+    # home-devices because it lists the cameras from `dns.cameras`.
     # alfred-mcp because `members[].programmer` renders that person's
     # bridge, and home-core because it is told which members have one.
     # home-paperless because each member's locale is one of the languages its
@@ -1310,6 +1311,8 @@ SECRET_IMPACT = {
     # Read by ./home-stack backup on the host, not by any container.
     # Listed so the secrets page shows it and can generate it.
     "BACKUP_ENCRYPTION_KEY": [],
+    # Read by this page when a member's password is saved (share.accounts_url).
+    "SHARE_ACCOUNTS_TOKEN": [],
 }
 
 # Per-member keys carry a suffix, so they match by prefix.
@@ -2213,6 +2216,47 @@ def finance_token(member_id: str) -> tuple[str | None, str]:
         # `a:b` with login `c` and `a` with login `b:c` derive the same token.
         return None, "bad-secret"
     return hashlib.sha256(f"{secret}:{login}".encode()).hexdigest(), ""
+
+
+def share_account_name(cfg: dict, member_id: str) -> str:
+    """This person's own account on the file server: their folder there."""
+    member = next((m for m in cfg.get("members") or []
+                   if str(m.get("id")) == str(member_id)), None) or {"id": member_id}
+    D = _deployer()
+    return D.share_folder(member) if D is not None else ""
+
+
+def sync_share_account(cfg: dict, member_id: str, password: str) -> str:
+    """Give the person's file-server account the password just set here.
+
+    `share.accounts_url` is a small service on the file server that creates
+    the account if it is missing and sets its password (POST /v1/users, with
+    SHARE_ACCOUNTS_TOKEN as the bearer). Called only at the moment a password
+    is saved, because that is the only time this page holds it: the store
+    keeps a bcrypt hash, which cannot be turned back into one.
+
+    Returns "off" (not set up), "created", "updated", or "failed".
+    """
+    url = str((cfg.get("share") or {}).get("accounts_url") or "").strip().rstrip("/")
+    token = get_secret("SHARE_ACCOUNTS_TOKEN")
+    user = share_account_name(cfg, member_id)
+    if not url or not token or not user or not password:
+        return "off"
+    import urllib.request
+    req = urllib.request.Request(
+        url + "/v1/users", method="POST",
+        data=json.dumps({"user": user, "password": password}).encode(),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            body = json.loads(resp.read() or b"{}")
+    except Exception as exc:  # noqa: BLE001 -- reported, never raised: the login itself was saved
+        # The reason, never the request: it carries the password.
+        app.logger.warning("file-server account for %s not set: %s", member_id, type(exc).__name__)
+        return "failed"
+    if not body.get("ok"):
+        return "failed"
+    return "created" if body.get("created") else "updated"
 
 
 def paperless_username(cfg: dict, member_id: str) -> str:
@@ -3547,9 +3591,9 @@ def models_page():
                     fb["first"] = request.form.get("code_local_first") == "1"
                     # Strata serves files only (deploy.py opencode_fallback).
                     engine = request.form.get("code_local_engine") or "llamacpp"
-                    if engine == "strata" and not local.endswith(".gguf"):
+                    if engine == "strata" and not local.endswith((".gguf", ".strata")):
                         flash(_t_or("admin.codebench.strata_needs_file",
-                                    "Strata serves a .gguf from the models folder, not an "
+                                    "Strata serves a .gguf or .strata file from the models folder, not an "
                                     "Ollama name: kept on llama.cpp."), "warn")
                         engine = "llamacpp"
                     fb["engine"] = engine if engine in ("llamacpp", "strata") else "llamacpp"
@@ -5927,14 +5971,24 @@ def member_profile(member_id):
             # from rather than on a list the person has to find themselves in.
 
         elif action == "portal_login":
+            password = request.form.get("password", "") or None
             ok, why = set_portal_login(
                 cfg, member_id,
                 request.form.get("login", ""),
-                request.form.get("password", "") or None)
+                password)
             flash(translator(f"admin.members.login_{why}",
                              locale=current_locale(cfg),
                              n=MIN_PORTAL_PASSWORD),
                   "ok" if ok else "error")
+            # The same password on their file-server account, when the house
+            # has one that takes it (share.accounts_url).
+            if ok and password:
+                synced = sync_share_account(cfg, member_id, password)
+                if synced != "off":
+                    flash(translator(f"admin.members.share_account_{synced}",
+                                     locale=current_locale(cfg),
+                                     user=share_account_name(cfg, member_id)),
+                          "error" if synced == "failed" else "ok")
             return redirect(url_for("member_profile", member_id=member_id))
 
         elif action == "finance_token":
@@ -6175,6 +6229,7 @@ def secrets_page():
             "PROXY_SESSION_SIGNING_KEY", "BACKUP_ENCRYPTION_KEY",
         ],
         "optional": [
+            "SHARE_ACCOUNTS_TOKEN",
             "HOMEASSISTANT_TOKEN", "NTFY_CREDENTIALS", "ACME_DNS_API_TOKEN",
             "TAVILY_API_KEY", "BRAVE_API_KEY",
             "KAGI_API_KEY", "JINA_API_KEY", "NANOBOT_N8N_API_KEY",
@@ -7670,7 +7725,7 @@ def programmer_hold_set():
 
 # deploy.py's _FALLBACK_MODEL_RE: what programmer-local.sh can serve.
 _PROGRAMMER_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}(:[A-Za-z0-9._-]{1,63})?"
-                                  r"|/var/lib/home-stack/models/[\w./-]{1,300}\.gguf")
+                                  r"|/var/lib/home-stack/models/[\w./-]{1,300}\.(gguf|strata)")
 
 
 @app.post("/models/coding/programmer")
@@ -8389,7 +8444,10 @@ def _form_setups(form, cfg: dict) -> tuple[list[dict], list[str]]:
                  "engine": f("engine") or prev.get("engine") or "ollama",
                  "thinking": (f("thinking") or ("on" if prev.get("thinking", True) else "off")) != "off",
                  "gpu": gpu if gpu in ("auto", "cpu") else [int(g) for g in gpu.split(",") if g.isdigit()],
-                 "gpus": prev.get("gpus") or [], "port": prev.get("port") or 0}
+                 "gpus": prev.get("gpus") or [], "port": prev.get("port") or 0,
+                 # The drafter and picture reader have no field on the page yet:
+                 # carried over as the config has them, so a save cannot drop them.
+                 **{k: prev[k] for k in ("draft", "draft_type", "draft_max", "mmproj") if k in prev}}
         try:
             clean = OI.normalize_setup(entry)
         except OI.InstanceError as exc:
@@ -8402,6 +8460,10 @@ def _form_setups(form, cfg: dict) -> tuple[list[dict], list[str]]:
         if clean["engine"] != "ollama":
             kept["engine"] = clean["engine"]
             kept["thinking"] = clean["thinking"]
+            if clean["draft"]:
+                kept.update({k: clean[k] for k in ("draft", "draft_type", "draft_max")})
+            if clean["mmproj"]:
+                kept["mmproj"] = clean["mmproj"]
         out.append(kept)
     return out, errors
 

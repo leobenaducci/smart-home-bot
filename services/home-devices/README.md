@@ -100,7 +100,7 @@ plan has that room.
 2. Control through HA; an MCP server (`find`, `set`) for the assistant
 3. WiZ bulbs locally over UDP, preferred over a cloud copy; identify (blink) and merge two records of one device
 4. Floor plans: import a DXF from any CAD app, drag devices onto it, rooms found from the walls
-5. Location-aware answers: floors, landmarks and distances ("the lamp by the window", "everything upstairs")
+5. Location-aware answers: floors, landmarks and distances ("the lamp by the window", "everything upstairs"), and `rooms`: the house itself (rooms, their size, which a door joins, what is in each)
 6. The assistant switches over; overlapping HA entities leave Assist
 7. MQTT devices
 

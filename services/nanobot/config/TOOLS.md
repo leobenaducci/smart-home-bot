@@ -30,7 +30,7 @@ This file documents non-obvious constraints and usage patterns.
 ## Devices — find once, then act
 
 - Where the house has it (tools named `mcp_devices_find`, `mcp_devices_set`,
-  `mcp_devices_label`), the devices tool is **the** first and only way to every
+  `mcp_devices_label`, `mcp_devices_rooms`), the devices tool is **the** first and only way to every
   device in the house: lights, plugs, switches, fans, TVs, sensors. Switching
   something, checking whether it is on, finding which one somebody means -- all
   there, whatever system drives the device underneath.
@@ -48,7 +48,23 @@ This file documents non-obvious constraints and usage patterns.
   separate calls.
 - Use the exact name returned by `find`; do not repeat `find` with near-identical
   queries.
+- A message may carry where the person is, from their phone:
+  `[In the house, the person asking is in: <room> ...]`. When a request names
+  no room ("turn on the light", "is the fan on?"), it means that room: pass it
+  as the room to `find`. "sure" or "probably": act there. "might be X or Y":
+  ask which, in one short question. A room the person names always wins over
+  it, and without the line, ask as before rather than guess.
+- `mcp_devices_label` with an `id` from `find` is how two devices with the same
+  name are told apart; `ignore: false` brings back one that was ignored.
+- Questions about the house itself -- which rooms or floors there are, what is
+  in a room, how big it is, which rooms a door joins, which devices have no
+  room yet -- are one `mcp_devices_rooms` call (narrow it with `room` or
+  `floor`). It reads the floor plans; it does not switch anything.
 - Home Assistant's tools (`GetLiveContext`, `Hass*`) and the `home-assistant`
   skill are only for when the person explicitly asks for Home Assistant, or for
   what the devices tool cannot do (a scene, pausing a TV or changing its volume).
   Never as a second try on a device the devices tool already answered for.
+- When a devices tool returns an error, read it and do what it says (it names
+  the fix: an `id`, a field, another call). If it still fails, tell the person
+  what it said. Never call the device service yourself with `exec` and `curl`:
+  that skips the checks the tool makes, and it once renamed the wrong device.

@@ -10,6 +10,18 @@
          re-register fences after reboot (Android clears them). -->
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- "Which room am I in": a short Bluetooth/Wi-Fi listen when the page asks
+         (NearbyScanner). BLUETOOTH_SCAN without neverForLocation on purpose:
+         that flag makes Android drop beacon frames, which is what a cat's
+         collar tag sends. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <!-- PhoneFinder: the beacon a lost phone broadcasts while someone looks for it. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- "Find my phone": ring through silent mode. VIBRATE needs no grant;

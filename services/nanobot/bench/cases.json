@@ -838,10 +838,10 @@
       "prompt": "Hacé parpadear la luz Oficina Tomi y la Luz Paula, una por una, y decime cuál respondió.",
       "plan_expect": {
         "names": [
-          "flash_light"
+          "flash_light|identify|devices_set"
         ],
         "acts": [
-          "flash"
+          "flash|identify|devices_set"
         ]
       }
     }

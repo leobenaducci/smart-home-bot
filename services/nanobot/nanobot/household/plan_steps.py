@@ -211,8 +211,7 @@ def step_runtime(loop: Any, fallback: Any, config: Any = None) -> tuple[Any, boo
 
 
 def _step_prompt(preamble: str, request: str, plan: Any, k: int) -> str:
-    earlier = "\n\n".join(f"Step {i} ({plan.steps[i - 1]}) found:\n{plan.results[i]}"
-                           for i in sorted(plan.results) if i != k)
+    earlier = "\n\n".join(plan.found(skip=k))
     prompt = ((f"{preamble}\n\n" if preamble else "")
               + f"You are carrying out ONE step of a plan for this request:\n"
               f"{request}\n\nThe plan:\n{plan.summary()}\n\n"

@@ -214,8 +214,9 @@ print("\nthe special project: Alfred himself")
 A.PROJECT_SPACES = ("programmer",)
 A._projects_visible_to = lambda login: [{"slug": "fracciones", "name": "Fracciones"}]
 lst = coder.get("/chat/projects?space=programmer").get_json()["projects"]
-check("it is first in the Programmer's selector", lst[0]["slug"] == "alfred-self"
-      and lst[0].get("special") and lst[1]["slug"] == "fracciones", lst)
+check("it is first in the Programmer's list, then the house, then the registry",
+      [p["slug"] for p in lst] == ["alfred-self", "alfred-house", "fracciones"]
+      and lst[0].get("special") and lst[1].get("special"), lst)
 check("and only for somebody whose Programmer can reach the tool",
       [p["slug"] for p in other.get("/chat/projects?space=programmer").get_json()["projects"]]
       == ["fracciones"])
@@ -320,6 +321,87 @@ fill = fill[:fill.index("}).catch")]
 check("and never sends it", "sendMessage" not in fill and "send(" not in fill and ".click()" not in fill, fill)
 check("the requests are a login-keyed table",
       ("improve.db", "improve_requests", "username") in A.LOGIN_KEYED_TABLES)
+
+print("\nthe nightly review: a Programmer run on Go (CLAUDE.md: Go is for opencode serve)")
+A.append_user_history = _REAL_APPEND
+A._nanobot_for = lambda login: ("http://nanobot.invalid", 1)
+started = []
+A._turn_launch = lambda *a, **kw: started.append((a, kw)) or {"id": "rv1"}
+r = coder.post("/improve/api/review", headers=H, json={"prompt": "Revisá el día de ayer."})
+d = r.get_json()
+check("it starts one run, in the reader's Programmer, on Go",
+      r.status_code == 200 and d.get("turn") == "rv1" and len(started) == 1
+      and started[0][0][0] == CODER and started[0][0][3] == "programmer"
+      and started[0][1].get("engine") == "go", (d, started))
+check("an empty prompt starts nothing",
+      coder.post("/improve/api/review", headers=H, json={"prompt": " "}).status_code == 400
+      and len(started) == 1)
+check("somebody without an opencode Programmer is refused",
+      other.post("/improve/api/review", headers=H, json={"prompt": "x"}).status_code == 409)
+with A._turns_lock:
+    A._turns["rv1"] = {"id": "rv1", "user": CODER, "done": False, "text": "", "error": None, "engine": "go"}
+check("the poll says it is running", coder.get("/improve/api/review/rv1").get_json().get("done") is False)
+A._turns["rv1"].update(done=True, text='{"summary": "ok", "issues": []}')
+pl = coder.get("/improve/api/review/rv1").get_json()
+check("and, once done, gives the answer", pl.get("done") is True and pl.get("text", "").startswith("{"), pl)
+check("only to the person it ran for", other.get("/improve/api/review/rv1").status_code == 404)
+_saved = (A.OPENCODE_FALLBACK, A.OPENCODE_LOCAL_FIRST, A._opencode_local_model, A._go_is_out)
+A.OPENCODE_FALLBACK, A.OPENCODE_LOCAL_FIRST = True, True
+A._opencode_local_model = lambda: "coder"
+A._go_is_out = lambda: False
+check("a forced Go run skips the local-first order",
+      A._opencode_engine({"user": CODER, "force_engine": "go"}) == "go"
+      and A._opencode_engine({"user": CODER}) == "local")
+A._go_is_out = lambda: True
+check("  but not Go being out: then the local model, as for anybody",
+      A._opencode_engine({"user": CODER, "force_engine": "go"}) == "local")
+A.OPENCODE_FALLBACK, A.OPENCODE_LOCAL_FIRST, A._opencode_local_model, A._go_is_out = _saved
+
+print("\na request the nightly review filed becomes the conversation it is sent in")
+d = coder.post("/improve/api/requests", headers=H,
+               json={"problem": "faltan zip y unzip", "start": False}).get_json()
+nid = d["id"]
+prompt = A._improve_prompt((nid, "faltan zip y unzip", ""), CODER)
+A._improve_link_sent(CODER, "2026-12-06", 1796529192172, prompt)
+conn = A._improve_conn()
+row = conn.execute("SELECT conv, day, status FROM improve_requests WHERE id = ?", (nid,)).fetchone()
+conn.close()
+check("sending its prompt makes that conversation its own, where publish reads the yes "
+      "(fix #32 could not be published: 'no conversation to read an approval from')",
+      row == (1796529192172, "2026-12-06", "investigating"), row)
+A._improve_link_sent(CODER, "2026-12-07", 42, prompt)
+conn = A._improve_conn()
+again = conn.execute("SELECT conv FROM improve_requests WHERE id = ?", (nid,)).fetchone()[0]
+conn.close()
+check("and a second sending does not move it", again == 1796529192172, again)
+d2 = coder.post("/improve/api/requests", headers=H, json={"problem": "otro", "start": False}).get_json()
+A._improve_link_sent("someone-else", "2026-12-06", 7, A._improve_prompt((d2["id"], "otro", ""), CODER))
+conn = A._improve_conn()
+theirs = conn.execute("SELECT conv FROM improve_requests WHERE id = ?", (d2["id"],)).fetchone()[0]
+conn.close()
+check("nobody links another person's request", not theirs, theirs)
+A._improve_link_sent(CODER, "2026-12-06", 8, "Fix this, please: request #%d" % d2["id"])
+conn = A._improve_conn()
+loose = conn.execute("SELECT conv FROM improve_requests WHERE id = ?", (d2["id"],)).fetchone()[0]
+conn.close()
+check("only the request's own prompt links it, not a message that mentions it", not loose, loose)
+
+print("\nclosing a request")
+d3 = coder.post("/improve/api/requests", headers=H, json={"problem": "cerrar", "start": False}).get_json()
+r = other.post(f"/improve/api/requests/{d3['id']}/close", headers=H, json={"status": "fixed", "note": "x"})
+check("only its owner closes it", r.status_code == 404, r.status_code)
+r = coder.post(f"/improve/api/requests/{d3['id']}/close", headers=H, json={"status": "gone", "note": "x"})
+check("a status that is not a closing one is refused", r.status_code == 400, r.status_code)
+r = coder.post(f"/improve/api/requests/{d3['id']}/close", headers=H, json={"status": "fixed", "note": " "})
+check("and so is one with no reason", r.status_code == 400, r.status_code)
+r = coder.post(f"/improve/api/requests/{d3['id']}/close", headers=H,
+               json={"status": "obsolete", "note": "from the\nold model"})
+d = r.get_json()
+check("the owner closes it, saying why", r.status_code == 200 and d["ok"] and d["was"] == "open"
+      and d["now"] == "obsolete", d)
+listed = next(q for q in coder.get("/improve/api/requests").get_json()["requests"] if q["id"] == d3["id"])
+check("and the list shows the status and why", listed["status"] == "obsolete"
+      and listed["note"] == "from the old model", listed)
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("\n%d checks failed" % len(failures) if failures else "\nall checks passed")

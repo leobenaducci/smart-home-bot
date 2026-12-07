@@ -8,6 +8,9 @@
 <script src="static/i18n/i18n.js"></script>
 <script src="static/app.js" defer></script>
 <script src="static/plan.js" defer></script>
+<script src="static/rooms.js" defer></script>
+<script src="static/locate.js" defer></script>
+<script src="static/find.js" defer></script>
 </head>
 <body>
 <header>
@@ -15,16 +18,56 @@
   <h1 data-i18n="devices.title">The House</h1>
   <span id="backend" class="pill"></span>
 </header>
+<nav class="tabs page-tabs" role="tablist">
+  <button class="tab" role="tab" data-page="map" data-i18n="devices.tab_map">Map</button>
+  <button class="tab" role="tab" data-page="list"><span data-i18n="devices.tab_list">Devices</span> <span id="tab-new" class="count"></span></button>
+</nav>
 <main>
+  <div id="page-list" class="page" hidden>
   <section id="new-section" hidden>
     <h2><span data-i18n="devices.new_heading">New devices</span> <span id="new-count" class="count"></span></h2>
     <p class="hint" data-i18n="devices.new_hint">Found by a scan. Accept the ones that are things in the house; ignore the rest.</p>
     <div id="new-list" class="list"></div>
   </section>
+  <section>
+    <div class="toolbar">
+      <h2 data-i18n="devices.active_heading">In the house</h2>
+      <input id="filter" type="search" data-i18n="devices.filter" data-i18n-attr="placeholder" placeholder="Filter">
+    </div>
+    <details class="add-device">
+      <summary data-i18n="devices.add_heading">Add a device</summary>
+      <p class="hint" data-i18n="devices.add_hint">Something no scan can find -- a lamp on an ordinary switch, a ceiling light, an appliance. It can go on the plan; nothing can switch it.</p>
+      <form id="add-form">
+        <input id="add-name" required maxlength="80" data-i18n="devices.add_name" data-i18n-attr="placeholder" placeholder="Name">
+        <select id="add-kind"></select>
+        <button class="primary" data-i18n="devices.add_button">Add</button>
+      </form>
+    </details>
+    <div id="active-list" class="list"></div>
+    <p id="empty" class="hint" hidden data-i18n="devices.empty">No devices yet. They appear here as Home Assistant reports them.</p>
+  </section>
+  <details>
+    <summary><span data-i18n="devices.ignored_heading">Ignored</span> <span id="ignored-count" class="count"></span></summary>
+    <div id="ignored-list" class="list"></div>
+  </details>
+  </div>
+  <div id="page-map" class="page" hidden>
+  <section id="find-panel" class="find" hidden aria-live="polite">
+    <h2 id="find-title"></h2>
+    <p id="find-where" class="hint"></p>
+    <progress id="find-meter" max="100" value="0"></progress>
+    <p id="find-meter-label" class="meter-label"></p>
+    <div class="find-bar">
+      <button id="find-ring" class="primary" data-i18n="devices.find_ring">Make it ring</button>
+      <button id="find-stop" data-i18n="devices.find_stop">Stop looking</button>
+      <span id="find-left" class="hint"></span>
+    </div>
+  </section>
   <section id="plan-section">
     <div class="toolbar">
       <h2 data-i18n="devices.plan_heading">Floor plan</h2>
-      <button id="plan-edit" hidden data-i18n="devices.plan_edit">Move devices</button>
+      <button id="plan-rooms" hidden data-i18n="devices.rooms_edit">Edit rooms</button>
+      <button id="plan-edit" hidden data-i18n="devices.plan_edit">Place devices</button>
       <details id="plan-menu" class="menu" hidden>
         <summary aria-label="Plan">⋯</summary>
         <div class="menu-items">
@@ -34,32 +77,61 @@
         </div>
       </details>
     </div>
+    <div id="rooms-bar" class="rooms-bar" hidden>
+      <button id="rooms-add" data-i18n="devices.rooms_add">Add room</button>
+      <button id="rooms-door" data-i18n="devices.rooms_door">Add door</button>
+      <button id="rooms-rename" disabled data-i18n="devices.rooms_rename">Rename</button>
+      <button id="rooms-delete" disabled data-i18n="devices.rooms_delete">Delete</button>
+      <button id="rooms-rotate" data-i18n="devices.rooms_rotate">Turn 90°</button>
+      <button id="rooms-undo" disabled data-i18n="devices.rooms_undo">Undo</button>
+      <span class="spacer"></span>
+      <button id="rooms-cancel" data-i18n="devices.rooms_cancel">Cancel</button>
+      <button id="rooms-save" class="primary" data-i18n="devices.rooms_save">Save</button>
+      <p class="hint" data-i18n="devices.rooms_hint">Tap a room to select it and drag it to move it. Drag a wall to push it in or out, or a corner to move it. Double-tap a wall to add a step there, then drag one half to make an L. Delete removes the selected corner, or the room. Everything snaps to other rooms and to the corners you touched (the dots).</p>
+    </div>
     <div class="tabs"><span id="plan-tabs"></span><button id="plan-add" class="tab add" data-i18n="devices.plan_add">Add a plan</button></div>
     <div id="plan-body" hidden>
       <div id="plan-stage">
         <svg id="plan-svg" preserveAspectRatio="xMidYMid meet"></svg>
         <div id="plan-markers"></div>
         <button id="plan-fit" class="fit" data-i18n="devices.plan_fit">Fit</button>
+        <button id="plan-turn" class="fit turn" aria-label="Turn">⤾</button>
+        <button id="plan-here" class="fit here" aria-label="Where am I">📍</button>
       </div>
       <div id="plan-tray-wrap" hidden>
+        <div class="ident">
+          <button id="plan-identify" data-i18n="devices.find">Find a light by switching it</button>
+          <p id="plan-ident-hint" class="hint" hidden data-i18n="devices.find_hint">Switch a light on or off by hand -- at its wall switch or in its own app. The one that changed shows up here and is picked: then tap where it is on the plan. Nothing on this page switches anything. WiZ bulbs take up to 5 seconds to show.</p>
+          <div id="plan-ident" class="ident-list"></div>
+        </div>
         <p class="hint"><span id="plan-tray-hint"></span> <span data-i18n="devices.plan_drag_off">Drag a device off the plan to take it off.</span></p>
         <div id="plan-tray"></div>
       </div>
     </div>
     <p class="hint" data-i18n="devices.plan_hint">Draw the house in any CAD program and save it as DXF.</p>
   </section>
-  <section>
-    <div class="toolbar">
-      <h2 data-i18n="devices.active_heading">In the house</h2>
-      <input id="filter" type="search" data-i18n="devices.filter" data-i18n-attr="placeholder" placeholder="Filter">
+  <details id="locate-section" class="locate" hidden>
+    <summary><h2 data-i18n="devices.locate_heading">Location</h2></summary>
+    <p class="hint" data-i18n="devices.locate_hint">So that "turn on the light" means the room you are in. Pick a room, tap "I'm here" and walk slowly around it for about forty seconds: the phone listens as you go. Two or three walks per room, on different days if you can, then try "Where am I?".</p>
+    <p id="loc-app-only" class="hint" data-i18n="devices.locate_no_app">Open this page in the Alfred app on your phone: the phone is what listens.</p>
+    <div id="loc-controls" hidden>
+      <div class="loc-bar">
+        <select id="loc-room"></select>
+        <button id="loc-here" class="primary" data-i18n="devices.locate_here">I'm here</button>
+        <button id="loc-where" data-i18n="devices.locate_where">Where am I?</button>
+        <button id="loc-stop" hidden data-i18n="devices.locate_stop">Stop</button>
+      </div>
+      <progress id="loc-progress" max="10" value="0" hidden></progress>
+      <p id="loc-status" class="hint" aria-live="polite"></p>
     </div>
-    <div id="active-list" class="list"></div>
-    <p id="empty" class="hint" hidden data-i18n="devices.empty">No devices yet. They appear here as Home Assistant reports them.</p>
-  </section>
-  <details>
-    <summary><span data-i18n="devices.ignored_heading">Ignored</span> <span id="ignored-count" class="count"></span></summary>
-    <div id="ignored-list" class="list"></div>
+    <div id="loc-rooms" class="loc-list"></div>
+    <p id="loc-none" class="hint" data-i18n="devices.locate_none">No room is calibrated yet.</p>
+    <h3 data-i18n="devices.locate_tags_heading">Tags</h3>
+    <p class="hint" data-i18n="devices.locate_tags_hint">A Bluetooth tag with a fixed identity (a cat's collar): each time a phone hears it, the house notes the room that phone is in.</p>
+    <div id="loc-tags" class="loc-list"></div>
+    <button id="loc-tag-add" data-i18n="devices.locate_tag_add">Add a tag</button>
   </details>
+  </div>
 </main>
 <template id="row">
   <div class="row">

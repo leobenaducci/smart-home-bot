@@ -1,8 +1,9 @@
 """The household's own capabilities, offered to opencode as MCP tools.
 
-opencode brings its own `read`, `grep`, `edit` and `bash`; this brings the four
+opencode brings its own `read`, `grep`, `edit` and `bash`; this brings the
 things it has no way to know about -- the code broker, the file share, the
-Designer, and enough of the house to answer "where am I".
+Designer, the person's everyday Alfred (and through them every household
+skill), and enough of the house to answer "where am I".
 
 Two rules run through all of it:
 
@@ -307,6 +308,29 @@ def delegate_to_designer(ctx: Context, brief: str) -> dict:
     conversation.
     """
     return _delegate.to("designer", brief)
+
+
+@mcp.tool()
+@tool
+def delegate_to_alfred(ctx: Context, request: str) -> dict:
+    """Ask the person's everyday Alfred to do something you cannot from here.
+
+    They have the household's skills and you do not: the person's files on the
+    share (read one, copy one, find one), the lights and devices, the shopping
+    list, the calendar, reminders, the family directory, where somebody is.
+    You have the checkout, the shell and the broker, and they have none of
+    those -- so ask for the house, and do the code yourself.
+
+    **The request is all they see.** Not this conversation. Say exactly what
+    you need and in what form: "the contents of `foo.svg` in my share's
+    `diseños/` folder, verbatim" comes back as something you can write into
+    the repo; "help with the svg" does not.
+
+    Their answer is yours to use: present it, or act on it. If it says it could
+    not, believe it and tell the person -- do not ask again. One request at a
+    time per person, shared with `delegate_to_designer`.
+    """
+    return _delegate.to("alfred", request)
 
 
 # --- where am I -------------------------------------------------------------

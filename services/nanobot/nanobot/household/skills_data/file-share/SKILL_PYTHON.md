@@ -16,7 +16,17 @@ smbclient.ClientConfig(
     password=os.environ.get("FILE_SHARE_PASSWORD", ""),
 )
 
-_KNOWN_FOLDERS = {"user1", "user2", "user3", "user4", "user5", "familia"}
+# The top-level folders of the share: everybody's own (the deployer lists them
+# in FILE_SHARE_FOLDERS, `user1:ana,user2:bo` or `ana,bo`) and `familia`. A
+# path that starts with one is already share-relative; anything else is inside
+# your own folder. A fixed list of placeholder names was here, and the real
+# folders were not in it, so `ana/alfred/x.zip` was filed at
+# `ana/ana/alfred/x.zip` and its link pointed nowhere (2026-12-05).
+_KNOWN_FOLDERS = {"familia"} | {FOLDER} - {""} | {
+    item.split(":")[-1].strip()
+    for item in os.environ.get("FILE_SHARE_FOLDERS", "").split(",")
+    if item.split(":")[-1].strip()
+}
 # Where what we make for someone is filed, inside their own folder. HomeCore's
 # chat lists exactly this as "My files".
 OWN_SUBFOLDER = "alfred"

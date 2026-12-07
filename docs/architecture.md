@@ -411,6 +411,15 @@ model with a cheaper headline input price can cost half again as much per turn
 because it publishes no cache discount, which is exactly why notification triage
 moved off one.
 
+Each person also has a monthly limit (`assistant.spend_limit`, 2026-12-06):
+a warning to them and the admins at `soft_usd`, and at `hard_usd` their own
+messages wait for an admin's approval on `/stats` -- the assistant asks
+HomeCore's `/chat/budget` before a person's message (`household/spend_limit.py`)
+and shows its sentence instead. An approval starts both limits again from what
+was spent by then. Every turn is priced when it is recorded; turns on the
+household's own card and on a flat subscription cost zero, and Go is not
+counted.
+
 ## A7. What Alfred is not allowed to do
 
 - **It holds no more credentials than its job needs.** The house instance is the

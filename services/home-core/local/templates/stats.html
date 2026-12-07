@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="{{ csrf_token }}">
   <title>Alfred's usage — Home</title>
   <!-- The house faces, served by this app. See HomeCore/tools/fetch-fonts.sh
        for where they come from and why they are not fetched from the internet. -->
@@ -143,6 +144,12 @@
       <p class="note" id="range-note"></p>
       <div class="tiles" id="totals"></div>
       <p class="foot" id="rates-note"></p>
+    </div>
+
+    <div class="sheet" id="spend">
+      <h2>This month, per person</h2>
+      <p class="note" id="spend-note"></p>
+      <table id="spend-table"></table>
     </div>
 
     <div class="sheet">
@@ -571,8 +578,46 @@ document.querySelectorAll('button.range.gpu').forEach(b => b.addEventListener('c
   gpuHours = parseInt(b.dataset.hours, 10);
   loadGpu();
 }));
+/* Each person's month against the household's limits (assistant.spend_limit).
+   Past the hard limit their own messages wait; Approve lets them go on, and
+   both limits count again from what they had spent by then. */
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+async function loadSpend() {
+  const r = await fetch('/stats/api/spend');
+  const note = document.getElementById('spend-note');
+  const el = document.getElementById('spend-table');
+  if (!r.ok) { note.textContent = 'Could not load.'; return; }
+  const d = await r.json();
+  note.textContent = (d.soft || d.hard)
+    ? `A warning at ${money(d.soft || 0)} and a pause at ${money(d.hard || 0)} since the last approval, ` +
+      `each calendar month. OpenCode Go is not counted.`
+    : 'No limits set (assistant.spend_limit).';
+  if (!d.people.length) { el.innerHTML = '<tr><td class="empty">Nothing spent this month yet.</td></tr>'; return; }
+  const label = {blocked: '⛔ paused', warned: '⚠️ warned', ok: 'ok', off: '—'};
+  el.innerHTML = `<thead><tr><th>Who</th><th>This month</th><th>Since approval</th><th>State</th><th></th></tr></thead><tbody>` +
+    d.people.map(p => `<tr>
+      <td>${esc(p.name)}</td>
+      <td class="num">${money(p.spent)}</td>
+      <td class="num">${money(p.used)}${p.approved_by ? `<span class="sub"> approved by ${esc(p.approved_by_name)}</span>` : ''}</td>
+      <td>${label[p.state] || esc(p.state)}</td>
+      <td>${p.state === 'blocked' || p.state === 'warned'
+            ? `<button class="range approve" data-user="${esc(p.user)}">Approve</button>` : ''}</td>
+    </tr>`).join('') + '</tbody>';
+  el.querySelectorAll('button.approve').forEach(b => b.addEventListener('click', async () => {
+    b.disabled = true;
+    const res = await fetch('/stats/api/spend/approve', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json',
+                'X-CSRF-Token': document.querySelector('meta[name=csrf-token]').content},
+      body: JSON.stringify({user: b.dataset.user}),
+    });
+    if (!res.ok) { b.disabled = false; b.textContent = 'Failed — retry'; return; }
+    loadSpend();
+  }));
+}
 load();
 loadGpu();
+loadSpend();
 </script>
 </body>
 </html>

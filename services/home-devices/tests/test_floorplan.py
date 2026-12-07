@@ -259,3 +259,73 @@ def test_the_store_keeps_name_and_order_across_a_new_drawing(tmp_path):
     assert [p["id"] for p in store.list()] == ["planta-baja"]
     with pytest.raises(KeyError):
         store.get("../etc")
+
+
+# --- sketches: rooms drawn on the page -----------------------------------------
+
+from home_devices.floorplan import check_sketch, sketch_to_dxf  # noqa: E402
+
+SKETCH = {"rooms": [{"id": "a", "name": "Cocina", "x": 0, "y": 0, "w": 4, "h": 3},
+                    {"id": "b", "name": "Living", "x": 4, "y": 0, "w": 6, "h": 3}],
+          "doors": [{"x1": 4, "y1": 1, "x2": 4, "y2": 1.9}],
+          "points": [[0.02, 0.01, "corner"], [4, 1, "door"], [9, 9]]}
+
+
+def test_a_sketch_becomes_rooms_a_device_can_be_in():
+    plan = parse_dxf(sketch_to_dxf(check_sketch(SKETCH)))
+    assert plan["units"] == "m"
+    assert sorted(r["name"] for r in plan["rooms"]) == ["Cocina", "Living"]
+    assert room_at(plan, 2, 1.5) == "Cocina" and room_at(plan, 8, 1.5) == "Living"
+
+
+def test_a_sketch_is_checked_by_shape():
+    ok = check_sketch(SKETCH)
+    assert ok["points"][2] == [9.0, 9.0, "corner"]          # no kind: a corner
+    for bad in ({"rooms": []},
+                {"rooms": [{"id": "a", "name": "", "x": 0, "y": 0, "w": 1, "h": 1}]},
+                {"rooms": [{"id": "a", "name": "12", "x": 0, "y": 0, "w": 1, "h": 1}]},
+                {"rooms": [{"id": "a", "name": "A", "x": 0, "y": 0, "w": 0, "h": 1}]},
+                {"rooms": [{"id": "a", "name": "A", "x": "0", "y": 0, "w": 1, "h": 1}]},
+                {"rooms": [{"id": "a", "name": "A", "poly": [[0, 0], [1, 0]]}]},
+                {"rooms": [{"id": "a", "name": "A", "poly": [[0, 0], [1, 0], [2, 0]]}]},
+                {"rooms": [{"id": "a", "name": "A", "poly": [[0, 0], [1, "x"], [1, 1]]}]},
+                {"rooms": [{"id": "a", "name": "A", "x": 0, "y": 0, "w": 1, "h": 1},
+                           {"id": "a", "name": "B", "x": 2, "y": 0, "w": 1, "h": 1}]},
+                {"rooms": [{"id": "../x", "name": "A", "x": 0, "y": 0, "w": 1, "h": 1}]}):
+        with pytest.raises(PlanError):
+            check_sketch(bad)
+
+
+def test_the_store_keeps_the_sketch_and_a_drawing_replaces_it(tmp_path):
+    store = PlanStore(tmp_path)
+    doc = store.save_sketch(SKETCH, "Planta baja")
+    assert doc["id"] == "planta-baja" and doc["sketch"]["rooms"][1]["name"] == "Living"
+    assert doc["sketch"]["rooms"][0]["poly"] == [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]]
+    again = store.save_sketch({**SKETCH, "rooms": [{**SKETCH["rooms"][0], "name": "Comedor"}]}, plan_id=doc["id"])
+    assert again["name"] == "Planta baja" and [r["name"] for r in again["rooms"]] == ["Comedor"]
+    drawn = store.save("", dxf(FLAT), "casa.dxf", doc["id"])
+    assert "sketch" not in drawn
+
+
+def test_an_l_shaped_room_keeps_its_shape_and_its_name_inside_it():
+    ell = [[0, 0], [6, 0], [6, 2], [2, 2], [2, 6], [0, 6]]     # the centre (3, 3) is outside
+    sk = check_sketch({"rooms": [{"id": "l", "name": "Living", "poly": ell}]})
+    assert sk["rooms"][0]["poly"] == [[float(x), float(y)] for x, y in ell]
+    plan = parse_dxf(sketch_to_dxf(sk))
+    assert [r["name"] for r in plan["rooms"]] == ["Living"]
+    assert room_at(plan, 1, 5) == "Living" and room_at(plan, 5, 1) == "Living" and room_at(plan, 4, 4) is None
+
+
+def test_a_sketch_keeps_its_outside_areas_and_they_are_not_rooms(tmp_path):
+    """The street beside the house: drawn on the page, never a room."""
+    from home_devices.floorplan import PlanStore, check_sketch, PlanError
+    import pytest
+    sk = {"rooms": [{"id": "r1", "name": "Oficina", "poly": [[0, 0], [5, 0], [5, 4], [0, 4]]}], "doors": [],
+          "areas": [{"id": "calle", "kind": "street", "name": "Calle", "poly": [[5, 0], [11, 0], [11, 4], [5, 4]]}]}
+    assert check_sketch(sk)["areas"][0]["name"] == "Calle"
+    store = PlanStore(tmp_path / "plans")
+    plan = store.save_sketch(sk, "Casa")
+    assert [r["name"] for r in store.get(plan["id"])["rooms"]] == ["Oficina"]
+    assert store.get(plan["id"])["sketch"]["areas"][0]["kind"] == "street"
+    with pytest.raises(PlanError):
+        check_sketch({**sk, "areas": [{"kind": "lake", "poly": [[0, 0], [1, 0], [1, 1]]}]})

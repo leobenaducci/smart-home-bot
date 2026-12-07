@@ -89,3 +89,28 @@ def test_args_cannot_change_the_action(roots):
     skill(builtin, "thing", "a thing")
     code, out = A.run("thing", "get_thing", {"name": "x", "action": "set_thing"})
     assert code == 2 and "may not contain" in json.loads(out)["error"]
+
+
+@pytest.mark.parametrize("action,args", [("search", {"query": "q"}), ("fetch", {"url": "https://example.com"})])
+def test_web_builds_its_tools_from_todays_config(monkeypatch, tmp_path, action, args):
+    # The real config shape, not a stub: a field upstream renamed (web.proxy ->
+    # use_proxy) crashed every search and fetch and no test saw it.
+    from nanobot.agent.tools import web as W
+    from nanobot.config.schema import Config
+    import nanobot.config.loader as L
+    conf = Config.model_validate({"tools": {"web": {"search": {"provider": "searxng", "baseUrl": "http://s"}}}})
+    monkeypatch.setattr(L, "load_config", lambda *a, **k: conf)
+    seen = {}
+
+    async def fake_execute(self, **kw):
+        seen.update(kw, proxy=self.proxy, cls=type(self).__name__)
+        return "ok"
+    monkeypatch.setattr(W.WebSearchTool, "execute", fake_execute)
+    monkeypatch.setattr(W.WebFetchTool, "execute", fake_execute)
+    code, out = A._web(action, args)
+    assert (code, out) == (0, "ok")
+    assert seen["proxy"] is None
+    if action == "search":
+        assert seen["cls"] == "WebSearchTool"
+    else:
+        assert seen["cls"] == "WebFetchTool"

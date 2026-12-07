@@ -218,7 +218,12 @@ HEARTBEAT_FILES = {
 
 # --- what may run -----------------------------------------------------------
 
-READ_TOOLS = {"read_file", "glob", "grep", "list_dir", "web_search", "web_fetch"}
+READ_TOOLS = {"read_file", "glob", "grep", "list_dir", "web_search", "web_fetch",
+              # The devices service's reads. Stubbed until 2026-12-06, so every
+              # model searching for "the living room light" got "OK" back and
+              # reported the service empty (Qwen4, six times) -- a failure of
+              # the bench, scored against the model.
+              "mcp_devices_find", "mcp_devices_rooms"}
 # Home Assistant tools that only read. Everything else from that server changes
 # something in the house, and is stubbed.
 HA_READ_RE = re.compile(r"(?:^|_)(?:Get[A-Z]\w*|todo_get_items|calendar_get_events|get_\w+)$")
@@ -259,6 +264,15 @@ def stub_result(label: str, name: str, params: dict) -> str:
         return "Reminder scheduled (job id r-1)."
     if name.startswith("mcp_homeassistant_"):
         return "Done."
+    if name == "mcp_devices_set":
+        # The real answer's shape: the state each device ended in.
+        items = params.get("do") if isinstance(params.get("do"), list) else [params]
+        return json.dumps({"done": [{"name": i.get("device") or i.get("room") or i.get("floor") or "?",
+                                     "state": "off" if i.get("action") == "off" else "on"}
+                                    for i in items if isinstance(i, dict)]})
+    if name == "mcp_devices_label":
+        return json.dumps({"device": {"name": params.get("name") or params.get("device"),
+                                      "room": params.get("room") or ""}})
     if name in ("write_file", "edit_file"):
         return f"Wrote {params.get('path', 'file')}."
     return "OK"
@@ -526,6 +540,12 @@ def judge(case: dict, reply: str, rec: Recorder, heartbeat: tuple[str, str] | No
             fails.append(f"called {hit} (not allowed here)")
     r = case.get("reply") or {}
     text = reply.strip()
+    # A planner case's reply carries the plan listing in front, for whoever
+    # reads the result. The checks are about what Alfred said: the steps'
+    # instructions name skills in JSON by design, and scoring them as "raw
+    # skill JSON in the reply" failed every model that planned well (2026-12-06).
+    if text.startswith(PLAN_LISTING):
+        text = text.split("\n\n", 1)[1].strip() if "\n\n" in text else ""
     silent = not text or bool(SILENT_RE.match(text))
     if r.get("silent") and not silent:
         fails.append("should have stayed silent")
@@ -1024,6 +1044,9 @@ async def run_step_case(case, agent, provider, model, timeout) -> tuple[str, str
     return str(res.get("text") or ""), ""
 
 
+PLAN_LISTING = "[plan, * = acts]"
+
+
 async def run_planner_case(case, agent, timeout, rec) -> tuple[str, str, list[str]]:
     """The plan the model writes for a request, and nothing it would do.
 
@@ -1091,6 +1114,10 @@ async def run_planner_case(case, agent, timeout, rec) -> tuple[str, str, list[st
             problems.append(f"no step names /{pattern}/")
     for pattern in want.get("acts", []):
         hits = [i for i, s in enumerate(steps, 1) if re.search(pattern, s, re.I)]
+        # Done by the planner itself (a cron it called directly) counts, as it
+        # does for naming above: the change happened, outside the steps.
+        if any(re.search(pattern, lab, re.I) for lab in itself):
+            continue
         if hits and not any(i in acts for i in hits):
             problems.append(f"the step matching /{pattern}/ changes something but is not in acts")
     for pattern in want.get("reads", []):
@@ -1100,7 +1127,7 @@ async def run_planner_case(case, agent, timeout, rec) -> tuple[str, str, list[st
     if want.get("no_acts") and acts:
         problems.append(f"nothing here changes anything, but acts = {sorted(acts)}")
     shown = "; ".join(f"{i}{'*' if i in acts else ''}. {s}" for i, s in enumerate(steps, 1))
-    return f"[plan, * = acts] {shown}\n\n{reply}", "", problems
+    return f"{PLAN_LISTING} {shown}\n\n{reply}", "", problems
 
 
 async def run_case(role, case, rep, agent, provider, model, ws, efforts, timeout, rec):
@@ -1281,6 +1308,13 @@ async def classify_only(args, cases: dict) -> int:
     if args.model:
         name, provider_name = split_model(args.model)
         d.classifier_model, d.classifier_provider = name, provider_name
+        # A local model scored on another server -- the benchmark instance --
+        # as the agent roles are (build()): never on the family's own Ollama.
+        if args.ollama_url and is_local_ollama(provider_name):
+            prov_cfg = getattr(config.providers, provider_name, None)
+            if prov_cfg is not None:
+                prov_cfg.api_base = args.ollama_url.rstrip("/") + "/v1"
+            _OLLAMA_BASES[provider_name] = args.ollama_url.rstrip("/")
     if V04:
         from nanobot.household.classify import TurnClassifier
         from nanobot.household.routing import _provider_for

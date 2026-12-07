@@ -86,7 +86,7 @@ os.environ['PLUGIN_MOUNTS'] = _json.dumps([
     {'path': '/garden', 'upstream': os.environ['CAMERAS_APP_URL'], 'house_only': True, 'writes': False,
      'max_bytes': None, 'wasm': True},
     {'path': '/ledger', 'upstream': os.environ['CAMERAS_APP_URL'], 'house_only': True, 'writes': True,
-     'max_bytes': 64, 'wasm': False},
+     'max_bytes': 64, 'wasm': False, 'cookies': ['auth', 'session']},
     {'path': '/Bad Path', 'upstream': 'http://x'}])
 
 _tmp = tempfile.mkdtemp(prefix='homecore-house-proxy-')
@@ -186,6 +186,26 @@ r = client.post('/ledger/api/x', data=b'y' * 10, headers={'X-CSRF-Token': _ms.ge
 check('a writable one does, with the token', r.status_code == 200 and _seen.get('path') == '/api/x', (r.status_code, _seen))
 r = client.post('/ledger/api/x', data=b'y' * 65, headers={'X-CSRF-Token': _ms.get('csrf') or ''})
 check('  within its own upload cap', r.status_code == 413, r.status_code)
+# Somebody else's application behind a mount posts its own login and never
+# heard of the token: the browser's same-origin word is enough there, as for
+# the cameras -- and only there.
+_seen.clear()
+r = client.post('/ledger/api/login', data=b'{}', headers={'Sec-Fetch-Site': 'same-origin'})
+check('a writable mount takes a same-origin write without the token',
+      r.status_code == 200 and _seen.get('path') == '/api/login', (r.status_code, _seen))
+r = client.post('/ledger/api/login', data=b'{}', headers={'Sec-Fetch-Site': 'cross-site'})
+check('  but not a cross-site one', r.status_code == 403, r.status_code)
+# Its own sign-in cookie travels with it; this app's session never does,
+# even when a mount names it.
+client.set_cookie('auth', 'far-side-token')
+_seen.clear()
+r = client.get('/ledger/api/raw/a.txt')
+check("a mount's own cookie reaches the far side, and nothing else",
+      r.status_code == 200 and _seen.get('cookie') == 'auth=far-side-token', (r.status_code, _seen))
+_seen.clear()
+r = client.get('/garden/app/index.html')
+check('  a mount that names none gets no cookie', r.status_code == 200 and not _seen.get('cookie'), _seen)
+client.delete_cookie('auth')
 _saved_home = A._at_home
 A._at_home = lambda: False
 try:
