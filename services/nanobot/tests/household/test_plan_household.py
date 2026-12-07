@@ -49,6 +49,20 @@ async def test_a_plan_buys_its_steps_calls_and_says_so():
 
 
 @pytest.mark.asyncio
+async def test_a_model_doing_its_own_steps_is_not_sent_round_trips_for_bookkeeping():
+    # A designer turn on the powerful model has no step model: set/run/done
+    # were each a call of their own between the real ones (2026-12-05).
+    plan = plan_tool.TurnPlan(spec=_spec())
+    plan_tool.begin(plan)
+    tool = plan_tool.PlanTool()
+    out = await tool.execute("set", steps=["modelar", "exportar"])
+    assert "do not call run" in out and "same response as the next step's first call" in out
+    out = await tool.execute("run", step=1)
+    assert "no need to call run" in out
+    assert "never as a call on its own" in tool.description
+
+
+@pytest.mark.asyncio
 async def test_the_budget_never_passes_its_ceiling():
     plan = plan_tool.TurnPlan(per_step=50, max_budget=90, spec=_spec(40))
     plan_tool.begin(plan)

@@ -205,7 +205,7 @@ export default function (pi: ExtensionAPI) {
     name: "skill",
     label: "Skill",
     description: "Run one of the household's skills: paperless, weather, file-share, grocery, " +
-      "and more (for the deliverable file use make_document). Read a skill's guide with " +
+      "devices (the house's devices and floor-plan rooms), and more (for the deliverable file use make_document). Read a skill's guide with " +
       "skill_guide before its first use.",
     parameters: Type.Object({
       skill: Type.String({ description: "skill name, e.g. paperless" }),
