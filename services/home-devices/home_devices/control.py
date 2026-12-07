@@ -287,8 +287,12 @@ def match_room(devices: list[dict], room: str) -> str:
     raise ActionError(f"no room called '{room}'. Rooms: {', '.join(sorted(rooms.values()))}")
 
 
-def in_room(devices: list[dict], room: str, kind: str | None = None) -> list[dict]:
-    want = fold(match_room(devices, room))
+def in_room(devices: list[dict], room: str, kind: str | None = None,
+            rooms: list[dict] | None = None) -> list[dict]:
+    """The devices of `kind` in `room`. `rooms` are every room a person may
+    name (the plans' too), when there is more to choose from than the rooms
+    the devices are in."""
+    want = fold(match_room(rooms if rooms is not None else devices, room))
     kinds = (kind,) if kind else ROOM_DEFAULT_KINDS
     return [d for d in devices if d.get("status") == "active" and fold(d["room"]) == want
             and d.get("kind") in kinds and not d.get("missing")]

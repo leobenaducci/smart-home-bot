@@ -137,7 +137,8 @@ class App:
 
     def pairing_proposals(self) -> dict[str, dict]:
         lan, named = self.pairing_sides()
-        return self.pairing.proposals(lan, named, lambda i: named[i].get("room") if i in named else None)
+        # The room as shown: one Home Assistant gave counts as much as one typed.
+        return self.pairing.proposals(lan, named, lambda i: Registry.display(named[i])["room"] if i in named else None)
 
     async def pairing_loop(self):
         while True:
@@ -148,6 +149,78 @@ class App:
             except Exception as exc:  # noqa: BLE001 - a bad sample must not stop the watching
                 log.warning("pairing: %s", exc)
             await asyncio.sleep(5)
+
+    # Telling one lit bulb from its look-alikes: dim a named light a little
+    # through Home Assistant and see whether this bulb follows. Nothing is
+    # switched on or off -- the household's rule is that nothing turns on a
+    # light that is off -- and each light goes back to its brightness.
+    MATCH_WAIT_S = 8.0
+    MATCH_STEP_S = 0.5
+    MATCH_TOLERANCE = 6          # % of brightness; WiZ rounds, the cloud rounds again
+
+    async def match_bulb(self, lan_id: str) -> dict:
+        """Which named light the LAN bulb `lan_id` is. Tries the pairing's
+        candidates (or every named light that is on), one at a time; the
+        first the bulb follows is the answer: {"match": id, "tried": [...]}
+        or {"match": None, "tried": [...], "skipped": {...}}."""
+        lan, named = self.pairing_sides()
+        if lan_id not in lan:
+            raise control.ActionError("`match` is for a bare LAN bulb (one `find` lists with `unresolved`)")
+        if not self.wiz or not self.ha:
+            raise ConnectionError("matching needs both the WiZ scan and Home Assistant")
+        route = next(r for r in lan[lan_id]["routes"] if r["backend"] == "wiz")
+        mac = control.wiz_mac(route)
+        bulb = self.wiz.bulbs.get(mac) or {}
+        if not bulb.get("ip"):
+            raise ConnectionError("that WiZ bulb has not been seen on the network")
+        pilot = (await self.wiz.request(bulb["ip"], "getPilot", tries=2)).get("result") or {}
+        name = Registry.display(lan[lan_id])["name"]
+        if not pilot.get("state"):
+            raise control.ActionError(
+                f"{name} is off, and matching never switches a light on: ask the person to switch it "
+                "(or its room) on, then try again")
+        proposal = self.pairing_proposals().get(lan_id) or {}
+        cands = proposal.get("one_of") or ([proposal["same_as"]] if proposal.get("same_as") else [])
+        cands = [c for c in cands if c in named] or sorted(named)
+        tried, skipped = [], {}
+        for n_id in cands[:12]:
+            view = self.device_view(named[n_id])
+            st = view.get("primary_state") or {}
+            if st.get("state") != "on":
+                skipped[view["name"]] = "off"
+                continue
+            entity, domain = control.control_entity(view) or (None, None)
+            raw = (st.get("attributes") or {}).get("brightness")
+            if not entity or raw is None:
+                skipped[view["name"]] = "cannot be dimmed"
+                continue
+            was = max(1, round(raw * 100 / 255))
+            have = pilot.get("dimming") or 100
+            # A level the bulb is not at already, and never so low it reads as off.
+            target = was - 30 if was >= 45 else was + 30
+            if abs(target - have) < 15:
+                target = min(100, max(10, have + (30 if have < 60 else -30)))
+            tried.append(view["name"])
+            followed = False
+            try:
+                await self.ha.call_service(domain, "turn_on", entity, {"brightness_pct": target})
+                waited = 0.0
+                while waited < self.MATCH_WAIT_S:
+                    await asyncio.sleep(self.MATCH_STEP_S)
+                    waited += self.MATCH_STEP_S
+                    try:
+                        now = (await self.wiz.request(bulb["ip"], "getPilot", tries=1, timeout=1.0)).get("result") or {}
+                    except (ConnectionError, ValueError):
+                        continue
+                    if now.get("state") and abs((now.get("dimming") or 100) - target) <= self.MATCH_TOLERANCE:
+                        followed = True
+                        break
+            finally:
+                await self.ha.call_service(domain, "turn_on", entity, {"brightness_pct": was})
+            log.info("match %s against %s: %s", lan_id, n_id, "followed" if followed else "did not follow")
+            if followed:
+                return {"match": n_id, "tried": tried}
+        return {"match": None, "tried": tried, "skipped": skipped}
 
     async def act(self, view: dict, action: str, value=None, rgb=None) -> dict:
         """Do one action on one device and answer with the state it ended in."""

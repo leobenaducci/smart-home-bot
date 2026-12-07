@@ -192,8 +192,16 @@ class PlanTool(Tool):
 
     @property
     def description(self) -> str:
-        return ("For a request that takes several steps: set the steps first, then run them "
-                "one at a time and read each result. Not for a one-step request.")
+        # The same tool serves two kinds of turn: one whose steps a step model
+        # runs (`run`), and one -- the powerful model, a profession -- that does
+        # them itself. In the second, set/run/done were each a round trip of
+        # their own between the real calls: six of a CAD turn's ~29 model calls,
+        # ~4 s each (2026-12-05). The reply to `set` says which kind this is.
+        return ("For a request that takes several steps: set the steps first, then work through "
+                "them in order as the reply to set says -- with run when a step model carries "
+                "them out, otherwise yourself. When you do a step yourself, send plan done in the "
+                "same response as the next step's first call, never as a call on its own. Not "
+                "for a one-step request.")
 
     async def _say(self, plan: TurnPlan, event: str) -> None:
         await say(plan, event)
@@ -245,9 +253,10 @@ class PlanTool(Tool):
                 return (f"Plan saved, {len(clean)} steps.{reads} Call plan with action=run and step=1. "
                         f"Read each result before the next: change the plan (set again) if a "
                         f"result calls for it, and ask the person if a step needs their decision.")
-            return (f"Plan saved, {len(clean)} steps. Do step 1 now ({clean[0]}), then call plan "
-                    f"with action=done, step=1 and a short note. If a step needs the person's "
-                    f"decision, stop and ask them.")
+            return (f"Plan saved, {len(clean)} steps. You do them yourself; do not call run. "
+                    f"Start step 1 now ({clean[0]}). Mark a step done (action=done, its number "
+                    f"and a short note) in the same response as the next step's first call. If a "
+                    f"step needs the person's decision, stop and ask them.")
         if action == "done":
             if not plan.steps:
                 return "Set the steps first (action=set)."
@@ -273,7 +282,8 @@ class PlanTool(Tool):
             if not isinstance(step, int) or not 1 <= step <= len(plan.steps):
                 return f"step must be a number from 1 to {len(plan.steps)}."
             if plan.executor is None:
-                return f"Do step {step} yourself, then call plan with action=done."
+                return (f"Do step {step} yourself; there is no need to call run. Send plan done "
+                        f"with your next step's first call.")
             if plan.handoff or (plan.done and time.monotonic() - plan.started > plan.limit_s):
                 plan.handoff = True
                 return TIME_UP

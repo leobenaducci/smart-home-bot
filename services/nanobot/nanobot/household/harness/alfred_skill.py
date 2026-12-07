@@ -102,7 +102,10 @@ def list_skills() -> list[dict]:
             actions = re.findall(r"^def ([a-z]\w*)\(", _load_skill_python_guide(str(md)) or "", re.M)
             seen[d.name] = {"skill": d.name, "actions": actions,
                             "description": _description(md)[:300]}
-    return [WEB] + list(seen.values())
+    out = [WEB] + list(seen.values())
+    if _devices_server():
+        out.insert(1, DEVICES)
+    return out
 
 
 # Web search and page reading are nanobot *tools*, not skills, so they have no
@@ -153,6 +156,60 @@ def _web(action: str, args: dict) -> tuple[int, str]:
     return 0, out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
 
 
+# The house's devices and its floor plans are an MCP server (home-devices),
+# which pi cannot reach: a background task asked to "use the plan" said it had
+# no plan to read (2026-12-06). Its read-only tools, and `label`, come here
+# under a name of their own, through the instance's own `devices` entry --
+# same URL, same token. Switching stays with Alfred: a task in the background
+# does not turn the house's lights on or off, and `match` dims them.
+DEVICES = {"skill": "devices", "actions": ["find", "rooms", "label"],
+           "description": "The house: its devices with name, room, state and what each can do "
+                          "(find: query, room, kind, floor, near, unresolved), the floor plans' "
+                          "rooms with the devices in each (rooms: room, floor), and recording what "
+                          "the household calls a device (label: device, name, room, aliases, "
+                          "ignore, same_as -- only what a person said). Switching is not here."}
+DEVICES_ARGS = {"find": {"query", "room", "kind", "floor", "near", "unresolved"},
+                "rooms": {"room", "floor"},
+                "label": {"device", "name", "room", "aliases", "ignore", "same_as"}}
+
+
+def _devices_server():
+    try:
+        from nanobot.config.loader import load_config, resolve_config_env_vars
+        server = resolve_config_env_vars(load_config()).tools.mcp_servers.get("devices")
+    except Exception:                                      # noqa: BLE001
+        return None
+    return server if server and server.url and "${" not in server.url else None
+
+
+def _devices(action: str, args: dict) -> tuple[int, str]:
+    if action not in DEVICES_ARGS:
+        return 2, json.dumps({"error": f"devices has no action {action!r}", "actions": DEVICES["actions"]})
+    extra = set(args) - DEVICES_ARGS[action]
+    if extra:
+        return 2, json.dumps({"error": f"devices.{action} does not take {', '.join(sorted(extra))}",
+                              "takes": sorted(DEVICES_ARGS[action])})
+    server = _devices_server()
+    if not server:
+        return 2, json.dumps({"error": "this house has no devices service"})
+    import urllib.request
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": action, "arguments": args}}).encode()
+    req = urllib.request.Request(server.url, data=body, method="POST",
+                                 headers={**server.headers, "Content-Type": "application/json",
+                                          "Accept": "application/json, text/event-stream"})
+    try:
+        with urllib.request.urlopen(req, timeout=min(TIMEOUT_S, 60)) as resp:  # noqa: S310 - the instance's own URL
+            msg = json.loads(resp.read())
+    except Exception as exc:                               # noqa: BLE001
+        return 1, json.dumps({"error": f"devices.{action}: {type(exc).__name__}: {exc}"})
+    if "error" in msg:
+        return 1, json.dumps({"error": f"devices.{action}: {msg['error'].get('message')}"})
+    res = msg.get("result") or {}
+    text = "".join(c.get("text", "") for c in res.get("content") or [] if isinstance(c, dict))
+    return (1 if res.get("isError") else 0), text
+
+
 def _page_part(out: Any, start: int, size: int) -> Any:
     """The part of a fetched page from `start`, `size` long, saying where the
     next part starts. A result that is not the tool's JSON is left as it is."""
@@ -185,6 +242,8 @@ def run(skill: str, action: str, args: dict) -> tuple[int, str]:
     """Run one action. (exit code, what it printed)."""
     if skill == "web":
         return _web(action, args)
+    if skill == "devices":
+        return _devices(action, args)
     path = find(skill)
     if not path:
         names = ", ".join(s["skill"] for s in list_skills())
@@ -236,6 +295,11 @@ def main(argv: list[str] | None = None) -> int:
         if len(argv) > 1 and argv[1] == "web":
             print(WEB["description"] + "\n\n  alfred-skill web search '{\"query\": \"...\", \"count\": 5}'"
                   "\n  alfred-skill web fetch '{\"url\": \"https://...\"}'")
+            return 0
+        if len(argv) > 1 and argv[1] == "devices":
+            print(DEVICES["description"] + "\n\n  alfred-skill devices rooms '{}'"
+                  "\n  alfred-skill devices find '{\"room\": \"Living\"}'"
+                  "\n  alfred-skill devices find '{\"unresolved\": true}'")
             return 0
         path = find(argv[1]) if len(argv) > 1 else None
         if not path:

@@ -161,3 +161,55 @@ def test_every_part_of_a_page_is_marked_as_data(monkeypatch):
         assert d["text"][len(W._UNTRUSTED_BANNER) + 2:] == page[start:start + 2000], start
     first = json.loads(A._web("fetch", {"url": "https://x", "maxChars": 2000})[1])
     assert first["next_from"] == 2000 and first["length"] == 2000
+
+
+# --- the house's devices, from a background task ------------------------------------
+
+class _Server:
+    url = "http://home-devices.test/mcp"
+    headers = {"Authorization": "Bearer t"}
+
+
+def test_devices_reads_the_house_through_the_instances_own_server(roots, monkeypatch):
+    sent = []
+
+    class Resp:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return json.dumps(self.body).encode()
+
+    def urlopen(req, timeout):
+        sent.append((req.full_url, dict(req.header_items()), json.loads(req.data)))
+        return Resp({"jsonrpc": "2.0", "id": 1, "result": {
+            "content": [{"type": "text", "text": json.dumps({"floors": [{"name": "Casa"}]})}]}})
+
+    monkeypatch.setattr(A, "_devices_server", lambda: _Server())
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    assert [s["skill"] for s in A.list_skills()][:2] == ["web", "devices"]
+    code, out = A.run("devices", "rooms", {})
+    assert code == 0 and json.loads(out) == {"floors": [{"name": "Casa"}]}
+    url, headers, body = sent[0]
+    assert url == _Server.url and headers["Authorization"] == "Bearer t"
+    assert body["params"] == {"name": "rooms", "arguments": {}}
+
+
+def test_devices_cannot_switch_or_dim_anything(roots, monkeypatch):
+    monkeypatch.setattr(A, "_devices_server", lambda: _Server())
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: pytest.fail("nothing may be sent"))
+    code, out = A.run("devices", "set", {"device": "Luz Tomi", "action": "on"})
+    assert code == 2 and "no action 'set'" in out
+    code, out = A.run("devices", "label", {"device": "WiZ bulb C1D2", "match": True})
+    assert code == 2 and "match" in out
+
+
+def test_no_devices_server_no_devices_entry(roots, monkeypatch):
+    monkeypatch.setattr(A, "_devices_server", lambda: None)
+    assert "devices" not in [s["skill"] for s in A.list_skills()]

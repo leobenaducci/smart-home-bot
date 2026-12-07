@@ -436,3 +436,15 @@ def test_a_room_said_exactly_beats_one_that_only_contains_it():
     devs = [{"room": "Oficina"}, {"room": "Baño Oficina"}]
     assert control.match_room(devs, "la oficina") == "Oficina"
     assert control.match_room(devs, "baño de la oficina") == "Baño Oficina"
+
+
+def test_a_room_on_the_plan_with_nothing_in_it_is_a_room_not_an_unknown(tmp_path):
+    async def scenario(c):
+        out, err = await call(c, "find", {"room": "dormitorio"})
+        assert not err and out["devices"] == []
+        assert "Dormitorio is on the plan" in out["note"] and "no room called" not in out["note"]
+        out, err = await call(c, "set", {"room": "dormitorio", "action": "off"})
+        assert err and "no lights in Dormitorio" in out["error"]
+        out, _ = await call(c, "find", {"room": "garage"})
+        assert "no room called" in out["note"] and "Dormitorio" in out["note"] and "`rooms`" in out["note"]
+    run_with_plans(tmp_path, scenario)
