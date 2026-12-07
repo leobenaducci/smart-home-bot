@@ -36,12 +36,15 @@ def main(argv: list[str]) -> int:
         _say({"ok": False, "error": f"not a sub-agent role: {role}"})
         return 0
     try:
-        from nanobot.config.loader import load_config
+        from nanobot.config.loader import load_config, resolve_config_env_vars
         from nanobot.household.subagents import harness_endpoint, subagent_runtime
         from nanobot.household.harness import pi_runner
         from nanobot.providers.factory import make_provider
         from nanobot.utils.llm_runtime import LLMRuntime
-        config = load_config()
+        # Resolved, as the gateway runs it: unresolved, a key written as
+        # ${OPENCODE_API_KEY} went to Zen as that text and every probe got a
+        # 401 "Invalid credential" (2026-12-07).
+        config = resolve_config_env_vars(load_config())
         d = config.agents.defaults
         work = Path(tempfile.mkdtemp(prefix="pi-probe-"))
         if not (d.harness.enabled and d.harness.engine == "pi"):
