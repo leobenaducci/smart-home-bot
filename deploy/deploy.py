@@ -1353,6 +1353,12 @@ OPENCODE_FALLBACK_LAN_MODES = ("off", "reserved", "demand")
 OPENCODE_FALLBACK_ENGINES = ("llamacpp", "strata")
 OPENCODE_STRATA_FILES = (".gguf", ".strata")
 STRATA_IMAGE = "ghcr.io/niko1221/strata:0.2.24-cuda13"
+# `cloud.opencode.fallback.strata` picks one of the measured pins: 0.2.24 for
+# the Coder, 0.2.28 for Qwen4 (the house bench, 26/28 on 2026-12-07). `kv` and
+# `strata_set` are the engine settings that bench ran with (int8 KV for a 256k
+# window on 12 GB, the prompt-cache spacing in EVERYDAY_LOCAL_STRATA_SET).
+OPENCODE_STRATA_IMAGES = {"0.2.24": STRATA_IMAGE, "0.2.28": "ghcr.io/niko1221/strata:0.2.28-cuda13"}
+OPENCODE_STRATA_KV = ("", "int8")
 # The env var opencode reads the local model's key from ({env:...} in its
 # config), so the config itself stays free of credentials.
 OPENCODE_FALLBACK_KEY_ENV = "PROGRAMMER_LOCAL_API_KEY"
@@ -1417,6 +1423,23 @@ def opencode_fallback(cfg: dict) -> dict:
         # `.strata` pack's tokenizer and config sit beside it).
         raise SystemExit("cloud.opencode.fallback: Strata serves a .gguf or .strata "
                          "file under /var/lib/home-stack/models, not an Ollama name")
+    strata = str(conf.get("strata") or "0.2.24").strip()
+    if strata not in OPENCODE_STRATA_IMAGES:
+        raise SystemExit(f"cloud.opencode.fallback.strata is {strata!r}: "
+                         + " or ".join(OPENCODE_STRATA_IMAGES))
+    kv = str(conf.get("kv") or "").strip()
+    if kv not in OPENCODE_STRATA_KV:
+        raise SystemExit("cloud.opencode.fallback.kv is int8 or unset (the engine's default)")
+    strata_set = str(conf.get("strata_set") or "").strip()
+    if strata_set and not re.fullmatch(r"([A-Za-z0-9_.-]{1,48}=[A-Za-z0-9_.,:-]{1,48} ?){1,12}", strata_set):
+        raise SystemExit(f"cloud.opencode.fallback.strata_set is {strata_set!r}: name=value pairs")
+    # Which model the files are, for a build Strata cannot tell from the folder
+    # alone (Qwen4's GGUF: family qwen4-35b-a3b, build UD-Q4_K_XL).
+    family = str(conf.get("family") or "").strip()
+    build = str(conf.get("build") or "").strip()
+    for key, value in (("family", family), ("build", build)):
+        if value and not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value):
+            raise SystemExit(f"cloud.opencode.fallback.{key} is {value!r}: a name")
     harness = str(conf.get("harness") or "opencode").strip()
     if harness not in OPENCODE_FALLBACK_HARNESSES:
         raise SystemExit(f"cloud.opencode.fallback.harness is {harness!r}: "
@@ -1431,7 +1454,9 @@ def opencode_fallback(cfg: dict) -> dict:
     if not 2048 <= omp_compact < context:
         raise SystemExit("cloud.opencode.fallback.omp_compact_at is below the context")
     return {"model": model, "gpu": gpu, "context": context, "first": first,
-            "keep_loaded": keep_loaded, "engine": engine, "lan": lan, "harness": harness, "omp_bin": omp_bin,
+            "keep_loaded": keep_loaded, "engine": engine,
+            "strata": strata, "kv": kv, "strata_set": strata_set,
+            "family": family, "build": build, "lan": lan, "harness": harness, "omp_bin": omp_bin,
             "omp_compact_at": omp_compact,
             "provider": OPENCODE_FALLBACK_PROVIDER, "port": OPENCODE_FALLBACK_PORT,
             "backend": OPENCODE_FALLBACK_BACKEND, "lan_port": OPENCODE_FALLBACK_LAN_PORT}
@@ -1959,7 +1984,11 @@ def write_programmer_local(target, cfg: dict, cfgroot: str, fallback: dict,
         f"CONTEXT={fallback['context']}",
         f"BACKEND_PORT={fallback['backend']}",
         f"LLAMA_BIN={build / 'bin'}",
-        f"STRATA_IMAGE={STRATA_IMAGE}",
+        f"STRATA_IMAGE={OPENCODE_STRATA_IMAGES[fallback.get('strata') or '0.2.24']}",
+        f"KV={fallback.get('kv') or ''}",
+        f"FAMILY={fallback.get('family') or ''}",
+        f"BUILD={fallback.get('build') or ''}",
+        f"STRATA_SET={fallback.get('strata_set') or ''}",
         f"API_KEY={derive_programmer_local_key(shared)}",
         f"HOLD_FILE={hold_file}",
         # The Studio owns the card this borrows; empty when there is no Studio.

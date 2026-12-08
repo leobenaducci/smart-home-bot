@@ -327,6 +327,11 @@ This is opencode driving Go, which is what CLAUDE.md allows it for (the rule is
 the binary; since 2026-12-05 a run the nightly review starts may use it too).
 
 
+`strata`, `kv` and `strata_set` pick Strata's pin and engine settings, for a
+model measured on another version than the Coder: Qwen4-35B-A3B (Unsloth's
+12-07 UD-Q4_K_XL) is `strata: "0.2.28"`, `kv: int8` and the prompt-cache
+spacing of `cloud.everyday_local`, as in the house bench (26/28, 2026-12-07).
+
 ### Kept loaded while the card is free
 
 Loading on the first request costs that request minutes. With

@@ -3916,7 +3916,8 @@ print("\nthe Programmer's local fallback, for when OpenCode Go is out")
 _fb = D.opencode_fallback({"cloud": {"opencode": {"fallback": {"model": "ornith:9b"}}}})
 check("  a model name is enough: the Studio's card, a 64k window, llama.cpp, loopback only",
       _fb == {"model": "ornith:9b", "gpu": 1, "context": 65536, "first": False, "keep_loaded": False,
-              "engine": "llamacpp", "lan": "off", "harness": "opencode",
+              "engine": "llamacpp", "strata": "0.2.24", "kv": "", "strata_set": "",
+              "family": "", "build": "", "lan": "off", "harness": "opencode",
               "omp_bin": "~/.local/bin/omp", "omp_compact_at": 40960,
               "provider": "home", "port": 11460, "backend": 11461, "lan_port": 11462}, _fb)
 
@@ -4263,6 +4264,34 @@ check("  the keep unit needs the model, so starting it loads the model through i
 check("  the reservation needs the model, so starting it loads the model",
       "Requires=programmer-local.service" in (D.ROOT / "deploy/host/programmer-local-hold.service").read_text())
 _sh = (D.ROOT / "deploy/host/programmer-local.sh").read_text()
+# Strata's pin and engine settings, for a model measured on another version.
+_q4 = D.opencode_fallback({"cloud": {"opencode": {"fallback": {
+    "model": _gguf, "engine": "strata", "strata": "0.2.28", "kv": "int8",
+    "strata_set": "prompt-cache-every=4096 prompt-cache-tail=1"}}}})
+check("  a fallback may pick a measured Strata pin, int8 KV and engine settings",
+      _q4["strata"] == "0.2.28" and _q4["kv"] == "int8" and "prompt-cache-tail=1" in _q4["strata_set"], _q4)
+for _bad in ({"strata": "0.3.0"}, {"kv": "fp8"}, {"strata_set": "x; rm -rf /"}):
+    try:
+        D.opencode_fallback({"cloud": {"opencode": {"fallback": {"model": _gguf, "engine": "strata", **_bad}}}})
+        check(f"  refuses {_bad}", False)
+    except SystemExit:
+        check(f"  refuses {_bad}", True)
+_t, _o = _warm(dict(_strata, strata="0.2.28", kv="int8", strata_set="prompt-cache=16"))
+_penv = _t.files.get("/scratch/cfg/home-stack/programmer-local.env", "")
+check("  the env file carries the chosen image and settings",
+      "STRATA_IMAGE=ghcr.io/niko1221/strata:0.2.28-cuda13" in _penv and "KV=int8" in _penv
+      and "STRATA_SET=prompt-cache=16" in _penv, _penv)
+_t, _o = _warm(dict(_strata))
+_penv = _t.files.get("/scratch/cfg/home-stack/programmer-local.env", "")
+check("  and without them, the Coder's pin and nothing extra",
+      f"STRATA_IMAGE={D.STRATA_IMAGE}" in _penv and "\nKV=\n" in _penv and "\nSTRATA_SET=\n" in _penv, _penv)
+check("  programmer-local.sh passes KV, STRATA_SET, FAMILY and the build only when set",
+      '${KV:+-e "KV=$KV"}' in _sh and '${STRATA_SET:+-e "STRATA_SET=$STRATA_SET"}' in _sh
+      and '${FAMILY:+-e "FAMILY=$FAMILY"}' in _sh and '${BUILD:+-e "MODEL=$BUILD"}' in _sh)
+_t, _o = _warm(dict(_strata, family="qwen4-35b-a3b", build="UD-Q4_K_XL"))
+_penv = _t.files.get("/scratch/cfg/home-stack/programmer-local.env", "")
+check("  the family and build reach the env file", "FAMILY=qwen4-35b-a3b" in _penv and "BUILD=UD-Q4_K_XL" in _penv, _penv)
+
 check("  both engines ask for the key",
       '--api-key "$API_KEY"' in _sh and '-e API_KEY="$API_KEY"' in _sh)
 check("  and the key is derived, not stored",
