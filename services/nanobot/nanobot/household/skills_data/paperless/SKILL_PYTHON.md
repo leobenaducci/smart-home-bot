@@ -97,6 +97,64 @@ def update_document(id, **kw):
     fields = {k: v for k, v in kw.items() if k in ("title", "correspondent", "document_type", "tags")}
     return api(f"documents/{id}/", method="PATCH", data=fields)
 
+def _ids(kind, value):
+    """Ids for a correspondent, document type or tags given as ids or names
+    (case-insensitive). A name nobody has is reported, not created."""
+    if value in (None, "", []):
+        return []
+    wanted = value if isinstance(value, list) else [value]
+    rows = None
+    out, missing = [], []
+    for w in wanted:
+        if isinstance(w, int) or str(w).isdigit():
+            out.append(int(w))
+            continue
+        if rows is None:
+            got = api(f"{kind}/?page_size=1000")
+            rows = got.get("results", []) if isinstance(got, dict) else []
+        hit = next((r["id"] for r in rows if str(r.get("name", "")).strip().lower() == str(w).strip().lower()), None)
+        (out if hit is not None else missing).append(hit if hit is not None else str(w))
+    if missing:
+        raise ValueError(f"no {kind[:-1]} named {', '.join(missing)} in Paperless; "
+                         f"list_{kind} shows the ones there are")
+    return out
+
+def upload_document(filepath, title=None, correspondent=None, document_type=None, tags=None,
+                    created=None, **kw):
+    """Send a file to Paperless (fix request #13: the action was documented and
+    never written, so a receipt could not be filed). Paperless consumes it in
+    the background: what comes back is the task id; list_tasks shows when the
+    document is in."""
+    path = os.path.expanduser(str(filepath or ""))
+    if not os.path.isfile(path):
+        return {"error": f"no such file: {filepath}"}
+    cmd = ["curl", "-s", "-X", "POST", "-H", AUTH, "-F", f"document=@{path}"]
+    if title:
+        cmd += ["--form-string", f"title={title}"]
+    if created:
+        cmd += ["--form-string", f"created={created}"]
+    try:
+        for c in _ids("correspondents", correspondent)[:1]:
+            cmd += ["--form-string", f"correspondent={c}"]
+        for t in _ids("document_types", document_type)[:1]:
+            cmd += ["--form-string", f"document_type={t}"]
+        for t in _ids("tags", tags):
+            cmd += ["--form-string", f"tags={t}"]
+    except ValueError as exc:
+        return {"error": str(exc)}
+    r = subprocess.run(cmd + [f"{BASE}/api/documents/post_document/"],
+                       capture_output=True, text=True, timeout=120)
+    body = r.stdout.strip()
+    try:
+        task = json.loads(body)
+    except Exception:
+        task = body
+    if isinstance(task, str) and len(task) == 36 and task.count("-") == 4:
+        return {"ok": True, "task_id": task, "file": os.path.basename(path),
+                "message": "Sent to Paperless; it is being processed. list_tasks shows when it is filed."}
+    return {"error": "paperless did not accept the file", "response": body[:300],
+            "stderr": r.stderr.strip()[:200]}
+
 def delete_document(id, **kw):
     return api(f"documents/{id}/", method="DELETE")
 

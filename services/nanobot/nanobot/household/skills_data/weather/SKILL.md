@@ -33,6 +33,10 @@ the person names somewhere else, and never ask them which city.
 
 `get_conditions` and `get_current_weather` are the same as `get_weather`.
 
+Both include sunrise and sunset in the place's own time: `get_weather` today's,
+`get_forecast` each day's (up to 3). For another day's, ask the forecast for
+enough days.
+
 Call it through the block above, never with curl or exec: the skill already
 knows where the household is. Answer in the language the person wrote in,
 whatever language the forecast comes back in.
