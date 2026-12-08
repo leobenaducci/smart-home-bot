@@ -3941,6 +3941,7 @@ check("  a model name is enough: the Studio's card, a 64k window, llama.cpp, loo
               "engine": "llamacpp", "strata": "0.2.24", "kv": "", "strata_set": "",
               "family": "", "build": "", "lan": "off", "harness": "opencode",
               "omp_bin": "~/.local/bin/omp", "omp_compact_at": 40960,
+              "omp_thinking": "off", "omp_sampling": {},
               "provider": "home", "port": 11460, "backend": 11461, "lan_port": 11462}, _fb)
 
 print("\nthe local model's turns on omp (2026-11-28)")
@@ -3950,7 +3951,11 @@ _ofb = D.opencode_fallback(_omp_cfg)
 check("  omp compacts at 160k of a 256k window unless told otherwise",
       _ofb["harness"] == "omp" and _ofb["omp_compact_at"] == 160000, _ofb)
 for _bad_h in ({"harness": "pi"}, {"harness": "omp", "omp_bin": "omp; rm -rf ~"},
-               {"harness": "omp", "omp_compact_at": 300000}):
+               {"harness": "omp", "omp_compact_at": 300000},
+               {"harness": "omp", "omp_thinking": "max"},
+               {"harness": "omp", "omp_sampling": {"seed": 1}},
+               {"harness": "omp", "omp_sampling": {"presence_penalty": -1}},
+               {"harness": "omp", "omp_sampling": {"reasoning_budget_tokens": 81.5}}):
     try:
         D.opencode_fallback({"cloud": {"opencode": {"fallback": {"model": "ornith:9b", **_bad_h}}}})
         check(f"  refused: {_bad_h}", False)
@@ -3964,6 +3969,18 @@ check("  and thinking off reaches the template (qwen-chat-template)",
       _models["compat"]["thinkingFormat"] == "qwen-chat-template", _models["compat"])
 check("  the model is named without a slash, which --model would split on",
       "/" not in _models["models"][0]["id"] and _models["models"][0]["contextWindow"] == 262144)
+check("  thinking off by default: no level, no template effort, nothing added to requests",
+      "thinking" not in _models["models"][0] and "qwenTemplateReasoningEffort" not in _models["compat"]
+      and "extraBody" not in _models["compat"], _models)
+_on = D.opencode_fallback({"cloud": {"opencode": {"fallback": {
+    "model": "ornith:9b", "context": 262144, "harness": "omp", "omp_thinking": "high",
+    "omp_sampling": {"presence_penalty": 1.0, "reasoning_budget_tokens": 8192}}}}})
+_onm = json.loads(D.build_omp_models(_on))["providers"]["home"]
+check("  thinking on: the level as the template's word, with the loop guards on every request",
+      _onm["models"][0]["thinking"] == {"mode": "effort", "efforts": ["low", "high", "xhigh"],
+                                         "defaultLevel": "high"}
+      and _onm["compat"]["qwenTemplateReasoningEffort"] is True
+      and _onm["compat"]["extraBody"] == {"presence_penalty": 1.0, "reasoning_budget_tokens": 8192}, _onm)
 _set = json.loads(D.build_omp_settings(_ofb))
 check("  config.yml: compaction at the threshold, MCP tools top-level, no update checks",
       _set["compaction"]["thresholdTokens"] == 160000 and _set["tools"]["xdev"] is False

@@ -428,6 +428,34 @@ with an unexpanded `~` failed to load, and the turn that followed read
 The same run, unfenced, `pip install --break-system-packages`-ed pytest into
 the account. Both harnesses now refuse that flag.
 
+### Thinking on omp
+
+Off unless the household turns it on: `cloud.opencode.fallback.omp_thinking`
+(`off`, `low`, `high`, `xhigh` -- the words Qwen4's template takes) and
+`omp_sampling`, fields added to every request (`presence_penalty`,
+`reasoning_budget_tokens`, `temperature`, `top_p`, `top_k`, `min_p`; omp's
+`compat.extraBody`). The deployer writes the level into `serve.env`
+(`OMP_THINKING`) and the rest into `models.yml`.
+
+Turn the guards on with the thinking. Measured on 2026-12-08 in a person's
+own omp, same model and server, at `xhigh`: 11 of 109 replies repeated one
+line ("I'm calling the tool now") through their thinking, up to 12,305 tokens,
+before the call. Strata's Qwen4 sampling with thinking on has
+`presence_penalty` 0; with thinking off it is 1.5, which is part of why the
+off path never showed this. What this house runs since 2026-12-08:
+
+```yaml
+omp_thinking: high
+omp_sampling: {presence_penalty: 1.0, reasoning_budget_tokens: 8192}
+```
+
+`high`, not `xhigh`: the loops were in long thinking. `presence_penalty` 1.0,
+not the 1.5 of Qwen's card: higher mixes languages. The budget is Strata's own
+(`reasoning_budget_tokens`): at that many tokens it closes the thinking and
+the model answers -- it caps a loop, it does not prevent one. omp's per-level
+`thinkingBudgets` are not sent to a plain openai-completions provider, so one
+number serves every level.
+
 ## Where the configuration lives
 
 Not in `~/.config/opencode/opencode.json`. That file belongs to whoever uses

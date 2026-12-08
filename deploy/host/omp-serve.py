@@ -51,6 +51,12 @@ BIN = os.path.expanduser(os.environ.get("OMP_BIN", "~/.local/bin/omp"))
 STATE = Path(os.path.expanduser(os.environ.get("OMP_SERVE_STATE", "~/.local/state/omp-serve")))
 CWD = os.environ.get("OMP_SERVE_CWD", "")
 MODEL = os.environ.get("OMP_MODEL", "")
+# How hard a turn thinks: the deployer writes it from cloud.opencode.fallback.
+# omp_thinking. Anything but a level Qwen4's template takes is off, never
+# passed on -- the template errors on an unknown word mid-turn.
+THINKING = os.environ.get("OMP_THINKING", "off").strip()
+if THINKING not in ("off", "low", "high", "xhigh"):
+    THINKING = "off"
 PERSONA = os.environ.get("OMP_PERSONA", "")
 GUARD = os.path.expanduser(os.environ.get("OMP_GUARD", ""))
 TOOLS = os.environ.get("OMP_TOOLS", "read,bash,edit,write,grep,glob,todo")
@@ -162,7 +168,7 @@ class Child:
         self.dir.mkdir(parents=True, exist_ok=True)
         resume = any(self.dir.glob("*.jsonl"))
         cmd = [BIN, "--mode", "rpc", "--no-title", "--no-skills", "--no-extensions", "--no-lsp",
-               "--thinking", "off", "--session-dir", str(self.dir), "--tools", TOOLS]
+               "--thinking", THINKING, "--session-dir", str(self.dir), "--tools", TOOLS]
         if MODEL:
             cmd += ["--model", MODEL]
         if CWD:

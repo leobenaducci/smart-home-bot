@@ -1379,6 +1379,11 @@ OMP_SERVE_PORT_BASE = 4196
 # what opencode is given: omp's `--model home/<id>` splits on the slash. The
 # server serves one model and does not check the name.
 OMP_MODEL_ID = "programmer-local"
+# The levels Qwen4's chat template takes (it errors on any other word), and
+# the request fields Strata reads beside them.
+OMP_THINKING_LEVELS = ("off", "low", "high", "xhigh")
+OMP_SAMPLING_KEYS = ("presence_penalty", "reasoning_budget_tokens", "temperature",
+                     "top_p", "top_k", "min_p")
 _FALLBACK_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}(:[A-Za-z0-9._-]{1,63})?"
                                 r"|/var/lib/home-stack/models/[\w./-]{1,300}\.(gguf|strata)")
 
@@ -1460,11 +1465,32 @@ def opencode_fallback(cfg: dict) -> dict:
         raise SystemExit("cloud.opencode.fallback.omp_compact_at is a number")
     if not 2048 <= omp_compact < context:
         raise SystemExit("cloud.opencode.fallback.omp_compact_at is below the context")
+    # How hard an omp turn thinks, and what each request adds to the model's
+    # own sampling. Off by default: the Programmer ran without thinking from
+    # 2026-11-28. A household that turns it on wants the loop guards beside it
+    # (docs/opencode-programmer.md, "Thinking on omp"): long thinking on a
+    # low-bit Qwen4 can repeat one line for thousands of tokens.
+    omp_thinking = str(conf.get("omp_thinking") or "off").strip()
+    if omp_thinking not in OMP_THINKING_LEVELS:
+        raise SystemExit("cloud.opencode.fallback.omp_thinking is one of "
+                         + ", ".join(OMP_THINKING_LEVELS))
+    omp_sampling = conf.get("omp_sampling") or {}
+    if not isinstance(omp_sampling, dict):
+        raise SystemExit("cloud.opencode.fallback.omp_sampling is a map")
+    for key, value in omp_sampling.items():
+        if key not in OMP_SAMPLING_KEYS:
+            raise SystemExit(f"cloud.opencode.fallback.omp_sampling.{key} is not one of "
+                             + ", ".join(OMP_SAMPLING_KEYS))
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0 \
+                or (key == "reasoning_budget_tokens" and value != int(value)):
+            raise SystemExit(f"cloud.opencode.fallback.omp_sampling.{key} is a number >= 0"
+                             + (" (whole tokens)" if key == "reasoning_budget_tokens" else ""))
     return {"model": model, "gpu": gpu, "context": context, "first": first,
             "keep_loaded": keep_loaded, "engine": engine,
             "strata": strata, "kv": kv, "strata_set": strata_set,
             "family": family, "build": build, "lan": lan, "harness": harness, "omp_bin": omp_bin,
-            "omp_compact_at": omp_compact,
+            "omp_compact_at": omp_compact, "omp_thinking": omp_thinking,
+            "omp_sampling": dict(omp_sampling),
             "provider": OPENCODE_FALLBACK_PROVIDER, "port": OPENCODE_FALLBACK_PORT,
             "backend": OPENCODE_FALLBACK_BACKEND, "lan_port": OPENCODE_FALLBACK_LAN_PORT}
 
@@ -1909,6 +1935,7 @@ def write_omp_serve(target, cfg: dict, cfgroot: str, root: str, members: list,
             f"OMP_SERVE_PASSWORD={password}\n"
             f"OMP_BIN={omp_bin.replace('~', home, 1) if omp_bin.startswith('~') else omp_bin}\n"
             f"OMP_MODEL={fallback['provider']}/{OMP_MODEL_ID}\n"
+            f"OMP_THINKING={fallback.get('omp_thinking') or 'off'}\n"
             f"OMP_SERVE_CWD={workspace}/{member}\n"
             f"OMP_PERSONA={agent}/persona.md\n"
             f"OMP_GUARD={hs}/omp/guard.ts\n"
@@ -4371,6 +4398,18 @@ def build_omp_models(fallback: dict) -> str:
                     "contextWindow": fallback["context"], "maxTokens": 16384,
                     "reasoning": True}],
     }}}
+    provider = conf["providers"][fallback["provider"]]
+    thinking = fallback.get("omp_thinking") or "off"
+    if thinking != "off":
+        # The level itself, in the template's kwargs (chat_template_kwargs.
+        # reasoning_effort) -- the word omp's --thinking carries. Only when
+        # on: the off path above is the measured one and stays as it was.
+        provider["compat"]["qwenTemplateReasoningEffort"] = True
+        provider["models"][0]["thinking"] = {
+            "mode": "effort", "efforts": [x for x in OMP_THINKING_LEVELS if x != "off"],
+            "defaultLevel": thinking}
+    if fallback.get("omp_sampling"):
+        provider["compat"]["extraBody"] = dict(fallback["omp_sampling"])
     return json.dumps(conf, indent=2) + "\n"     # JSON is YAML
 
 

@@ -302,7 +302,8 @@ print("\na tool at work is not silence; one past the cap is stopped")
 PORT3 = PORT + 1
 server3 = subprocess.Popen([sys.executable, str(ROOT / "deploy/host/omp-serve.py")],
                            env={**env, "OMP_SERVE_PORT": str(PORT3), "OMP_SILENCE_SECONDS": "0.5",
-                                "OMP_TOOL_CAP_SECONDS": "4", "OMP_SERVE_STATE": str(SCRATCH / "state3")},
+                                "OMP_TOOL_CAP_SECONDS": "4", "OMP_SERVE_STATE": str(SCRATCH / "state3"),
+                                "OMP_THINKING": "high"},
                            stderr=open(SCRATCH / "serve3.err", "w"))
 try:
     for _ in range(50):
@@ -319,6 +320,9 @@ try:
     frames = call3("longtool")
     check("a 2.5 s tool under a 0.5 s silence limit runs to its end",
           frames[-1] == {"type": "end", "status": "completed"} or frames[-1].get("status") == "completed", frames[-3:])
+    argv3 = [json.loads(line)["argv"] for line in FAKE_LOG.read_text().splitlines()][-1]
+    check("the level the deployer wrote reaches omp (OMP_THINKING=high)",
+          argv3[argv3.index("--thinking") + 1] == "high", argv3)
     frames = call3("stucktool")
     check("a tool still running past the cap is aborted, saying so",
           frames and frames[-1].get("type") == "end" and frames[-1].get("status") in ("error", "aborted")
