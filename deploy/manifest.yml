@@ -252,8 +252,12 @@ services:
           # already in the backup inventory and already covered by
           # guard_state_paths(); a second declaration would be one more thing
           # to keep in docs/backups.md for no gain.
+          # `skip_dirs: [private]`: the private chat writes nothing here
+          # (docs/private-space.md); if a folder by that name ever appears it
+          # is a bug, and the backup is the second lock that keeps it out.
           - { path: "{paths.state}/home-core/history", mount: /app/history,
-              env: HOMECORE_HISTORY_DIR, renamed_from: "{paths.state}/home-web/history" }
+              env: HOMECORE_HISTORY_DIR, renamed_from: "{paths.state}/home-web/history",
+              skip_dirs: [private] }
           - { path: "{paths.state}/home-core/certs", mount: /certs,
               env: HOMECORE_CERTS_DIR, renamed_from: "{paths.state}/home-web/certs" }
           # The shared user store: written by the entry page, read here.

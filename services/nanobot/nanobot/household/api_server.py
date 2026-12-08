@@ -42,6 +42,7 @@ from nanobot.household.profile_panel import PANEL_HTML as _PROFILE_PANEL_HTML
 from nanobot.household.shell_log import clear_execs, get_execs
 from nanobot.utils.runtime import EMPTY_FINAL_RESPONSE_MESSAGE
 from nanobot.household import standing_context
+from nanobot.household import private as household_private
 
 __all__ = (
     "MAX_FILE_SIZE",
@@ -449,8 +450,11 @@ async def handle_stop(request: web.Request) -> web.Response:
     )
     runs = request.app["active_runs"].get(session_key) or set()
     stopped = sum(1 for t in list(runs) if not t.done() and t.cancel())
-    logger.info("api: stop session_key={} cancelled={}", session_key, stopped)
-    return web.json_response({"stopped": stopped, "session_key": session_key})
+    shown = (household_private.PRIVATE
+             if household_private.chat_id_scope(body.get("chat_id")) == household_private.PRIVATE
+             else session_key)
+    logger.info("api: stop session_key={} cancelled={}", shown, stopped)
+    return web.json_response({"stopped": stopped, "session_key": shown})
 
 
 # How long "Posponer" pushes a reminder out. One value, named, because it is
@@ -581,13 +585,33 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
         return _error_json(400, f"Only configured model '{model_name}' is available")
 
     session_key = _session_key_for(_channel, _chat_id, session_id)
+    # The key /v1/stop derives from the same request; a private turn runs
+    # under a throwaway key of its own but is still stoppable by this one.
+    run_key = session_key
+    # household: the Private space (household.private). Held to it if either
+    # the profile or the chat_id says so; never escalated, never logged with
+    # its text, its date or its login.
+    private_turn = household_private.is_private(profile, _chat_id)
+    if private_turn:
+        mixed = household_private.refusal(profile, _chat_id)
+        if mixed:
+            household_private.discard_media(media_paths)
+            return _error_json(400, mixed)
+        profile = household_private.PRIVATE
+        powerful = False
+        no_escalate = True
+        _channel, _chat_id = "api", household_private.PRIVATE
+        session_key = household_private.session_key()
     session_locks: dict[str, asyncio.Lock] = request.app["session_locks"]
     session_lock = session_locks.setdefault(session_key, asyncio.Lock())
 
-    logger.info(
-        "API request session_key={} media={} text={} stream={}",
-        session_key, len(media_paths), text[:80], stream,
-    )
+    if private_turn:
+        logger.info("API request session_key=private media={} stream={}", len(media_paths), stream)
+    else:
+        logger.info(
+            "API request session_key={} media={} text={} stream={}",
+            session_key, len(media_paths), text[:80], stream,
+        )
     # -- streaming path --
     if stream:
         resp = web.StreamResponse()
@@ -846,10 +870,17 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                     content = _response_text(result)
                     if content and content.strip():
                         fallback_content.append(content)
+            except household_private.PrivateUnavailable as _exc:
+                stream_failed = True
+                logger.warning("private turn: local model unavailable ({})", _exc)
             except Exception as _exc:
                 stream_failed = True
-                logger.exception("Streaming error for session {}", session_key)
-                log_error("api.chat_completions.stream", _exc, session_key=session_key)
+                if private_turn:
+                    # No traceback: its frames can hold the turn's text.
+                    logger.warning("private turn failed: {}", type(_exc).__name__)
+                else:
+                    logger.exception("Streaming error for session {}", session_key)
+                    log_error("api.chat_completions.stream", _exc, session_key=session_key)
             finally:
                 # Every turn gets one, tool or not -- and if the stream's end
                 # is still waiting on usage, this is the usage it was waiting
@@ -888,7 +919,7 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
         # and the non-streaming path holds no task to cancel — it awaits inside
         # the handler, so the request is the only handle on it.
         active_runs: dict[str, set] = request.app["active_runs"]
-        active_runs.setdefault(session_key, set()).add(task)
+        active_runs.setdefault(run_key, set()).add(task)
 
         # -- output pacing --
         #
@@ -1101,11 +1132,11 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
             # Every exit from the loop above passes through here, including the
             # escalation branch's `return` — so the registry cannot accumulate
             # tasks that ended, and a later stop cannot aim at one of them.
-            runs = active_runs.get(session_key)
+            runs = active_runs.get(run_key)
             if runs is not None:
                 runs.discard(task)
                 if not runs:
-                    active_runs.pop(session_key, None)
+                    active_runs.pop(run_key, None)
 
         # Only when the reader has nothing at all: an answer already on screen
         # does not wait for the work after it (memory consolidation).
@@ -1134,6 +1165,12 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                     await resp.write(_sse_chunk("\n\n" + final, model_name, chunk_id))
             await resp.write(_sse_chunk("", model_name, chunk_id, finish_reason="stop"))
             await resp.write(_SSE_DONE)
+        elif private_turn:
+            # Never escalated, never retried elsewhere: the person is told.
+            with contextlib.suppress(Exception):
+                await resp.write(_sse_chunk(household_private.UNAVAILABLE, model_name, chunk_id))
+                await resp.write(_sse_chunk("", model_name, chunk_id, finish_reason="stop"))
+                await resp.write(_SSE_DONE)
         else:
             # Together AI failed (timeout or quick error). If no meaningful
             # response was delivered, escalate to sub-agent instead of showing error.
@@ -1225,9 +1262,14 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                         logger.warning("Empty response after retry, using fallback")
                         response_text = _FALLBACK
 
+            except (household_private.PrivateUnavailable, asyncio.TimeoutError) if private_turn else ():
+                return web.json_response(_chat_completion_response(household_private.UNAVAILABLE, model_name))
             except asyncio.TimeoutError:
                 return _error_json(504, f"Request timed out after {timeout_s}s")
             except Exception as _exc:
+                if private_turn:
+                    logger.warning("private turn failed: {}", type(_exc).__name__)
+                    return web.json_response(_chat_completion_response(household_private.UNAVAILABLE, model_name))
                 logger.exception("Error processing request for session {}", session_key)
                 log_error("api.chat_completions", _exc, session_key=session_key)
                 return _error_json(500, f"Internal server error: {_exc!r}", err_type="server_error")

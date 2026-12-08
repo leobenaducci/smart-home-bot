@@ -1490,6 +1490,9 @@ _every = {"everyday": "together:E", "powerful": "together:P",
           "subagent": "together:S",
           "vision": "ollama:v", "fallback": "together:F"}
 _every.update({role: f"together:{role}" for role in (_base.get("modelProfiles") or {})})
+# Private runs on this machine or not at all (docs/private-space.md): the one
+# profession a hosted model is refused for, so it moves to a local one here.
+_every["private"] = "ollama:private"
 _after = _json.loads(D.apply_model_choices(
     (D.ROOT / "services/nanobot/config/config.json").read_text(encoding="utf-8"),
     {"assistant": {"models": _every}}))["agents"]["defaults"]
@@ -1506,6 +1509,25 @@ for _field in ("provider", "providerPowerful", "subagentProvider"):
 _left = sorted(r for r, m in (_after.get("modelProfiles") or {}).items() if m != r)
 check("  every profession the config declares moved too", not _left,
       f"{_left} kept the shipped model -- they are unsettable from the site config")
+
+print("\nthe private chat runs on this machine or the deploy refuses")
+for _hosted in ("together:x", "ollama-cloud:gemma4:31b", "gpt-5.6-luna", "openai-compatible:x"):
+    try:
+        D.apply_model_choices(
+            (D.ROOT / "services/nanobot/config/config.json").read_text(encoding="utf-8"),
+            {"assistant": {"models": {"private": _hosted}}})
+        check(f"  {_hosted} refused for private", False, "written")
+    except SystemExit as _e:
+        check(f"  {_hosted} refused for private", "not a model on this machine" in str(_e), _e)
+for _local, _prov in (("ollama:gemma4:e4b", "ollama"), ("ollama-vision:qwen3-vl:8b", "ollama_vision")):
+    _p = _json.loads(D.apply_model_choices(
+        (D.ROOT / "services/nanobot/config/config.json").read_text(encoding="utf-8"),
+        {"assistant": {"models": {"private": _local}}}))["agents"]["defaults"]
+    check(f"  {_local} accepted, on {_prov}",
+          _p["providerProfiles"].get("private") == _prov, _p["providerProfiles"].get("private"))
+_shipped = _json.loads((D.ROOT / "services/nanobot/config/config.json").read_text(encoding="utf-8"))
+check("  with none set, the shipped config names no private model (the turn refuses)",
+      _shipped["agents"]["defaults"]["modelProfiles"].get("private") == "")
 
 # Driven by the file, so a profession added there needs no edit here, and the
 # instance that declares none gets none written into it.

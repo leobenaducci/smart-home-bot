@@ -510,6 +510,13 @@ OUTAGE_FALLBACKS = (
 )
 
 
+def is_local_provider(provider: str) -> bool:
+    """A provider that is a model server on this machine: the household's own
+    Ollama or one of its `ollama-<id>` instances (Ollama or llama.cpp), never
+    ollama.com. What the private chat may run on."""
+    return provider == "ollama" or (provider.startswith("ollama_") and provider != "ollama_cloud")
+
+
 def split_model(value: str) -> tuple[str, str]:
     """`ollama-cloud:qwen3-vl:8b` -> ("qwen3-vl:8b", "ollama_cloud").
 
@@ -5382,6 +5389,13 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
     for role in sorted(profiles):
         if role in models:
             name, provider = split(models[role])
+            if role == "private" and not is_local_provider(provider):
+                # The private chat's promise is that only this machine answers
+                # (docs/private-space.md). A hosted model here would break it
+                # silently, so the deploy refuses rather than writing it.
+                raise SystemExit(f"assistant.models.private is {models[role]!r}, which is not a "
+                    "model on this machine. It must be an `ollama:` or "
+                    "`ollama-<id>:` model.")
             profiles[role] = name
             providers[role] = provider
 

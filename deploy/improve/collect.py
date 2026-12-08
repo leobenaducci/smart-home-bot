@@ -130,13 +130,20 @@ def _events(db: Path, turn_ids: set[str]) -> dict[str, dict[str, int]]:
     return out
 
 
+# The private chat keeps no record, so it has no folder; if one ever appears it
+# is a bug, and the review is the last place its words should go (it is
+# written by a hosted model). Second lock, by name (docs/private-space.md).
+NO_RECORD_FOLDERS = frozenset({"private"})
+
+
 def _history(root: Path, login: str, day: str) -> Iterator[tuple[str, list[dict]]]:
     """(scope, messages) for one person's day: the ordinary chat, then each
     profession's folder."""
     base = root / login
     for path, scope in [(base / f"{day}.json", "")] + [
             (d / f"{day}.json", scope_of_folder(d.name))
-            for d in sorted(base.iterdir()) if d.is_dir()] if base.is_dir() else []:
+            for d in sorted(base.iterdir()) if d.is_dir() and d.name not in NO_RECORD_FOLDERS] \
+            if base.is_dir() else []:
         try:
             msgs = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):

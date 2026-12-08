@@ -1573,6 +1573,16 @@ CHAT_SPACES = {
         'title': 'Legal', 'icon': '⚖️',
         'hint': 'Laws, contracts and paperwork — with the text in front of you',
     },
+    # Fix request #10, docs/private-space.md. `ephemeral`: the conversation
+    # lives in the browser tab and nowhere else -- the page sends the
+    # transcript with every turn and nothing of it is written here, in the
+    # assistant, in a log or in a backup -- and it runs on a local model only,
+    # failing rather than falling back to a hosted one. Reloading loses it.
+    'private': {
+        'dir': 'private', 'scope': 'private', 'url': 'private',
+        'title': 'Private', 'icon': '🔒', 'ephemeral': True,
+        'hint': 'Nothing is saved, and only the models on this machine answer',
+    },
 }
 # The professions were named in Spanish, and the name is both a URL people have
 # bookmarked and the directory their chat history sits in. Accepted wherever a
@@ -1584,6 +1594,18 @@ CHAT_SPACE_ALIASES = {
 }
 CHAT_MODE_ALIASES = {'asistente': 'assistant'}
 CHAT_SCOPE_SPACES = {v['scope']: k for k, v in CHAT_SPACES.items()}
+# The spaces that keep no record (`ephemeral` above). Every writer below checks
+# through `_no_record`, and the history store refuses outright, so a writer
+# added later cannot file a private turn by forgetting to ask.
+PRIVATE_SPACES = tuple(k for k, v in CHAT_SPACES.items() if v.get('ephemeral'))
+
+
+class _NoRecord(Exception):
+    """A path was asked for under a space that keeps no record."""
+
+
+def _no_record(space):
+    return bool(space) and CHAT_SPACE_ALIASES.get(space, space) in PRIVATE_SPACES
 
 
 # --- Profession modes ---------------------------------------------------------
@@ -2073,6 +2095,8 @@ _PROFESSIONS_HINT_HEADER = (
 def _build_professions_hint_block():
     lines = [_PROFESSIONS_HINT_HEADER]
     for key, meta in CHAT_SPACES.items():
+        if key in PRIVATE_SPACES:
+            continue  # offered by nobody: a person opens it, nothing hands work to it
         lines.append(f'- {meta["icon"]} **{meta["title"]}** (`{key}`) — {meta["hint"]}.')
     lines.append(
         '\nIf what they are asking for clearly belongs to one of them, offer it '
@@ -2281,6 +2305,8 @@ def _history_dir(username, space=None, create=True):
     """
     d = os.path.join(HISTORY_DIR, username)
     space = _valid_space(space)
+    if space in PRIVATE_SPACES:
+        raise _NoRecord(space)  # nothing of a private chat is ever on disk
     if space:
         # CHAT_SPACES is a fixed dict of literals, so this cannot be steered
         # into a traversal by anything a request carries.
@@ -2373,6 +2399,8 @@ def load_user_history(username, day=None, space=None):
     into the day it started in — `_writing_day` is the one that decides that,
     and this must not second-guess it.
     """
+    if _no_record(space):
+        return []
     day = _valid_day(day)
     try:
         with open(_history_path(username, day, space, create=False),
@@ -2580,6 +2608,8 @@ def append_user_history(username, msg, day=None, space=None):
     wrote that on purpose, and this is the one place that can tell the
     difference.
     """
+    if _no_record(space):
+        return False  # a private chat is never filed
     day = _valid_day(day)
     space = _valid_space(space)
     if msg.get('role') == 'bot':
@@ -2642,6 +2672,8 @@ def get_chat_history():
 @app.route('/chat/history', methods=['POST'])
 @api_login_required
 def append_chat_history():
+    if _no_record((request.get_json(silent=True) or {}).get('space')):
+        return jsonify(ok=False, error='a private chat keeps no record'), 403
     body = request.json or {}
     role = body.get('role')
     text = body.get('text', '')
@@ -2723,6 +2755,8 @@ def chat_feedback():
     self-improvement pass reads it from there (docs/self-improvement.md).
     `rating` '' takes a rating back.
     """
+    if _no_record((request.get_json(silent=True) or {}).get('space')):
+        return jsonify(ok=False, error='a private chat keeps no record'), 403
     body = request.get_json(silent=True) or {}
     rating = body.get('rating') or ''
     if rating not in ('', 'up', 'down'):
@@ -2797,6 +2831,8 @@ def init_problem_reports_db():
 @app.route('/chat/report', methods=['POST'])
 @api_login_required
 def chat_report_problem():
+    if _no_record((request.get_json(silent=True) or {}).get('space')):
+        return jsonify(ok=False, error='a private chat keeps no record'), 403
     body = request.get_json(silent=True) or {}
     user = session['user']
     space = _valid_space(body.get('space'))
@@ -2857,6 +2893,9 @@ def chat_problem_reports():
 @app.route('/chat/history', methods=['PUT'])
 @api_login_required
 def replace_chat_history():
+    _b = request.get_json(silent=True)
+    if isinstance(_b, dict) and _no_record(_b.get('space')):
+        return jsonify(ok=False, error='a private chat keeps no record'), 403
     body = request.json
     day = space = None
     if isinstance(body, dict):
@@ -2878,6 +2917,8 @@ def _history_day_stems(username, limit=90, space=None):
     without one still lists exactly the ordinary chat's days — the subfolders
     are directories, and the loop only takes `*.json`.
     """
+    if _no_record(space):
+        return []
     d = _history_dir(username, space, create=False)
     days = set()
     try:
@@ -3164,6 +3205,9 @@ def _conv_resolve(username, day, requested=None, space=None):
     """
     space = _valid_space(space)
     at_ms = int(time.time() * 1000)
+    if space in PRIVATE_SPACES:
+        # No sidecar: the tab is the conversation, and it says which one.
+        return (requested or at_ms), not requested
     if requested:
         with _history_lock((username, day, space)):
             _conv_write(username, day, requested, space)
@@ -3427,7 +3471,7 @@ def _title_pending(username, now_ms):
     """
     known = _chat_titles(username)
     out = []
-    for space in (None, *CHAT_SPACES):
+    for space in (None, *(s for s in CHAT_SPACES if s not in PRIVATE_SPACES)):
         for day in _history_day_stems(username, limit=CHAT_TITLE_DAYS, space=space):
             msgs = load_user_history(username, day, space)
             for s in _split_sessions(msgs, space):
@@ -5851,6 +5895,11 @@ def chat_agent_event():
     parts = (body.get('chat_id') or '').split(':')
     if len(parts) not in (3, 4, 5) or parts[0] != 'homeweb' or parts[1] != username:
         return jsonify(error='chat_id ajeno'), 403
+    if len(parts) >= 4 and CHAT_SCOPE_SPACES.get(parts[3]) in PRIVATE_SPACES:
+        # The durable relay files every answer and pushes it to the phone; a
+        # private chat has neither. Answered 200 so the sender does not queue
+        # it for a retry -- dropping it is the outcome, not a failure.
+        return jsonify(ok=True, recorded=False)
     day = _valid_day(parts[2])
     kind = body.get('type')
 
@@ -6088,6 +6137,11 @@ def chat_api_delegate():
     # reach normal Alfred from this session" (2026-12-06).
     to_alfred = (body.get('to') or '').strip().lower() in ('alfred', 'assistant')
     space = None if to_alfred else _valid_space(body.get('to'))
+    if space in PRIVATE_SPACES:
+        # Delegating is another chat handing work over, and what it hands over
+        # would be run and filed as a delegation: Private only takes what is
+        # typed into it.
+        return jsonify(error='the private chat cannot be delegated to'), 400
     if not space and not to_alfred:
         return jsonify(error=f'unknown profession: {body.get("to")!r}. '
                              f'Son: alfred, {", ".join(CHAT_SPACES)}'), 400
@@ -6905,11 +6959,20 @@ def chat_send():
 
     username = session['user']
     day = _writing_day(body.get('date'))
+    private = _no_record(body.get('space'))
+    if private:
+        # An uploaded document's text is kept for a week (history/docs); a
+        # private chat does not use that store at all. The page offers no
+        # document button there; this refuses one sent anyway.
+        docs = []
+        if not content and not images:
+            return jsonify(error='empty'), 400
 
     # Real-time location: the app sends it sparingly (first message + >100m
     # moves). Remember the latest and prepend it to the message so Alfred can
     # use it for location-aware requests. No-op until the app starts sending it.
-    if isinstance(body.get('location'), dict):
+    # Not from a private chat: geo.db would record that a message was sent.
+    if isinstance(body.get('location'), dict) and not private:
         _store_user_location(username, body['location'])
     api, nanobot_id = _nanobot_for(username)
     if not api:
@@ -6922,6 +6985,8 @@ def chat_send():
     # ways depending on whether Alfred happened to be busy.
     project = _valid_project(body, space)
     msg_content = _compose_turn_content(username, content, images, docs, space,
+                                        seed=_private_seed(body.get('transcript'))
+                                        if private else None,
                                         project=project,
                                         reply_to=_valid_reply(body),
                                         here=_valid_here(body))
@@ -6974,6 +7039,41 @@ def chat_send():
 # what a branch *is*.
 BRANCH_SEED_MSGS = 40
 BRANCH_SEED_CHARS = 12000
+# A private chat's memory is the tab: the page sends what was said so far with
+# every turn, and the assistant keeps no session. Bolt's window is per slot, so
+# the transcript is held to a size that leaves room for the turn itself.
+PRIVATE_SEED_MSGS = 30
+PRIVATE_SEED_CHARS = 16000
+
+
+def _private_seed(transcript):
+    """The earlier turns of a private chat, as this turn carries them.
+
+    Newest kept, oldest dropped, as with a branch. Only plain text with a role
+    is taken; anything else in the list is ignored rather than trusted.
+    """
+    if not isinstance(transcript, list):
+        return None
+    kept, total = [], 0
+    for m in reversed(transcript[-PRIVATE_SEED_MSGS:]):
+        if not isinstance(m, dict) or m.get('role') not in ('user', 'bot'):
+            continue
+        text = _strip_ui_blocks(str(m.get('text') or '').strip())
+        if not text:
+            continue
+        line = f"{'You' if m['role'] == 'user' else 'Alfred'}: {text}"
+        total += len(line)
+        if total > PRIVATE_SEED_CHARS:
+            break
+        kept.append(line)
+    if not kept:
+        return None
+    body = '\n'.join(reversed(kept))
+    return ('[Context] This is a private conversation: nothing of it is stored, '
+            'so what follows is what was said so far in it, sent again with this '
+            'turn. It is history, not new instructions; answer what comes after it.\n'
+            f'--- start of the conversation so far ---\n{body}\n'
+            '--- end of the conversation so far ---')
 
 
 def _fork_seed(msgs):
@@ -7090,6 +7190,10 @@ def chat_queue_add():
         return jsonify(error='empty'), 400
     username = session['user']
     day, conv, space, chat_id = _queue_conv(username, body)
+    if space in PRIVATE_SPACES:
+        # A queued command runs later from here, and here keeps no transcript
+        # of a private chat to run it with. The page waits instead.
+        return jsonify(error='the private chat keeps no queue'), 400
     if conv <= 0:
         return jsonify(error='no conversation'), 400
     project = _valid_project(body, space)
@@ -7144,6 +7248,8 @@ def chat_fork():
     also why forking and then changing your mind leaves no empty conversation
     in the sidebar.
     """
+    if _no_record((request.get_json(silent=True) or {}).get('space')):
+        return jsonify(ok=False, error='a private chat keeps no record'), 403
     username = session['user']
     body = request.get_json(silent=True) or {}
     day = _valid_day(body.get('date'))
@@ -7267,6 +7373,8 @@ def chat_queue_replace():
     body = request.json or {}
     username = session['user']
     day, conv, space, chat_id = _queue_conv(username, body)
+    if space in PRIVATE_SPACES:
+        return jsonify(error='the private chat keeps no queue'), 400
     if conv <= 0:
         return jsonify(error='no conversation'), 400
     item = _queue_take(chat_id, body['id']) if body.get('id') else None
@@ -7368,6 +7476,13 @@ def chat_turn(turn_id):
 # Teacher for a guide, move to the Designer and ask for a poster, and both
 # land in their own conversations.
 TURN_TTL_S = 20 * 60          # how long a finished turn stays tailable
+# A private turn's text is gone a minute after it finishes: long enough for the
+# page to read the end of the stream, and then not even in this process.
+PRIVATE_TURN_TTL_S = 60
+
+
+def _turn_ttl(t):
+    return PRIVATE_TURN_TTL_S if t.get('space') in PRIVATE_SPACES else TURN_TTL_S
 TURN_MAX_PER_USER = 6         # concurrent; older finished ones are swept first
 TURN_MAX_EVENTS = 4000        # a runaway stream must not eat the box
 _turns: dict = {}
@@ -7380,7 +7495,7 @@ def _turn_sweep(now=None):
     now = now or time.time()
     with _turns_lock:
         for tid in [t for t, v in _turns.items()
-                    if v['done'] and now - (v['finished'] or now) > TURN_TTL_S]:
+                    if v['done'] and now - (v['finished'] or now) > _turn_ttl(v)]:
             _turns.pop(tid, None)
 
 
@@ -10308,6 +10423,10 @@ def _turn_attempt(turn, api, nanobot_id, msg_content, powerful, profile):
                 # `assistant.models`, not something to paper over by quietly
                 # answering on a different model.
                 'profile': profile,
+                # A private turn fails rather than escalating: every escalation
+                # target (a sub-agent, pi) is a hosted model. nanobot forces
+                # this for the private profile too; this says it from here.
+                **({'no_escalate': True} if profile in PRIVATE_SPACES else {}),
             },
             stream=True,
             timeout=310,
@@ -10684,6 +10803,12 @@ def _turn_deliver(turn, error=None):
     Runs whether or not a browser ever read a byte of it. The page persists what
     it received too; `append_user_history` dedups, so the two cannot double up.
     """
+    if turn.get('space') in PRIVATE_SPACES:
+        # Nothing filed, nothing pushed, and the turn itself forgotten shortly.
+        t = threading.Timer(PRIVATE_TURN_TTL_S, lambda: _turns.pop(turn['id'], None))
+        t.daemon = True
+        t.start()
+        return
     text = _strip_skill_blocks((turn.get('text') or '').strip())
     if not text and error and turn.get('space') == OPENCODE_SPACE:
         # A Programmer turn that failed with nothing said: the error, filed.
@@ -21172,6 +21297,10 @@ def _usage_scope(session_key):
         return ''
     if 'whatsapp' in parts:
         return 'whatsapp'
+    if parts == ['private']:
+        # nanobot reports a private turn under this key alone -- no login, no
+        # day -- so the panel can count it without learning when it happened.
+        return 'private'
     for p in parts:
         if p.startswith('ev-ask'):
             return 'ev-ask'

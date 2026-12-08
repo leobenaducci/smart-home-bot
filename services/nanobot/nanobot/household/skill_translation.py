@@ -218,6 +218,19 @@ async def maybe_translate_skill_calls(
                 changed = True
                 continue
 
+        # household: a private turn does not run skills that write or send
+        # something outside the conversation (household.private).
+        from nanobot.household.private import skill_refusal as _private_refusal
+
+        private_no = _private_refusal(
+            _resolve_skill_name(str(invocation.get("skill") or ""), skill_paths)
+            or os.path.basename(os.path.dirname(path)))
+        if private_no:
+            note_event("refused:private")
+            _refuse(new_tool_calls, i, tc, private_no, refusals)
+            changed = True
+            continue
+
         # The skill's directory is its name whatever the model called it.
         unasked = not_asked_for(
             _resolve_skill_name(str(invocation.get("skill") or ""), skill_paths)
