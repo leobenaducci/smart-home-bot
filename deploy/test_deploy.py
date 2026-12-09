@@ -4335,6 +4335,8 @@ check("  and without them, the Coder's pin and nothing extra",
 check("  programmer-local.sh passes KV, STRATA_SET, FAMILY and the build only when set",
       '${KV:+-e "KV=$KV"}' in _sh and '${STRATA_SET:+-e "STRATA_SET=$STRATA_SET"}' in _sh
       and '${FAMILY:+-e "FAMILY=$FAMILY"}' in _sh and '${BUILD:+-e "MODEL=$BUILD"}' in _sh)
+check("  and each build keeps its own saved launch (Strata 0.2.29 refuses to share one)",
+      '${BUILD:+-e "PRESET=programmer-$(printf %s "$BUILD" | tr' in _sh)
 _t, _o = _warm(dict(_strata, family="qwen4-35b-a3b", build="UD-Q4_K_XL"))
 _penv = _t.files.get("/scratch/cfg/home-stack/programmer-local.env", "")
 check("  the family and build reach the env file", "FAMILY=qwen4-35b-a3b" in _penv and "BUILD=UD-Q4_K_XL" in _penv, _penv)
