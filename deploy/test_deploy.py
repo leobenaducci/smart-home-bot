@@ -4315,6 +4315,14 @@ for _bad in ({"strata": "0.3.0"}, {"kv": "fp8"}, {"strata_set": "x; rm -rf /"}):
         check(f"  refuses {_bad}", False)
     except SystemExit:
         check(f"  refuses {_bad}", True)
+_g = D.opencode_fallback({"cloud": {"opencode": {"fallback": {
+    "model": "/var/lib/home-stack/models/hf/qwen4-gguf/ISTA-IQ3_XXS/"
+             "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+    "engine": "strata", "strata": "0.2.29", "kv": "int8",
+    "family": "qwen4-35b-a3b", "build": "GSQ-RCO-IQ3_XXS"}}}})
+check("  Strata 0.2.29 runs ISTA's GSQ-RCO IQ3_XXS (build named, image pinned)",
+      _g["strata"] == "0.2.29" and _g["build"] == "GSQ-RCO-IQ3_XXS"
+      and D.OPENCODE_STRATA_IMAGES["0.2.29"].endswith("strata:0.2.29-cuda13"), _g)
 _t, _o = _warm(dict(_strata, strata="0.2.28", kv="int8", strata_set="prompt-cache=16"))
 _penv = _t.files.get("/scratch/cfg/home-stack/programmer-local.env", "")
 check("  the env file carries the chosen image and settings",

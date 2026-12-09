@@ -1364,7 +1364,12 @@ STRATA_IMAGE = "ghcr.io/niko1221/strata:0.2.24-cuda13"
 # the Coder, 0.2.28 for Qwen4 (the house bench, 26/28 on 2026-12-07). `kv` and
 # `strata_set` are the engine settings that bench ran with (int8 KV for a 256k
 # window on 12 GB, the prompt-cache spacing in EVERYDAY_LOCAL_STRATA_SET).
-OPENCODE_STRATA_IMAGES = {"0.2.24": STRATA_IMAGE, "0.2.28": "ghcr.io/niko1221/strata:0.2.28-cuda13"}
+# 0.2.29 (2026-12-08) is the first that knows ISTA-DASLab's GSQ-RCO builds of
+# Qwen4 (build `GSQ-RCO-IQ3_XXS`, its Q8_0 table as shard 2). Not on the house
+# bench yet: it is here so the Programmer can run them, and nothing else moves.
+OPENCODE_STRATA_IMAGES = {"0.2.24": STRATA_IMAGE,
+                          "0.2.28": "ghcr.io/niko1221/strata:0.2.28-cuda13",
+                          "0.2.29": "ghcr.io/niko1221/strata:0.2.29-cuda13"}
 OPENCODE_STRATA_KV = ("", "int8")
 # The env var opencode reads the local model's key from ({env:...} in its
 # config), so the config itself stays free of credentials.

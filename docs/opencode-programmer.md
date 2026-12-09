@@ -332,6 +332,14 @@ model measured on another version than the Coder: Qwen4-35B-A3B (Unsloth's
 12-07 UD-Q4_K_XL) is `strata: "0.2.28"`, `kv: int8` and the prompt-cache
 spacing of `cloud.everyday_local`, as in the house bench (26/28, 2026-12-07).
 
+ISTA-DASLab's GSQ-RCO builds of the same model (`build: GSQ-RCO-IQ3_XXS`) need
+`strata: "0.2.29"`, the first release that knows them. Their second file is the
+**Q8_0 n-gram (PLE) table** (ISTA's `ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf`,
+21.76 GB, the same bytes Strata pins for these builds), kept beside the model
+under the build's own name, `...-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf`; the
+Unsloth builds use an 11.5 GB Q4 table. Not on the house bench as of
+2026-12-09.
+
 ### Kept loaded while the card is free
 
 Loading on the first request costs that request minutes. With
