@@ -179,6 +179,13 @@ natively, and its cache is small (mostly linear-attention layers): at 262144 it
 takes 10.7 GB of the 12 GB card. Reading a 180k history the first time runs at
 ~1,600 tokens/s, a couple of minutes, and then it is cached.
 
+**Window above the model's own 262144 (2026-12-09).** `cloud.opencode.fallback.context`
+accepts up to 393216. On Strata's Qwen4 it loads and answers at 384k: the KV cache
+streams from host RAM (16384 cells stay in VRAM), so the card is not what limits
+it -- 3.9 GiB of pinned RAM instead of 2.6. The omp window (`contextWindow` in
+omp's `models.yml`) has to be raised by hand wherever omp runs; compaction stays
+at `omp_compact_at` (160000) unless set.
+
 **Each engine has its own session, and a handover.** A bigger window let
 #10's history fit; it did not make it usable. Handed Kimi's ~180k tokens of tool
 output, `ornith:9b` spent ten steps reading one file and committed nothing. So a

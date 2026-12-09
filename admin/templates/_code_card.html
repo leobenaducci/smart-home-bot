@@ -63,7 +63,7 @@
       <div class="field">
         <label for="code-local-context">{{ t('admin.codebench.context') }}</label>
         <select id="code-local-context" name="code_local_context">
-          {% for c in [32768, 65536, 131072, 262144] %}<option value="{{ c }}" {% if c == code_local.context %}selected{% endif %}>{{ c // 1024 }}k</option>{% endfor %}
+          {% for c in [32768, 65536, 131072, 262144, 393216] %}<option value="{{ c }}" {% if c == code_local.context %}selected{% endif %}>{{ c // 1024 }}k</option>{% endfor %}
         </select>
       </div>
     </div>

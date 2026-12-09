@@ -3586,7 +3586,7 @@ def models_page():
                     fb = opencode.setdefault("fallback", {})
                     fb["model"] = local
                     ctx = request.form.get("code_local_context", type=int) or 65536
-                    fb["context"] = ctx if 4096 <= ctx <= 262144 else 65536
+                    fb["context"] = ctx if 4096 <= ctx <= 393216 else 65536
                     fb.setdefault("gpu", _codebench_gpu() if _codebench_gpu() is not None else 1)
                     fb["first"] = request.form.get("code_local_first") == "1"
                     # Strata serves files only (deploy.py opencode_fallback).
@@ -7741,8 +7741,8 @@ def codebench_programmer():
                                              "That model cannot be the Programmer's: an Ollama name or a "
                                              ".gguf in the models folder.")), 400
     context = request.form.get("context", type=int) or 65536
-    if not 4096 <= context <= 262144:
-        return jsonify(ok=False, error="4096-262144"), 400
+    if not 4096 <= context <= 393216:
+        return jsonify(ok=False, error="4096-393216"), 400
     cfg = load_config()
     fb = cfg.setdefault("cloud", {}).setdefault("opencode", {}).setdefault("fallback", {})
     fb["model"], fb["context"] = model, context

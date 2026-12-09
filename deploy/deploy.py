@@ -1414,8 +1414,8 @@ def opencode_fallback(cfg: dict) -> dict:
         context = int(conf.get("context", 65536))
     except (TypeError, ValueError):
         raise SystemExit("cloud.opencode.fallback.gpu and .context are numbers")
-    if not 0 <= gpu <= 15 or not 4096 <= context <= 262144:
-        raise SystemExit("cloud.opencode.fallback: gpu 0-15, context 4096-262144")
+    if not 0 <= gpu <= 15 or not 4096 <= context <= 393216:
+        raise SystemExit("cloud.opencode.fallback: gpu 0-15, context 4096-393216")
     first = conf.get("first", False)
     if not isinstance(first, bool):
         raise SystemExit("cloud.opencode.fallback.first is true or false")
@@ -1551,7 +1551,7 @@ def everyday_local(cfg: dict) -> dict:
     except (TypeError, ValueError):
         raise SystemExit("cloud.everyday_local.gpu, .context and .parallel are numbers")
     if not 0 <= gpu <= 15 or not 4096 <= context <= 262144 or not 1 <= parallel <= 8:
-        raise SystemExit("cloud.everyday_local: gpu 0-15, context 4096-262144, parallel 1-8")
+        raise SystemExit("cloud.everyday_local: gpu 0-15, context 4096-393216, parallel 1-8")
     roles = conf.get("roles", ["everyday", "planner"])
     if not isinstance(roles, list) or not roles or any(r not in EVERYDAY_LOCAL_ROLES for r in roles):
         raise SystemExit("cloud.everyday_local.roles is a list of " + ", ".join(EVERYDAY_LOCAL_ROLES))
