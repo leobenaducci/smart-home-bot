@@ -437,6 +437,8 @@ class LLMProvider(ABC):
         "insufficient credits",
         "insufficient_credits",
         "credit balance too low",
+        # Anthropic's own wording (a 400 invalid_request_error, not a 402).
+        "credit balance is too low",
         "payment required",
         "out of credits",
         "out of quota",

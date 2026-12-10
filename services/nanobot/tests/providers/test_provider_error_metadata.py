@@ -88,6 +88,9 @@ def test_anthropic_handle_error_marks_connection_kind() -> None:
     (True, {"error_status_code": 402}),
     (True, {"error_type": "insufficient_quota"}),
     (True, {"content": "429 You exceeded your current quota"}),
+    # Anthropic's out-of-credits answer: a 400, "is" in the sentence.
+    (True, {"error_status_code": 400, "error_type": "invalid_request_error",
+            "content": "Your credit balance is too low to access the Anthropic API."}),
     (False, {"error_status_code": 429, "error_type": "rate_limit_exceeded"}),
 ])
 def test_is_arrearage_response(expected: bool, kwargs: dict) -> None:
