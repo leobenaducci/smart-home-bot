@@ -3938,7 +3938,7 @@ print("\nthe Programmer's local fallback, for when OpenCode Go is out")
 _fb = D.opencode_fallback({"cloud": {"opencode": {"fallback": {"model": "ornith:9b"}}}})
 check("  a model name is enough: the Studio's card, a 64k window, llama.cpp, loopback only",
       _fb == {"model": "ornith:9b", "gpu": 1, "context": 65536, "first": False, "keep_loaded": False,
-              "engine": "llamacpp", "strata": "0.2.24", "kv": "", "strata_set": "",
+              "engine": "llamacpp", "strata": "0.2.24", "kv": "", "strata_set": "", "drafting": "",
               "family": "", "build": "", "lan": "off", "harness": "opencode",
               "omp_bin": "~/.local/bin/omp", "omp_compact_at": 40960,
               "omp_thinking": "off", "omp_sampling": {},
@@ -4335,6 +4335,16 @@ check("  and without them, the Coder's pin and nothing extra",
 check("  programmer-local.sh passes KV, STRATA_SET, FAMILY and the build only when set",
       '${KV:+-e "KV=$KV"}' in _sh and '${STRATA_SET:+-e "STRATA_SET=$STRATA_SET"}' in _sh
       and '${FAMILY:+-e "FAMILY=$FAMILY"}' in _sh and '${BUILD:+-e "MODEL=$BUILD"}' in _sh)
+_t, _o = _warm(dict(_strata, drafting="dflash2"))
+_penv = _t.files.get("/scratch/cfg/home-stack/programmer-local.env", "")
+check("  drafting: dflash2 reaches the env file, and passes to Strata only when set",
+      "\nDRAFTING=dflash2\n" in _penv and '${DRAFTING:+-e "DRAFTING=$DRAFTING"}' in _sh, _penv)
+try:
+    D.opencode_fallback({"cloud": {"opencode": {"fallback": dict(_strata, drafting="turbo")}}})
+    _bad = False
+except SystemExit:
+    _bad = True
+check("  and an unknown drafting value is refused", _bad)
 check("  and each build keeps its own saved launch (Strata 0.2.29 refuses to share one)",
       '${BUILD:+-e "PRESET=programmer-$(printf %s "$BUILD" | tr' in _sh)
 _t, _o = _warm(dict(_strata, family="qwen4-35b-a3b", build="UD-Q4_K_XL"))

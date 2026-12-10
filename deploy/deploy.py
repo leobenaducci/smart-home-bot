@@ -1367,6 +1367,7 @@ STRATA_IMAGE = "ghcr.io/niko1221/strata:0.2.24-cuda13"
 # 0.2.29 (2026-12-08) is the first that knows ISTA-DASLab's GSQ-RCO builds of
 # Qwen4 (build `GSQ-RCO-IQ3_XXS`, its Q8_0 table as shard 2). Not on the house
 # bench yet: it is here so the Programmer can run them, and nothing else moves.
+OPENCODE_STRATA_DRAFTING = ("", "auto", "mtp", "dflash2", "off")
 OPENCODE_STRATA_IMAGES = {"0.2.24": STRATA_IMAGE,
                           "0.2.28": "ghcr.io/niko1221/strata:0.2.28-cuda13",
                           "0.2.29": "ghcr.io/niko1221/strata:0.2.29-cuda13"}
@@ -1450,6 +1451,12 @@ def opencode_fallback(cfg: dict) -> dict:
     strata_set = str(conf.get("strata_set") or "").strip()
     if strata_set and not re.fullmatch(r"([A-Za-z0-9_.-]{1,48}=[A-Za-z0-9_.,:-]{1,48} ?){1,12}", strata_set):
         raise SystemExit(f"cloud.opencode.fallback.strata_set is {strata_set!r}: name=value pairs")
+    # Which drafter guesses ahead: Strata's own default when unset (the MTP
+    # layer on Qwen4), or dflash2 (a 0.8 GB drafter fetched once), mtp, off.
+    drafting = str(conf.get("drafting") or "").strip()
+    if drafting not in OPENCODE_STRATA_DRAFTING:
+        raise SystemExit("cloud.opencode.fallback.drafting is " + ", ".join(OPENCODE_STRATA_DRAFTING[1:])
+                         + " or unset (Strata's default)")
     # Which model the files are, for a build Strata cannot tell from the folder
     # alone (Qwen4's GGUF: family qwen4-35b-a3b, build UD-Q4_K_XL).
     family = str(conf.get("family") or "").strip()
@@ -1493,7 +1500,7 @@ def opencode_fallback(cfg: dict) -> dict:
     return {"model": model, "gpu": gpu, "context": context, "first": first,
             "keep_loaded": keep_loaded, "engine": engine,
             "strata": strata, "kv": kv, "strata_set": strata_set,
-            "family": family, "build": build, "lan": lan, "harness": harness, "omp_bin": omp_bin,
+            "drafting": drafting, "family": family, "build": build, "lan": lan, "harness": harness, "omp_bin": omp_bin,
             "omp_compact_at": omp_compact, "omp_thinking": omp_thinking,
             "omp_sampling": dict(omp_sampling),
             "provider": OPENCODE_FALLBACK_PROVIDER, "port": OPENCODE_FALLBACK_PORT,
@@ -2028,6 +2035,7 @@ def write_programmer_local(target, cfg: dict, cfgroot: str, fallback: dict,
         f"FAMILY={fallback.get('family') or ''}",
         f"BUILD={fallback.get('build') or ''}",
         f"STRATA_SET={fallback.get('strata_set') or ''}",
+        f"DRAFTING={fallback.get('drafting') or ''}",
         f"API_KEY={derive_programmer_local_key(shared)}",
         f"HOLD_FILE={hold_file}",
         # The Studio owns the card this borrows; empty when there is no Studio.

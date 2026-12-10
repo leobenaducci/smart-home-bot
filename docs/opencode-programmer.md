@@ -186,6 +186,12 @@ it -- 3.9 GiB of pinned RAM instead of 2.6. The omp window (`contextWindow` in
 omp's `models.yml`) has to be raised by hand wherever omp runs; compaction stays
 at `omp_compact_at` (160000) unless set.
 
+**Drafter (`cloud.opencode.fallback.drafting`).** Unset is Strata's own choice, the MTP
+layer on Qwen4. `dflash2` fetches RadixArk's Qwen4-35B-A3B drafter once (0.79 GB, packed to
+about 0.4 GB of VRAM, the MTP layer is not loaded beside it); `mtp` and `off` are the others.
+Strata's own start line says that on a 12 GB NVIDIA card the MTP was faster in most of
+its measurements (3% on code prompts), so this is a choice to measure, not a given.
+
 **Each engine has its own session, and a handover.** A bigger window let
 #10's history fit; it did not make it usable. Handed Kimi's ~180k tokens of tool
 output, `ornith:9b` spent ten steps reading one file and committed nothing. So a

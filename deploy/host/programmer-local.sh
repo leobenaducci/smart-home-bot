@@ -127,6 +127,7 @@ case "${1:-}" in
                 -v "$(dirname "$path")":/models:ro -e MODEL_PATH=/models \
                 -e API_KEY="$API_KEY" -e CONTEXT="$CONTEXT" -e PARALLEL=1 \
                 ${KV:+-e "KV=$KV"} ${STRATA_SET:+-e "STRATA_SET=$STRATA_SET"} \
+                ${DRAFTING:+-e "DRAFTING=$DRAFTING"} \
                 ${FAMILY:+-e "FAMILY=$FAMILY"} ${BUILD:+-e "MODEL=$BUILD"} \
                 ${BUILD:+-e "PRESET=programmer-$(printf %s "$BUILD" | tr 'A-Z_' 'a-z-')"} \
                 -e TUNE=skip -e VISION=off "$STRATA_IMAGE"
