@@ -31,6 +31,7 @@ from nanobot.code_broker.workspace import (
     pull,
     push,
     status,
+    switch,
 )
 
 
@@ -384,6 +385,77 @@ async def test_a_base_that_is_not_a_branch_name_is_refused(workspace, origin, ba
     with pytest.raises(BrokerError) as exc:
         await branch(workspace, "user2", "proj", "x", base=base,
                      credential=Credential("none", ""))
+    assert exc.value.status == 400
+
+
+# --- switch -----------------------------------------------------------------
+
+def _origin_run(origin, *a):
+    return subprocess.run(a, cwd=origin, check=True, capture_output=True, text=True).stdout
+
+
+@pytest.mark.asyncio
+async def test_switch_moves_onto_a_remote_branch_the_checkout_has_never_had(workspace, origin):
+    """`staging` was made by somebody else; `branch` would have called it alfred/staging."""
+    path = await _clone(workspace, origin)
+    _origin_run(origin, "git", "switch", "-qc", "staging")
+    (origin / "staging.txt").write_text("ahead\n", encoding="utf-8")
+    _origin_run(origin, "git", "add", "-A")
+    _origin_run(origin, "git", "commit", "-qm", "on staging")
+    ahead = _origin_run(origin, "git", "rev-parse", "--short", "HEAD").strip()
+    _origin_run(origin, "git", "switch", "-q", "main")
+    out = await switch(workspace, "user2", "proj", "staging", credential=Credential("none", ""))
+    assert out["action"] == "switched" and out["from_remote"] == "origin/staging"
+    assert out["branch"] == "staging" and out["head"] == ahead
+    assert (path / "staging.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_switch_moves_between_branches_the_checkout_has(workspace, origin):
+    await _clone(workspace, origin)
+    await branch(workspace, "user2", "proj", "otra")
+    out = await switch(workspace, "user2", "proj", "main", credential=Credential("none", ""))
+    assert out["branch"] == "main" and "from_remote" not in out
+    out = await switch(workspace, "user2", "proj", "alfred/otra", credential=Credential("none", ""))
+    assert out["branch"] == "alfred/otra"
+
+
+@pytest.mark.asyncio
+async def test_switch_never_creates_a_branch(workspace, origin):
+    await _clone(workspace, origin)
+    with pytest.raises(BrokerError) as exc:
+        await switch(workspace, "user2", "proj", "staging", credential=Credential("none", ""))
+    assert exc.value.status == 404
+
+
+@pytest.mark.asyncio
+async def test_switch_refuses_to_carry_uncommitted_work_to_another_branch(workspace, origin):
+    path = await _clone(workspace, origin)
+    await branch(workspace, "user2", "proj", "otra")
+    await branch(workspace, "user2", "proj", "tercera")
+    (path / "README.md").write_text("changed\n", encoding="utf-8")
+    with pytest.raises(BrokerError) as exc:
+        await switch(workspace, "user2", "proj", "alfred/otra", credential=Credential("none", ""))
+    assert exc.value.status == 409 and "not committed" in str(exc.value)
+    assert (path / "README.md").read_text(encoding="utf-8") == "changed\n"
+
+
+@pytest.mark.asyncio
+async def test_switch_ignores_untracked_files(workspace, origin):
+    """Build output is not work to protect; blocking on it would make the tool useless."""
+    path = await _clone(workspace, origin)
+    await branch(workspace, "user2", "proj", "otra")
+    (path / "build.log").write_text("x\n", encoding="utf-8")
+    out = await switch(workspace, "user2", "proj", "main", credential=Credential("none", ""))
+    assert out["branch"] == "main"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["--upload-pack=x", "a..b", "", "con espacio", "HEAD"])
+async def test_switch_refuses_what_is_not_a_branch_name(workspace, origin, name):
+    await _clone(workspace, origin)
+    with pytest.raises(BrokerError) as exc:
+        await switch(workspace, "user2", "proj", name, credential=Credential("none", ""))
     assert exc.value.status == 400
 
 

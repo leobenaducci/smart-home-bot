@@ -127,6 +127,20 @@ def create_branch(ctx: Context, project: str, name: str, base: str = "") -> dict
 
 @mcp.tool()
 @tool
+def switch_branch(ctx: Context, project: str, name: str) -> dict:
+    """Move the checkout onto a branch that already exists: `staging`, `master`,
+    an earlier `alfred/...` one. Use it to read, update (`pull_project`) or carry
+    on from somebody else's branch.
+
+    It fetches the branch from the remote if the checkout has never had it, and
+    creates nothing -- to start new work use `create_branch`. It refuses while
+    the checkout has uncommitted changes: commit them, or ask the person.
+    """
+    return _broker.switch(project, name)
+
+
+@mcp.tool()
+@tool
 def commit_changes(ctx: Context, project: str, message: str) -> dict:
     """Commit what is in the checkout, with a message.
 

@@ -471,6 +471,62 @@ async def branch(workspace: Workspace, user: str, slug: str, name: str,
             "path": str(path), **await _describe(path)}
 
 
+async def switch(workspace: Workspace, user: str, slug: str, name: str,
+                 credential: Credential | None = None) -> dict:
+    """Move the checkout onto a branch that already exists, here or on the remote.
+
+    `branch` makes work branches (always under the house prefix, never a trunk
+    name); this is the other half, for the branches somebody else made --
+    `staging`, `master`, an earlier `alfred/...` -- to read them, update them
+    (`pull`) or carry on from them. It creates nothing: a name neither the
+    checkout nor the remote has is a 404, and the way to start new work is
+    still `branch`.
+
+    It will not move a checkout that has uncommitted changes to tracked files:
+    `git switch` would carry them over or fail half way, and either way the
+    person's work ends up on a branch it was not written for. Untracked files
+    (build output) do not count.
+    """
+    path = _checked_out(workspace, user, slug)
+    name = (name or "").strip()
+    if name.startswith("origin/"):
+        name = name[len("origin/"):]
+    if not _SAFE_BRANCH.match(name) or name == "HEAD":
+        raise BrokerError(f"«{name}» is not a branch name", status=400)
+    dirty = await _git(["status", "--porcelain", "--untracked-files=no"], cwd=path)
+    if dirty.ok and dirty.stdout.strip():
+        raise BrokerError(
+            "the checkout has changes that are not committed; commit them first "
+            "(commit_changes) or ask the person what to do with them, then switch",
+            status=409)
+    local = await _git(["rev-parse", "--verify", "--quiet", f"refs/heads/{name}"], cwd=path)
+    fetched_from_remote = False
+    if local.ok:
+        result = await _git(["switch", name], cwd=path)
+    else:
+        if credential is None:
+            raise BrokerError("switching to a remote branch needs the project's credential",
+                              status=500)
+        with credential as cred:
+            fetched = await _git(
+                [*cred.git_args(), "fetch", "--prune", "origin",
+                 f"+refs/heads/{name}:refs/remotes/origin/{name}"],
+                cwd=path, env_extra=cred.env())
+            if not fetched.ok:
+                err = _scrub(fetched.stderr, cred.secret).strip()
+                if "couldn't find remote ref" in err.lower():
+                    raise BrokerError(f"neither the checkout nor the remote has a branch «{name}»",
+                                      status=404)
+                raise BrokerError(f"git fetch failed: {err[:400]}", status=502)
+        result = await _git(["switch", "--track", "-c", name, f"origin/{name}"], cwd=path)
+        fetched_from_remote = True
+    if not result.ok:
+        raise BrokerError(f"git switch failed: {result.stderr.strip()[:400]}", status=502)
+    logger.info("code-broker: {} switched {} to {}", user, slug, name)
+    return {"action": "switched", **({"from_remote": f"origin/{name}"} if fetched_from_remote else {}),
+            "path": str(path), **await _describe(path)}
+
+
 async def commit(workspace: Workspace, user: str, slug: str, message: str,
                  protected: list[str] | None = None, asked_by: str = "",
                  author: str = "") -> dict:

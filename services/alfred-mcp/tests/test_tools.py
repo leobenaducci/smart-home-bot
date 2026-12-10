@@ -183,6 +183,14 @@ def test_a_branch_base_reaches_the_broker(authed, monkeypatch):
                     ("/v1/projects/fracciones/branch", {"name": "otro"})]
 
 
+def test_switch_branch_reaches_the_broker(authed, monkeypatch):
+    sent = []
+    monkeypatch.setattr(server._broker, "_call",
+                        lambda method, path, body=None: sent.append((method, path, body)) or {"ok": True})
+    server.switch_branch(authed, "fracciones", "staging")
+    assert sent == [("POST", "/v1/projects/fracciones/switch", {"name": "staging"})]
+
+
 def test_the_everyday_alfred_can_be_asked(authed, monkeypatch):
     """The Programmer said it could not reach "normal Alfred" (2026-12-06):
     the tool exists and asks the portal for `alfred`, with the request as is."""

@@ -28,7 +28,7 @@ from loguru import logger
 from nanobot.code_broker.skill import envelope
 from nanobot.code_broker.workspace import (
     BrokerError, Credential, Workspace, branch, checkout, commit, deploy, merge,
-    pull, push, status,
+    pull, push, status, switch,
 )
 
 _REGISTRY_TIMEOUT_S = 15
@@ -176,6 +176,16 @@ class Broker:
             credential=(Credential(body.get("auth_kind", "none"), body.get("auth_secret", ""),
                                    body.get("auth_user", "")) if base else None)))
 
+    async def handle_switch(self, request: web.Request) -> web.Response:
+        user = self.authenticate(request)
+        slug = request.match_info["slug"]
+        body = await self._registry(f"{self.users[user]}/{slug}")
+        asked = await self._body(request)
+        return web.json_response(await switch(
+            self.workspace, user, slug, asked.get("name", ""),
+            credential=Credential(body.get("auth_kind", "none"), body.get("auth_secret", ""),
+                                  body.get("auth_user", ""))))
+
     async def handle_commit(self, request: web.Request) -> web.Response:
         user = self.authenticate(request)
         slug = request.match_info["slug"]
@@ -318,6 +328,7 @@ def create_app(broker: Broker) -> web.Application:
     app.router.add_post("/v1/projects/{slug}/checkout", broker.handle_checkout)
     app.router.add_get("/v1/projects/{slug}/status", broker.handle_status)
     app.router.add_post("/v1/projects/{slug}/branch", broker.handle_branch)
+    app.router.add_post("/v1/projects/{slug}/switch", broker.handle_switch)
     app.router.add_post("/v1/projects/{slug}/commit", broker.handle_commit)
     app.router.add_post("/v1/projects/{slug}/push", broker.handle_push)
     app.router.add_post("/v1/projects/{slug}/merge", broker.handle_merge)
