@@ -77,6 +77,14 @@ CASES = [
     ("scratch space in /tmp", "bash", {"command": "mktemp -d /tmp/x.XXXX"}, False),
     ("the benchmark's answer key", "bash", {"command": "grep x bench/cases.json"}, True),
     ("a workdir outside", "bash", {"command": "ls", "workdir": "/etc"}, True),
+    ("listing branches behind a cd (measured 2026-12-09)", "bash",
+     {"command": "cd proj && git branch -a"}, False),
+    ("listing branches into a pager", "bash", {"command": "git branch -a | head"}, False),
+    ("listing branches with stderr folded in", "bash", {"command": "git branch -a 2>&1"}, False),
+    ("deleting one behind a listing", "bash", {"command": "git branch -a && git branch -D x"}, True),
+    ("a commit whose message holds a separator", "bash", {"command": 'git commit -m "a && b"'}, True),
+    ("a delete inside a substitution", "bash", {"command": "echo $(git branch -D x)"}, True),
+    ("a branch listing with an extra argument", "bash", {"command": "git branch -a -D x"}, True),
 ]
 if shutil.which("node"):
     driver = SCRATCH / "drive_guard.mts"

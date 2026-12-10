@@ -72,6 +72,25 @@ function bashRule(cmd: string): [string, string] {
   return [action, rule];
 }
 
+// A command line is judged one simple command at a time. The rules are globs
+// over the whole string, so `cd repo && git branch -a` matched `*git branch*`
+// and the exact read-only spellings (`git branch -a`) could never apply behind
+// a `cd`. Splitting can only add refusals, never remove one: a denied pattern
+// still sits inside whichever piece holds it, and an allow is an exact string
+// that only a piece by itself can equal. Quotes are not parsed -- a separator
+// inside one makes extra, odder pieces, which fails safe.
+function bashVerdict(cmd: string): [string, string] {
+  // `2>&1` holds a lone `&`; take the descriptor redirects out before splitting.
+  const bare = cmd.replace(/\s*\d*>&\d+/g, "").replace(/\s+2>\/dev\/null/g, "");
+  for (const piece of bare.split(/&&|\|\||[;|&\n]/)) {
+    const one = piece.trim();
+    if (!one) continue;
+    const [action, rule] = bashRule(one);
+    if (action === "deny") return [action, rule];
+  }
+  return bashRule("");
+}
+
 export default function (pi: any) {
   pi.on("tool_call", async (event: any, ctx: any) => {
     const cwd: string = ctx?.cwd || process.cwd();
@@ -79,7 +98,7 @@ export default function (pi: any) {
     for (const p of toolPaths(input)) if (!allowed(p, cwd)) return { block: true, reason: OUTSIDE(p) };
     if (event?.toolName === "bash" && typeof input.command === "string") {
       const cmd: string = input.command;
-      const [action, rule] = bashRule(cmd.trim());
+      const [action, rule] = bashVerdict(cmd);
       if (action === "deny")
         return { block: true, reason: /git|GIT_/.test(rule) ? GIT : `refused by this house's rules (${rule}).` };
       for (const p of commandPaths(cmd)) {
