@@ -7594,6 +7594,18 @@ PROGRAMMER_LOCAL_HARNESS = (os.environ.get('PROGRAMMER_LOCAL_HARNESS') or 'openc
 # omp too (2026-12-10, Go cancelled): omp-serve takes it per turn. Empty keeps
 # the cloud engine on opencode.
 PROGRAMMER_CLOUD_OMP_MODEL = (os.environ.get('PROGRAMMER_CLOUD_OMP_MODEL') or '').strip()
+# `cloud.opencode.primary`/`.secondary` are set: opencode serve runs only
+# opencode's own providers (Go, Zen). A local or Anthropic turn belongs on omp,
+# and when omp is not answering it is an error, never an opencode turn.
+PROGRAMMER_OMP_ONLY = (os.environ.get('PROGRAMMER_OMP_ONLY') or '').strip().lower() in ('1', 'true', 'yes')
+# What an Anthropic (or any omp-run cloud) turn says when its provider is out
+# for a while -- credit gone, key refused, overloaded -- as opposed to the turn
+# going wrong: the secondary takes over, for as long as it is likely to last.
+_CLOUD_OUT_RE = re.compile(
+    r'credit balance|billing|insufficient|quota|usage limit|overloaded|rate.?limit|'
+    r'authentication|invalid.{0,20}api.?key|permission_error|\b(?:401|403|429|529)\b', re.I)
+_CLOUD_OUT_LONG_RE = re.compile(r'credit balance|billing|insufficient|quota|authentication|'
+                                r'invalid.{0,20}api.?key|permission_error|\b(?:401|403)\b', re.I)
 # Which agent definition opencode should answer as. `alfred-programmer` is the
 # one the deployer stages from personas/programmer.md; a custom agent's prompt
 # *replaces* opencode's built-in one, which is what stops the Programmer being
@@ -9781,9 +9793,18 @@ def _turn_omp(turn, base, msg_content, watch, conv, seen_key, model=''):
 
     def fail(why, reason):
         """The local model failing is `_local_failed`'s business (stopped, and
-        Go offered); the cloud model failing is just an error to show."""
+        Go offered). The cloud model failing is the secondary's business when
+        its provider is out (credit gone, key refused, overloaded) and the
+        house has a local model to go on with; otherwise just an error."""
         if model:
             _omp_abort(base, key)
+            if (OPENCODE_FALLBACK and not turn.get('local_tried') and _CLOUD_OUT_RE.search(why or '')):
+                long = bool(_CLOUD_OUT_LONG_RE.search(why or ''))
+                _go_out.update(until=time.time() + (3600 if long else 600),
+                               reset='an hour' if long else '10 minutes')
+                app.logger.warning('omp: the cloud model is out (%s); the local model takes the turn',
+                                   (why or '')[:160])
+                return 'The cloud model is out; the local model takes the turn', True
             return f'The Programmer stopped: {why}', False
         return _local_failed(turn, None, why, reason)
 
@@ -9918,12 +9939,16 @@ def _turn_attempt_opencode(turn, msg_content):
         turn['oc_key'] = (OPENCODE_LOCAL_PREFIX if local else '') + turn['chat_id']
         # The local model's turn on omp, when this member has one up; opencode
         # otherwise, as before. Go is always opencode.
-        omp_base = _omp_url(username) if (local or PROGRAMMER_CLOUD_OMP_MODEL) else ''
+        on_omp = bool(local or PROGRAMMER_CLOUD_OMP_MODEL)
+        omp_base = _omp_url(username) if on_omp else ''
         cloud_omp = PROGRAMMER_CLOUD_OMP_MODEL if (omp_base and not local) else ''
         if omp_base and not _omp_up(omp_base):
-            app.logger.warning('omp: %s is not answering; this turn runs on opencode',
-                               omp_base)
-            omp_base = cloud_omp = ''
+            app.logger.warning('omp: %s is not answering', omp_base)
+            if not PROGRAMMER_OMP_ONLY:
+                omp_base = cloud_omp = ''
+        if on_omp and PROGRAMMER_OMP_ONLY and not (omp_base and _omp_up(omp_base)):
+            # No quiet detour through opencode: this turn belongs on omp.
+            return t_for(username, 'programmer.omp_down'), False
         turn['harness'] = 'omp' if omp_base else 'opencode'
         # Named in the chat's step box, which said "opencode" for every turn.
         _turn_emit(turn, {'harness': turn['harness']})

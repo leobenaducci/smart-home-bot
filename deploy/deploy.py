@@ -1310,6 +1310,61 @@ def _opencode_restart_remedy(target) -> str:
     return "Run ./home-stack install --opencode to install the units."
 
 
+# Which models the Programmer may use, and where each runs. `primary` takes a
+# turn first, `secondary` takes it when the primary fails (its provider is out,
+# its credit is gone). An entry is `local` -- the house's own model, on omp --
+# or `<provider>/<model>` for one of three cloud providers:
+#
+#   opencode-go/..  OpenCode Go    flat plan        runs on opencode serve
+#   opencode/..     OpenCode Zen   per token        runs on opencode serve
+#   anthropic/..    Anthropic      per token/credit runs on omp (omp-serve)
+#
+# Only opencode serve runs opencode's providers, and nothing else falls back to
+# it: a local or Anthropic turn whose omp is down is an error, not an opencode
+# turn. One cloud model and one local model is what the portal's two engines
+# can hold, so two cloud entries are refused here rather than half-working.
+PROGRAMMER_CLOUD_PROVIDERS = ("opencode-go", "opencode", "anthropic")
+PROGRAMMER_ENTRY_RE = re.compile(r"(opencode-go|opencode|anthropic)/[A-Za-z0-9._:/@-]{1,120}")
+
+
+def programmer_models(cfg: dict) -> dict:
+    """`cloud.opencode.primary` and `.secondary`, checked; {} when neither is set
+    (the older `model` + `fallback.first` pair is then what applies).
+
+    -> {"primary", "secondary", "cloud": the cloud entry or "", "local": bool,
+        "first": primary is local}
+    """
+    conf = (cfg.get("cloud") or {}).get("opencode") or {}
+    primary = str(conf.get("primary") or "").strip()
+    secondary = str(conf.get("secondary") or "").strip()
+    if secondary.lower() in ("none", "off"):
+        secondary = ""
+    if not primary and not secondary:
+        return {}
+    for name, value in (("primary", primary), ("secondary", secondary)):
+        if value and value != "local" and not PROGRAMMER_ENTRY_RE.fullmatch(value):
+            raise SystemExit(
+                f"cloud.opencode.{name} is {value!r}: `local`, or <provider>/<model> with the "
+                f"provider one of {', '.join(PROGRAMMER_CLOUD_PROVIDERS)}")
+    if not primary:
+        raise SystemExit("cloud.opencode.secondary is set without a primary")
+    entries = [e for e in (primary, secondary) if e]
+    if len(entries) == 2 and entries[0] == entries[1]:
+        raise SystemExit("cloud.opencode.primary and .secondary are the same model")
+    clouds = [e for e in entries if e != "local"]
+    if len(clouds) > 1:
+        raise SystemExit("cloud.opencode.primary and .secondary are both cloud models: the "
+                         "Programmer runs one cloud model and the house's own model, in either "
+                         "order")
+    local = "local" in entries
+    fb = conf.get("fallback")
+    if (local or "anthropic" in "".join(clouds)) and not (isinstance(fb, dict) and fb.get("model")):
+        raise SystemExit("cloud.opencode.primary/secondary need cloud.opencode.fallback.model: "
+                         "the local model's settings, which omp-serve is also built from")
+    return {"primary": primary, "secondary": secondary, "cloud": clouds[0] if clouds else "",
+            "local": local, "first": primary == "local"}
+
+
 def omp_cloud_model(cfg: dict) -> str:
     """The Programmer's cloud model when it runs on omp, else "".
 
@@ -1324,6 +1379,13 @@ def omp_cloud_model(cfg: dict) -> str:
     if fb and fb.get("harness") == "omp" and re.fullmatch(r"anthropic/[A-Za-z0-9._-]{1,64}", model):
         return model
     return ""
+
+
+def programmer_omp_only(cfg: dict) -> bool:
+    """True when `primary`/`secondary` are set: opencode serve then runs
+    opencode's own providers and nothing else, so a turn that belongs on omp is
+    never quietly handed to it when omp-serve is down."""
+    return bool(programmer_models(cfg))
 
 
 def opencode_model(cfg: dict) -> str:
@@ -1349,6 +1411,9 @@ def opencode_model(cfg: dict) -> str:
     What the Programmer reads is this house's code, so a household that cares
     about that names one here rather than leaving it.
     """
+    pm = programmer_models(cfg)
+    if pm:
+        return pm["cloud"]
     conf = (cfg.get("cloud") or {}).get("opencode") or {}
     return str(conf.get("model") or "").strip()
 
@@ -1441,6 +1506,9 @@ def opencode_fallback(cfg: dict) -> dict:
     first = conf.get("first", False)
     if not isinstance(first, bool):
         raise SystemExit("cloud.opencode.fallback.first is true or false")
+    pm = programmer_models(cfg)
+    if pm:
+        first = pm["first"]
     keep_loaded = conf.get("keep_loaded", False)
     if not isinstance(keep_loaded, bool):
         raise SystemExit("cloud.opencode.fallback.keep_loaded is true or false")
@@ -1486,6 +1554,8 @@ def opencode_fallback(cfg: dict) -> dict:
         if value and not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value):
             raise SystemExit(f"cloud.opencode.fallback.{key} is {value!r}: a name")
     harness = str(conf.get("harness") or "opencode").strip()
+    if pm:
+        harness = "omp"          # primary/secondary: local and Anthropic both run on omp
     if harness not in OPENCODE_FALLBACK_HARNESSES:
         raise SystemExit(f"cloud.opencode.fallback.harness is {harness!r}: "
                          + " or ".join(OPENCODE_FALLBACK_HARNESSES))
@@ -2612,6 +2682,7 @@ def derive(cfg: dict, secrets: dict) -> dict:
         "omp_servers": ",".join(f"{m}={u}" for m, u in sorted(omp_servers(cfg).items())),
         # Set when the Programmer's cloud turns run on omp too (see omp_cloud_model).
         "programmer_cloud_omp_model": omp_cloud_model(cfg) if omp_servers(cfg) else "",
+        "programmer_omp_only": "1" if programmer_omp_only(cfg) else "",
         # The bare name of `assistant.models.vision`, for consumers that talk
         # to Ollama directly rather than through nanobot. `split_model` strips
         # the `ollama:` prefix; the provider is not carried because the only

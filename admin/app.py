@@ -3606,6 +3606,27 @@ def models_page():
                     flash(_t_or("admin.codebench.programmer_bad",
                                 "That model cannot be the Programmer's: an Ollama name or a "
                                 ".gguf in the models folder."), "warn")
+            # The order the two take a turn in (cloud.opencode.primary/secondary,
+            # deploy.py programmer_models). The card says "cloud" and "local";
+            # the config says which model, so a later change of the picker does
+            # not leave a stale name behind.
+            if "programmer_primary" in request.form:
+                cloud_model = str(opencode.get("model") or "").strip()
+                local_on = bool((opencode.get("fallback") or {}).get("model"))
+                def entry(choice):
+                    return {"cloud": cloud_model, "local": "local" if local_on else ""}.get(choice, "")
+                first = entry(request.form.get("programmer_primary") or "")
+                second = entry(request.form.get("programmer_secondary") or "")
+                if not first:
+                    flash(_t_or("admin.models.code_order_bad",
+                                "Not saved: the first one picked has no model. Pick a cloud model "
+                                "or a local one above."), "warn")
+                else:
+                    if second == first:
+                        second = ""
+                    opencode["primary"], opencode["secondary"] = first, second
+                    if opencode.get("fallback"):
+                        opencode["fallback"]["first"] = first == "local"
 
         # The Speech card: which whisper listens and which audio.cpp package
         # speaks. Both already lived in the config -- `services.faster-whisper
@@ -7617,6 +7638,24 @@ def _lan_modes() -> tuple:
     return _LAN_MODES
 
 
+def _programmer_order(oc: dict) -> dict:
+    """The Programmer's order as the card shows it: which of its two models
+    (`cloud` = the model picked above, `local`) goes first and which, if any,
+    takes over. Read from `primary`/`secondary` when set, else from the older
+    `fallback.first` pair, which says the same thing."""
+    def kind(value):
+        value = str(value or "").strip()
+        return "" if value in ("", "none", "off") else ("local" if value == "local" else "cloud")
+    if oc.get("primary") or oc.get("secondary"):
+        return {"primary": kind(oc.get("primary")) or "cloud", "secondary": kind(oc.get("secondary")) or "none"}
+    fb = oc.get("fallback") or {}
+    has_local = bool(fb.get("model"))
+    has_cloud = bool(str(oc.get("model") or "").strip())
+    if fb.get("first") and has_local:
+        return {"primary": "local", "secondary": "cloud" if has_cloud else "none"}
+    return {"primary": "cloud", "secondary": "local" if has_local else "none"}
+
+
 def _programmer_local(cfg: dict) -> dict:
     fb = ((cfg.get("cloud") or {}).get("opencode") or {}).get("fallback") or {}
     # `lan` was true/false before "demand" (deploy.py opencode_fallback reads
@@ -7625,8 +7664,10 @@ def _programmer_local(cfg: dict) -> dict:
     mode = {True: "reserved", False: "off"}[mode] if isinstance(mode, bool) else str(mode or "off")
     modes = _lan_modes()
     mode = mode if mode in modes else "off"
+    oc = (cfg.get("cloud") or {}).get("opencode") or {}
     return {"model": str(fb.get("model") or ""), "context": int(fb.get("context") or 65536),
             "first": bool(fb.get("first")), "gpu": fb.get("gpu", 1),
+            "order": _programmer_order(oc),
             "engine": str(fb.get("engine") or "llamacpp"),
             "lan": mode != "off", "lan_mode": mode, "lan_modes": modes}
 

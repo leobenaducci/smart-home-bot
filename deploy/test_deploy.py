@@ -4012,6 +4012,35 @@ check("  and not on the opencode harness, nor for a model omp would need a provi
       D.omp_cloud_model(_cc("anthropic/claude-haiku-5-5", "opencode")) == ""
       and D.omp_cloud_model(_cc("opencode-go/kimi-k2.7-code", "omp")) == ""
       and D.omp_cloud_model(_cc("anthropic/x; rm -rf /", "omp")) == "")
+_pm = lambda p, sec, **k: {"cloud": {"opencode": {"enabled": True, "model": "opencode-go/x",
+      "primary": p, "secondary": sec, "fallback": {"model": "ornith:9b", **k}}}}
+_m = D.programmer_models(_pm("anthropic/claude-haiku-5-5", "local"))
+check("  primary anthropic, secondary local: Anthropic first, on omp, the local model second",
+      _m["cloud"] == "anthropic/claude-haiku-5-5" and _m["local"] and not _m["first"]
+      and D.opencode_model(_pm("anthropic/claude-haiku-5-5", "local")) == "anthropic/claude-haiku-5-5"
+      and D.opencode_fallback(_pm("anthropic/claude-haiku-5-5", "local"))["harness"] == "omp"
+      and D.omp_cloud_model(_pm("anthropic/claude-haiku-5-5", "local")) == "anthropic/claude-haiku-5-5"
+      and D.programmer_omp_only(_pm("anthropic/claude-haiku-5-5", "local")), _m)
+check("  local first, a cloud model second: the local model takes turns first",
+      D.opencode_fallback(_pm("local", "opencode/claude-haiku-5-5"))["first"] is True
+      and D.omp_cloud_model(_pm("local", "opencode/claude-haiku-5-5")) == "")
+check("  without either, the older model + first pair is what applies",
+      D.programmer_models({"cloud": {"opencode": {"model": "opencode-go/x"}}}) == {})
+_refused = []
+for _p, _s in (("anthropic/a", "opencode/b"), ("local", "local"), ("foo/bar", "local"),
+               ("", "local"), ("anthropic/a", "anthropic/a")):
+    try:
+        D.programmer_models(_pm(_p, _s))
+    except SystemExit:
+        _refused.append((_p, _s))
+check("  two cloud models, two locals, an unknown provider, no primary, a repeat: all refused",
+      len(_refused) == 5, _refused)
+try:
+    D.programmer_models({"cloud": {"opencode": {"primary": "local"}}})
+    _nofb = False
+except SystemExit:
+    _nofb = True
+check("  `local` with no local model configured is refused", _nofb)
 _gguf = "/var/lib/home-stack/models/hf/a/b/IQ1_M/m-00001-of-00002.gguf"
 check("  Strata serves a .gguf",
       D.opencode_fallback({"cloud": {"opencode": {"fallback": {

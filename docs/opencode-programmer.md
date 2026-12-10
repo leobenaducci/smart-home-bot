@@ -192,6 +192,17 @@ about 0.4 GB of VRAM, the MTP layer is not loaded beside it); `mtp` and `off` ar
 Strata's own start line says that on a 12 GB NVIDIA card the MTP was faster in most of
 its measurements (3% on code prompts), so this is a choice to measure, not a given.
 
+**Primary and secondary (`cloud.opencode.primary` / `.secondary`, 2026-12-10).** Which model
+takes a Programmer turn first and which takes over when the first one's provider is out. An
+entry is `local` (the model under `fallback`) or `<provider>/<model>`: `opencode-go/..`,
+`opencode/..` (Zen) or `anthropic/..`. Go and Zen run on opencode serve; Anthropic and the local
+model run on omp, and nothing quietly falls back to opencode -- a turn whose omp-serve is down is
+an error saying so. The admin page's Programmer card sets both. One cloud model and the local
+one, in either order: two cloud models are refused at deploy, because the portal has two engines.
+When the primary is out -- Anthropic's "credit balance is too low", a refused key, an overload --
+the local model answers for an hour (ten minutes for an overload) and then the primary is tried
+again. Unset, the older `model` + `fallback.first` pair applies as before.
+
 **Each engine has its own session, and a handover.** A bigger window let
 #10's history fit; it did not make it usable. Handed Kimi's ~180k tokens of tool
 output, `ornith:9b` spent ten steps reading one file and committed nothing. So a
