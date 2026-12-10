@@ -360,7 +360,24 @@ async def status(workspace: Workspace, user: str, slug: str) -> dict:
     path = workspace.path_for(user, slug)
     if not (path / ".git").is_dir():
         raise BrokerError(f"{slug} is not checked out yet", status=404)
-    return {"path": str(path), **await _describe(path)}
+    return {"path": str(path), **await _describe(path), **await _branch_lists(path)}
+
+
+async def _branch_lists(path: Path, cap: int = 100) -> dict:
+    """The branches the checkout has, and the remote's as of the last fetch.
+
+    No network: `remote_branches` is what `origin/*` says now, so a branch made
+    since then is missing until `checkout_project` refreshes. That is what lets
+    an agent see that `staging` exists before it asks `switch_branch` for it.
+    """
+    def names(out):
+        return sorted(n for n in out.stdout.split() if n and n != "HEAD")
+    local = await _git(["for-each-ref", "--format=%(refname:short)", "refs/heads"], cwd=path)
+    remote = await _git(["for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin"],
+                        cwd=path)
+    lb, rb = names(local), names(remote)
+    return {"local_branches": lb[:cap], "remote_branches": rb[:cap],
+            **({"branches_truncated": True} if len(lb) > cap or len(rb) > cap else {})}
 
 
 # The branches nobody works on directly. Not a list of names the house happens

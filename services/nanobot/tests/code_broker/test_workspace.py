@@ -211,6 +211,17 @@ async def test_status_before_a_checkout_is_a_404(workspace):
 
 
 @pytest.mark.asyncio
+async def test_status_lists_local_and_remote_branches(workspace, origin):
+    subprocess.run(["git", "branch", "staging"], cwd=origin, check=True)
+    await _clone(workspace, origin)
+    await branch(workspace, "user2", "proj", "otra")
+    out = await status(workspace, "user2", "proj")
+    assert "alfred/otra" in out["local_branches"] and "main" in out["local_branches"]
+    assert out["remote_branches"] == ["main", "staging"], "HEAD is not a branch"
+    assert "branches_truncated" not in out
+
+
+@pytest.mark.asyncio
 async def test_status_reports_the_branch_and_head(workspace, origin):
     await checkout(workspace, "user2", "demo", str(origin), Credential("none", ""))
     out = await status(workspace, "user2", "demo")

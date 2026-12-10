@@ -105,7 +105,9 @@ def checkout_project(ctx: Context, project: str) -> dict:
 @mcp.tool()
 @tool
 def project_status(ctx: Context, project: str) -> dict:
-    """The checkout's branch and what is modified, staged or untracked."""
+    """The checkout's branch and what is modified, staged or untracked, plus the
+    branches it has (`local_branches`) and the remote's as of the last fetch
+    (`remote_branches`); `switch_branch` moves onto any of them."""
     return _broker.status(project)
 
 
