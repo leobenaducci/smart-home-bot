@@ -4004,6 +4004,14 @@ check("  installing past the distribution's refusal is refused by both",
       D.PROGRAMMER_BASH_RULES.get("*--break-system-packages*") == "deny")
 check("  a household on opencode gets no omp-serve",
       D.omp_servers({"cloud": {"opencode": {"enabled": True, "fallback": {"model": "x:1"}}}}) == {})
+_cc = lambda model, harness: {"cloud": {"opencode": {"enabled": True, "model": model, "fallback": {
+    "model": "ornith:9b", "harness": harness}}}}
+check("  an Anthropic Programmer model runs its cloud turns on omp when the harness is omp",
+      D.omp_cloud_model(_cc("anthropic/claude-haiku-5-5", "omp")) == "anthropic/claude-haiku-5-5")
+check("  and not on the opencode harness, nor for a model omp would need a provider block for",
+      D.omp_cloud_model(_cc("anthropic/claude-haiku-5-5", "opencode")) == ""
+      and D.omp_cloud_model(_cc("opencode-go/kimi-k2.7-code", "omp")) == ""
+      and D.omp_cloud_model(_cc("anthropic/x; rm -rf /", "omp")) == "")
 _gguf = "/var/lib/home-stack/models/hf/a/b/IQ1_M/m-00001-of-00002.gguf"
 check("  Strata serves a .gguf",
       D.opencode_fallback({"cloud": {"opencode": {"fallback": {

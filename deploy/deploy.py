@@ -1310,6 +1310,22 @@ def _opencode_restart_remedy(target) -> str:
     return "Run ./home-stack install --opencode to install the units."
 
 
+def omp_cloud_model(cfg: dict) -> str:
+    """The Programmer's cloud model when it runs on omp, else "".
+
+    Go was cancelled on 2026-12-10 and the Programmer moved to Anthropic; with
+    the harness set to omp, its cloud turns run there too (omp-serve takes the
+    model per turn). Only Anthropic's own: omp knows it without a provider
+    block, so `anthropic/<model>` is the one shape that needs nothing else
+    rendered. Any other model stays on opencode.
+    """
+    fb = opencode_fallback(cfg)
+    model = opencode_model(cfg)
+    if fb and fb.get("harness") == "omp" and re.fullmatch(r"anthropic/[A-Za-z0-9._-]{1,64}", model):
+        return model
+    return ""
+
+
 def opencode_model(cfg: dict) -> str:
     """Which model opencode should answer the Programmer with, or "".
 
@@ -1931,6 +1947,12 @@ def write_omp_serve(target, cfg: dict, cfgroot: str, root: str, members: list,
     persona = build_omp_persona(apply_household_language(
         persona_src.read_text(encoding="utf-8"), cfg))
     password = derive_omp_password(shared)
+    cloud_model = omp_cloud_model(cfg)
+    anthropic_key = (secrets.get("ANTHROPIC_API_KEY") or "").strip()
+    if cloud_model and not anthropic_key:
+        out.warn("the Programmer's model is on Anthropic but ANTHROPIC_API_KEY is empty; "
+                 "its cloud turns stay on opencode")
+        cloud_model = ""
     started, unchanged, failed = [], [], []
     for index, member in enumerate(members):
         agent = f"{root}/{member}/omp"
@@ -1952,6 +1974,8 @@ def write_omp_serve(target, cfg: dict, cfgroot: str, root: str, members: list,
             f"OMP_SERVE_PASSWORD={password}\n"
             f"OMP_BIN={omp_bin.replace('~', home, 1) if omp_bin.startswith('~') else omp_bin}\n"
             f"OMP_MODEL={fallback['provider']}/{OMP_MODEL_ID}\n"
+            + (f"OMP_EXTRA_MODELS={cloud_model}\nOMP_PASS_ENV=ANTHROPIC_API_KEY\n"
+               f"ANTHROPIC_API_KEY={anthropic_key}\n" if cloud_model and anthropic_key else "") +
             f"OMP_THINKING={fallback.get('omp_thinking') or 'off'}\n"
             f"OMP_SERVE_CWD={workspace}/{member}\n"
             f"OMP_PERSONA={agent}/persona.md\n"
@@ -2586,6 +2610,8 @@ def derive(cfg: dict, secrets: dict) -> dict:
                                      if opencode_servers(cfg) and opencode_fallback(cfg)
                                      else ""),
         "omp_servers": ",".join(f"{m}={u}" for m, u in sorted(omp_servers(cfg).items())),
+        # Set when the Programmer's cloud turns run on omp too (see omp_cloud_model).
+        "programmer_cloud_omp_model": omp_cloud_model(cfg) if omp_servers(cfg) else "",
         # The bare name of `assistant.models.vision`, for consumers that talk
         # to Ollama directly rather than through nanobot. `split_model` strips
         # the `ollama:` prefix; the provider is not carried because the only

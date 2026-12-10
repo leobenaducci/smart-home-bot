@@ -18,7 +18,7 @@ checkout in markup; omp at the same window, thinking off, ran the same model
 cleanly. Go turns stay on OpenCode -- see docs/opencode-programmer.md.
 
 API (basic auth, user `omp`, password OMP_SERVE_PASSWORD):
-  POST /v1/turn   {key, text}  -> NDJSON, one normalised frame a line, ending
+  POST /v1/turn   {key, text, [model]} -> NDJSON, one normalised frame a line, ending
                                   with {"type": "end", "status": ...}
   POST /v1/abort  {key, [fresh_next]} -> {"ok": bool}; with fresh_next the
                                   conversation's next turn starts a new session
@@ -51,6 +51,11 @@ BIN = os.path.expanduser(os.environ.get("OMP_BIN", "~/.local/bin/omp"))
 STATE = Path(os.path.expanduser(os.environ.get("OMP_SERVE_STATE", "~/.local/state/omp-serve")))
 CWD = os.environ.get("OMP_SERVE_CWD", "")
 MODEL = os.environ.get("OMP_MODEL", "")
+# Other models a turn may name (`{"model": ...}`): the cloud model of the
+# Programmer, run through omp too since Go was cancelled (2026-12-10). Only
+# these and OMP_MODEL; anything else is refused, because the portal chooses the
+# model and this is what stops a bad value reaching omp's command line.
+EXTRA_MODELS = {m.strip() for m in os.environ.get("OMP_EXTRA_MODELS", "").split(",") if m.strip()}
 # How hard a turn thinks: the deployer writes it from cloud.opencode.fallback.
 # omp_thinking. Anything but a level Qwen4's template takes is off, never
 # passed on -- the template errors on an unknown word mid-turn.
@@ -162,15 +167,16 @@ def normalise(frame: dict) -> dict | None:
 class Child:
     """One omp process, one conversation."""
 
-    def __init__(self, key: str):
+    def __init__(self, key: str, model: str = ""):
         self.key = key
+        self.model = model or MODEL
         self.dir = _key_dir(key)
         self.dir.mkdir(parents=True, exist_ok=True)
         resume = any(self.dir.glob("*.jsonl"))
         cmd = [BIN, "--mode", "rpc", "--no-title", "--no-skills", "--no-extensions", "--no-lsp",
                "--thinking", THINKING, "--session-dir", str(self.dir), "--tools", TOOLS]
-        if MODEL:
-            cmd += ["--model", MODEL]
+        if self.model:
+            cmd += ["--model", self.model]
         if CWD:
             cmd += ["--cwd", CWD]
         if PERSONA:
@@ -325,14 +331,14 @@ def retire_if_stale(key: str) -> bool:
     return True
 
 
-def child_for(key: str, start: bool = True) -> Child | None:
+def child_for(key: str, start: bool = True, model: str = "") -> Child | None:
     with children_lock:
         c = children.get(key)
         if c is not None and not c.alive():
             children.pop(key, None)
             c = None
         if c is None and start:
-            c = children[key] = Child(key)
+            c = children[key] = Child(key, model)
         return c
 
 
@@ -410,15 +416,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True})
             return self._json(200, {"ok": False})
         if url.path == "/v1/turn":
-            return self._turn(key, str(body.get("text") or ""))
+            model = str(body.get("model") or "").strip()
+            if model and model != MODEL and model not in EXTRA_MODELS:
+                return self._json(400, {"error": f"model {model!r} is not one this server runs"})
+            return self._turn(key, str(body.get("text") or ""), model)
         return self._json(404, {"error": "no such route"})
 
-    def _turn(self, key: str, text: str) -> None:
+    def _turn(self, key: str, text: str, model: str = "") -> None:
         if not text.strip():
             return self._json(400, {"error": "nothing to say"})
         try:
             retire_if_stale(key)
-            c = child_for(key)
+            c = child_for(key, model=model)
         except OSError as e:
             return self._json(503, {"error": f"omp would not start: {e}"})
         if not c.lock.acquire(blocking=False):
