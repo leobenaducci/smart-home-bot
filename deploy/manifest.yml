@@ -932,7 +932,7 @@ services:
                  # `--check-contract` exists for. Empty is fine for an
                  # endpoint that answers whoever asks.
                  IMAGE_API_KEY,
-                 OPENROUTER_API_KEY, OPENAI_API_KEY, NANOGPT_API_KEY]
+                 OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, NANOGPT_API_KEY]
       per_member: ["NANOBOT_API_SECRET_{M}", "HOMECORE_PROXY_TOKEN_{M}",
                    "PAPERLESS_API_TOKEN_{M}"]
 
@@ -1131,7 +1131,7 @@ services:
       # exporting it.
       optional: [HOMEASSISTANT_TOKEN, VOICE_GATEWAY_TOKEN, NTFY_CREDENTIALS,
                  TOGETHER_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY,
-                 IMAGE_API_KEY, NANOGPT_API_KEY]
+                 ANTHROPIC_API_KEY, IMAGE_API_KEY, NANOGPT_API_KEY]
       # Deliberately no per_member block. `docker compose up` re-interpolates
       # the whole environment, so anything absent here is blank in the
       # container, which for this service is the point.

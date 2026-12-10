@@ -95,6 +95,9 @@ check("their own language is used, not the site's",
 # OpenCode Zen while the cameras are read by a model on your own GPU.
 print("\na model says which provider it wants")
 check("a bare name is OpenCode Zen", D.split_model("kimi-k3") == ("kimi-k3", "custom"))
+check("`anthropic:` is Anthropic's own API, not Zen, and needs ANTHROPIC_API_KEY",
+      D.split_model("anthropic:claude-haiku-5-5") == ("claude-haiku-5-5", "anthropic")
+      and "ANTHROPIC_API_KEY" in D.PROVIDER_REQUIREMENT["anthropic"])
 check("`ollama:` is your own box",
       D.split_model("ollama:qwen3-vl:8b") == ("qwen3-vl:8b", "ollama"),
       D.split_model("ollama:qwen3-vl:8b"))

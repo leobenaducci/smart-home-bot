@@ -434,6 +434,10 @@ MODEL_PROVIDERS = {
     "together": "together_ai",       # together.ai
     "nanogpt": "nanogpt",            # nano-gpt.com, one key for many models
     "openai": "openai",              # OpenAI itself
+    # Anthropic's own API (console.anthropic.com), per token. nanobot has the
+    # provider built in and speaks the Messages API to it; the key is the same
+    # ANTHROPIC_API_KEY opencode reads for the Programmer.
+    "anthropic": "anthropic",
     # Anything that speaks the OpenAI API at a URL you give it: a vLLM or
     # llama.cpp server on the LAN, LM Studio, or a provider this package has
     # never heard of. One entry rather than one per vendor, because the only
@@ -1124,6 +1128,7 @@ PROVIDER_REQUIREMENT = {
     "together_ai": "the TOGETHER_API_KEY credential",
     "nanogpt": "the NANOGPT_API_KEY credential",
     "openai": "the OPENAI_API_KEY credential",
+    "anthropic": "the ANTHROPIC_API_KEY credential",
     "openai_compatible": "cloud.openai_compatible",
     "ollama_vision": "cloud.ollama.vision",
 }
@@ -2108,6 +2113,7 @@ def enabled_providers(cfg: dict, secrets: dict, endpoints: dict) -> set[str]:
     for provider, key in (("openrouter", "OPENROUTER_API_KEY"),
                           ("together_ai", "TOGETHER_API_KEY"),
                           ("openai", "OPENAI_API_KEY"),
+                          ("anthropic", "ANTHROPIC_API_KEY"),
                           ("nanogpt", "NANOGPT_API_KEY")):
         if secrets.get(key, ""):
             on.add(provider)

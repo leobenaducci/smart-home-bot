@@ -67,6 +67,10 @@
       "apiKey": "${NANOGPT_API_KEY}",
       "apiBase": "https://nano-gpt.com/api/v1"
     },
+    "_comment_anthropic": "Anthropic's own API, for `anthropic:<name>`. Listed whether or not the key is set, like every provider here: this file is read for ${...} in every string and an unset reference stops the container from starting. nanobot's built-in Anthropic provider speaks the Messages API, so there is no apiBase to give.",
+    "anthropic": {
+      "apiKey": "${ANTHROPIC_API_KEY}"
+    },
     "ollama": {
       "apiKey": "${OLLAMA_API_KEY}",
       "apiBase": "${OLLAMA_URL}/v1"
