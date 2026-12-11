@@ -371,34 +371,6 @@ def _static_skill_translation(invocation: dict, python_guide: str) -> str | None
     )
 
 
-def _history_tool_calls(response: "LLMResponse") -> list[dict[str, Any]]:
-    """The tool calls as the conversation keeps them.
-
-    A translated skill call runs as `python -c "exec(base64(...))"` carrying
-    the skill's whole Python guide, and that string stayed in the history as
-    the call's arguments: base64 tokenises badly, so one lights call added
-    ~16k tokens to every later request of the turn (deepseek 34k -> 49k, a
-    Qwen3.8 plan step 9.7k -> 25.5k, 2026-09-24). What was asked is what the
-    model needs to read back; the program is the runtime's business.
-    """
-    skills = getattr(response, "_skills_by_index", None) or {}
-    invocations = getattr(response, "_skill_invocations", None) or {}
-    out = []
-    for i, tc in enumerate(response.tool_calls):
-        call = tc.to_openai_tool_call()
-        if i in skills:
-            # As the model thinks of it: a call named after the skill, with
-            # the action and its arguments. Recorded as `exec` with a comment,
-            # Bonsai 2 copied that comment back as a shell command eighteen
-            # times in one step (2026-09-25); a call named after a skill is
-            # one the runner already turns back into the skill if it is copied
-            # (_lift_skill_named_tool_calls).
-            call["function"]["name"] = skills[i]
-            call["function"]["arguments"] = _json.dumps(invocations.get(i, {}), ensure_ascii=False)
-        out.append(call)
-    return out
-
-
 def _load_skill_python_guide(skill_md_path: str) -> str | None:
     """Load Python translation guide from SKILL_PYTHON.md next to the SKILL.md,
     falling back to an embedded '## Python Translation Guide' section."""

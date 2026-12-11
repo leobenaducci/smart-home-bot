@@ -62,6 +62,12 @@ EXTRA_MODELS = {m.strip() for m in os.environ.get("OMP_EXTRA_MODELS", "").split(
 THINKING = os.environ.get("OMP_THINKING", "off").strip()
 if THINKING not in ("off", "low", "high", "xhigh"):
     THINKING = "off"
+# The cloud model's own level (cloud.opencode.cloud_thinking): Anthropic takes
+# omp's whole range, and the local model's setting is tuned for Qwen4, not for
+# it. Unset or unknown, a cloud turn uses THINKING, as before.
+CLOUD_THINKING = os.environ.get("OMP_CLOUD_THINKING", "").strip()
+if CLOUD_THINKING not in ("off", "minimal", "low", "medium", "high", "xhigh", "max"):
+    CLOUD_THINKING = THINKING
 PERSONA = os.environ.get("OMP_PERSONA", "")
 GUARD = os.path.expanduser(os.environ.get("OMP_GUARD", ""))
 TOOLS = os.environ.get("OMP_TOOLS", "read,bash,edit,write,grep,glob,todo")
@@ -173,8 +179,9 @@ class Child:
         self.dir = _key_dir(key)
         self.dir.mkdir(parents=True, exist_ok=True)
         resume = any(self.dir.glob("*.jsonl"))
+        thinking = CLOUD_THINKING if self.model in EXTRA_MODELS else THINKING
         cmd = [BIN, "--mode", "rpc", "--no-title", "--no-skills", "--no-extensions", "--no-lsp",
-               "--thinking", THINKING, "--session-dir", str(self.dir), "--tools", TOOLS]
+               "--thinking", thinking, "--session-dir", str(self.dir), "--tools", TOOLS]
         if self.model:
             cmd += ["--model", self.model]
         if CWD:

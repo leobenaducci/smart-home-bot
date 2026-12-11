@@ -95,6 +95,16 @@
     <p class="help">{{ t('admin.models.code_order_help') }}</p>
     <div class="fields">
       <div class="field">
+        <label for="code-cloud-thinking">{{ t('admin.models.code_cloud_thinking') }}</label>
+        <select id="code-cloud-thinking" name="programmer_cloud_thinking">
+          <option value="">{{ t('admin.models.code_cloud_thinking_same') }}</option>
+          {% for lvl in code_local.cloud_thinking_levels %}<option value="{{ lvl }}" {% if lvl == code_local.cloud_thinking %}selected{% endif %}>{{ lvl }}</option>{% endfor %}
+        </select>
+        <p class="help">{{ t('admin.models.code_cloud_thinking_help') }}</p>
+      </div>
+    </div>
+    <div class="fields">
+      <div class="field">
         <label for="code-local-lan">{{ t('admin.models.code_local_lan') }}</label>
         <select id="code-local-lan" name="code_local_lan">
           {% for m in code_local.lan_modes %}<option value="{{ m }}" {% if code_local.lan_mode == m %}selected{% endif %}>{{ t('admin.models.code_local_lan_' ~ m) }}</option>{% endfor %}

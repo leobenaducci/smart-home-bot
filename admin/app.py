@@ -1207,6 +1207,8 @@ IMPACT = {
     # Written into each member's agent front matter and read by opencode only
     # at startup, so the unit that rewrites those files has to run again.
     "cloud.opencode.model": ["alfred-mcp"],
+    # Written into omp-serve's env file, which the alfred-mcp deploy renders.
+    "cloud.opencode.cloud_thinking": ["alfred-mcp"],
     # The Programmer's local model: alfred-mcp writes its llama-server unit
     # and opencode's provider for it, the portal reads which model to name.
     "cloud.opencode.fallback": ["alfred-mcp", "home-core"],
@@ -3609,6 +3611,14 @@ def models_page():
                     opencode.pop("secondary", None)
                 if opencode.get("fallback"):
                     opencode["fallback"]["first"] = first == "local"
+            # The cloud model's own thinking level on omp. Blank: the local
+            # model's level, as before the setting existed.
+            if "programmer_cloud_thinking" in request.form:
+                level = (request.form.get("programmer_cloud_thinking") or "").strip()
+                if level in CLOUD_THINKING_LEVELS:
+                    opencode["cloud_thinking"] = level
+                else:
+                    opencode.pop("cloud_thinking", None)
 
         # The Speech card: which whisper listens and which audio.cpp package
         # speaks. Both already lived in the config -- `services.faster-whisper
@@ -7627,6 +7637,10 @@ def _lan_modes() -> tuple:
     return _LAN_MODES
 
 
+# deploy.py OMP_CLOUD_THINKING_LEVELS: omp's own range.
+CLOUD_THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
 def _programmer_order(oc: dict) -> dict:
     """The Programmer's order as the card shows it: which of its two models
     (`cloud` = the model picked above, `local`) goes first and which, if any,
@@ -7657,6 +7671,8 @@ def _programmer_local(cfg: dict) -> dict:
     return {"model": str(fb.get("model") or ""), "context": int(fb.get("context") or 65536),
             "first": bool(fb.get("first")), "gpu": fb.get("gpu", 1),
             "order": _programmer_order(oc),
+            "cloud_thinking": str(oc.get("cloud_thinking") or ""),
+            "cloud_thinking_levels": CLOUD_THINKING_LEVELS,
             "engine": str(fb.get("engine") or "llamacpp"),
             "lan": mode != "off", "lan_mode": mode, "lan_modes": modes}
 

@@ -959,10 +959,11 @@ _ROSTER = ["gpt-5.3-codex", "gpt-5.6-luna", "gpt-5.6-terra", "o3-mini",
 # instead of a household reading three working models as broken.
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _TOKENS = ('"gpt-5", "gpt-6", "o1", "o3", "o4"')
-for _rel in ("deploy/models.py",
-             "services/nanobot/nanobot/providers/openai_compat_provider.py"):
+# nanobot's copy is the registry's `model_prefixes` for the providers that
+# speak /v1/responses (it moved there from openai_compat_provider upstream).
+for _rel in ("deploy/models.py", "services/nanobot/nanobot/providers/registry.py"):
     _src = (_ROOT / _rel).read_text(encoding="utf-8")
-    check(f"  {_rel} tests the same four families", _TOKENS in _src)
+    check(f"  {_rel} tests the same families", _TOKENS in _src)
 
 for _m in _ROSTER:
     _want = any(t in _m for t in ("gpt-5", "gpt-6", "o1", "o3", "o4"))

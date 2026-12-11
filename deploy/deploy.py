@@ -1479,6 +1479,17 @@ OMP_MODEL_ID = "programmer-local"
 # The levels Qwen4's chat template takes (it errors on any other word), and
 # the request fields Strata reads beside them.
 OMP_THINKING_LEVELS = ("off", "low", "high", "xhigh")
+# The cloud model's levels: omp's own range, which Anthropic's models take.
+OMP_CLOUD_THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def omp_cloud_thinking(cfg: dict) -> str:
+    """`cloud.opencode.cloud_thinking`, or "" (unset: the local model's level)."""
+    value = str(((cfg.get("cloud") or {}).get("opencode") or {}).get("cloud_thinking") or "").strip()
+    if value and value not in OMP_CLOUD_THINKING_LEVELS:
+        raise SystemExit("cloud.opencode.cloud_thinking is one of "
+                         + ", ".join(OMP_CLOUD_THINKING_LEVELS) + ", or unset")
+    return value
 OMP_SAMPLING_KEYS = ("presence_penalty", "reasoning_budget_tokens", "temperature",
                      "top_p", "top_k", "min_p")
 _FALLBACK_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}(:[A-Za-z0-9._-]{1,63})?"
@@ -2090,6 +2101,7 @@ def write_omp_serve(target, cfg: dict, cfgroot: str, root: str, members: list,
             + (f"OMP_EXTRA_MODELS={cloud_model}\nOMP_PASS_ENV=ANTHROPIC_API_KEY\n"
                f"ANTHROPIC_API_KEY={anthropic_key}\n" if cloud_model and anthropic_key else "") +
             f"OMP_THINKING={fallback.get('omp_thinking') or 'off'}\n"
+            + (f"OMP_CLOUD_THINKING={omp_cloud_thinking(cfg)}\n" if omp_cloud_thinking(cfg) else "") +
             f"OMP_SERVE_CWD={workspace}/{member}\n"
             f"OMP_PERSONA={agent}/persona.md\n"
             f"OMP_GUARD={hs}/omp/guard.ts\n"

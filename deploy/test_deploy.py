@@ -5427,6 +5427,18 @@ except (SystemExit, D.DeployError):
     _ok = True
 check("  refused: an arm on a provider this assistant does not declare", _ok)
 
+print("\nthe cloud model's thinking level")
+check("  unset follows the local model's level (nothing written)",
+      D.omp_cloud_thinking({"cloud": {"opencode": {}}}) == "")
+check("  a level omp takes is kept",
+      D.omp_cloud_thinking({"cloud": {"opencode": {"cloud_thinking": "medium"}}}) == "medium")
+try:
+    D.omp_cloud_thinking({"cloud": {"opencode": {"cloud_thinking": "lots"}}})
+    _ok = False
+except SystemExit:
+    _ok = True
+check("  anything else is refused", _ok)
+
 print("\na serve unit nobody runs any more is stopped, and only that one")
 
 
