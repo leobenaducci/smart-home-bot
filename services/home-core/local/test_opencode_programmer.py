@@ -998,12 +998,10 @@ A.requests = Recorder(
                        else FakeResp(ok=True, payload={"data": {"id": V2SID}})),
     post=lambda u, kw: FakeResp(payload={"data": {"id": V2SID}}))
 t = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:dev", "2026-09-02", None, "programmer")
-t.update(go=True, escalated="wrote a tool call as text", escalated_said="it wrote a call out",
-         local_tried=True)
+t.update(go=True, local_tried=True)
 err, retry = A._turn_attempt_opencode(t, "go")
-check("the turn ends saying the local model stopped and when Go is back",
-      err and "4 days 9 hours" in err and "it wrote a call out" in err and retry is False,
-      (err, retry))
+check("the turn ends saying when the cloud model is back",
+      err and "4 days 9 hours" in err and retry is False, (err, retry))
 check("and Go is marked out until then", A._go_is_out(), A._go_out)
 A._go_out.update(until=0.0, reset="")
 A.OPENCODE_API, A.OPENCODE_PASSWORD = _saved_api2
@@ -1140,8 +1138,7 @@ A.OPENCODE_FALLBACK = _saved_fb
 
 print("\nthe local model first, and Go only when the person asks (2026-11-29)")
 A.OPENCODE_FALLBACK = "home/ornith-1.5:9b"
-_saved_first, _saved_render = A.OPENCODE_LOCAL_FIRST, A._studio_rendering
-A._studio_rendering = lambda: False
+_saved_first = A.OPENCODE_LOCAL_FIRST
 A._go_out.update(until=0.0, reset="")
 CONVL = 1790900000777
 
@@ -1156,10 +1153,6 @@ A.OPENCODE_LOCAL_FIRST = True
 check("with `first`, the local model does", A._opencode_engine(_lt(), "hola") == "local")
 check("  even in a turn it already failed: Go is not spent on its own",
       A._opencode_engine({**_lt(), "go": True}, "hola") == "local")
-A._studio_rendering = lambda: True
-check("  and while the Studio is rendering: the card is waited for, not Go",
-      A._opencode_engine(_lt(), "hola") == "local")
-A._studio_rendering = lambda: False
 A._go_out.update(until=A.time.time() + 3600, reset="2 days")
 check("  and with Go out, local whatever the order",
       A._opencode_engine({**_lt(), "go": True}, "hola") == "local")
@@ -1336,7 +1329,7 @@ A._turn_worker(_lt(), None, None, "x", False, "programmer")
 A._turn_attempt, A._turn_finish = _saved_attempt, _saved_finish
 check("the worker hands a stuck turn to Go at once, text or not",
       _calls[:2] == [None, True] and _calls[-1] == ("finish", None), _calls)
-A.OPENCODE_LOCAL_FIRST, A._studio_rendering = _saved_first, _saved_render
+A.OPENCODE_LOCAL_FIRST = _saved_first
 A.OPENCODE_FALLBACK = _saved_fb
 
 print("\nrecovery finds a long conversation by the day it was last written")

@@ -120,7 +120,6 @@ class Fake:
 emitted = []
 A._turn_emit = lambda t, ev: emitted.append(ev)
 A._studio_card = lambda: {}
-A._studio_rendering = lambda: False
 
 
 def run(frames=(), turn=None, **kw):
@@ -211,20 +210,17 @@ check("and to start the next turn fresh rather than resume the loop",
 _conv, _ = A._chat_id_conv(t["chat_id"].split(":"))
 check("what omp was told is forgotten, so the next turn is handed the conversation",
       A._opencode_seen(f"{LOGIN}:{_conv}:omp") is None)
-A._opencode_on_go(LOGIN, t.get("conv"), pin=False)
 
 print("\nomp failing, or going away")
 t, (err, retry), fake = run([{"type": "end", "status": "error", "message": "model server 500"}])
 check("an error end stops the turn, and Go is not used", retry is False and not t.get("go")
       and not [u for _, u, _ in fake.calls if "4096" in u and "prompt" in u], (err, t["text"]))
-A._opencode_on_go(LOGIN, t.get("conv"), pin=False)
 t, (err, retry), fake = run([{"type": "text", "delta": "Half"}])
 check("a stream that stops without an end is retried", retry is True and "part way" in (err or ""),
       (err, retry))
 t, (err, retry), fake = run(turn_status=503)
 check("omp-serve refusing the turn (no guard, no omp) stops it, without Go",
       retry is False and not t.get("go"), (err, t["text"]))
-A._opencode_on_go(LOGIN, t.get("conv"), pin=False)
 
 print("\na failure after the turn said something is filed after what it said")
 _filed = []
@@ -306,7 +302,7 @@ t, (err, retry), fake = run([{"type": "end", "status": "error",
                             turn=cloud)
 check("the cloud model's credit running out hands the turn to the local model",
       retry is True and "local model takes the turn" in (err or "") and A._go_is_out(), (err, retry))
-check("for a while, with the wait said in words", A._go_out["reset"] == "an hour", A._go_out)
+check("for a while, with the wait said in the person's language", A._go_out["reset"] == A.t_for(LOGIN, "programmer.reset_hour") and A._go_out["reset"] in ("an hour", "una hora"), A._go_out)
 t2 = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:cloud3", "2026-09-02", None, "programmer")
 check("and the next attempt is the local engine", A._opencode_engine(t2, "go on") == "local")
 A._go_out.update(until=0.0, reset="")

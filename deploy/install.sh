@@ -113,12 +113,6 @@ gen() { openssl rand -hex 32; }
 gen_fernet() { openssl rand 32 | base64 | tr '+/' '-_'; }
 gen_for() { case "$1" in PROJECTS_KEY) gen_fernet ;; *) gen ;; esac; }
 
-# The portal computes this same value at request time. deploy.py derives it too,
-# from the shared secret, so the three can never drift apart.
-derive_token() {
-    printf '%s:%s' "$1" "$2" | openssl dgst -sha256 -r | cut -d' ' -f1
-}
-
 set_key() {
     local key="$1" value="$2" file="$3"
     if grep -qE "^${key}=" "$file"; then

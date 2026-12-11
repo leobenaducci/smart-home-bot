@@ -4,11 +4,9 @@
   {%- set n = (m or '').split('/')[-1] | replace('.gguf', '') -%}
   {{- n.split('-00001-of-')[0] if '-00001-of-' in n else n -}}
 {%- endmacro %}
-{# The Code space's model, and the only picker on the Models pages that may offer a
-   flat-plan model. Go is not in models.SOURCES, so no role picker can reach
-   one; this card reads its own roster. The reason for the split is in
-   CLAUDE.md: the flat plan expects a person at a keyboard, and every other
-   role here is unattended traffic on the same key. #}
+{# The Programmer's models: a cloud one (Zen, or Anthropic on omp) and a local
+   one, and which goes first. A saved flat-plan (Go) model is still shown, as
+   "not on offer", and kept; the picker no longer lists Go's roster. #}
 <div class="card" id="code">
   <h2>{{ t('admin.models.code_heading') }}</h2>
   <p class="intro">{{ t('admin.models.code_intro') }}</p>

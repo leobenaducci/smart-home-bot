@@ -654,73 +654,24 @@ def _zen_offered(api_key: str) -> set[str] | None:
     return ids or None
 
 
-# The flat plan's roster, and the one place in this stack allowed to hold it.
-#
-# `opencode-go` is a *models.dev* provider key, and models.dev is the only
-# source this may use: the flat plan's own endpoint is `/zen/go/v1`, which
-# CLAUDE.md forbids this stack from calling at all. Listing what the plan
-# offers and calling it are different acts, and only the second is the one the
-# account can be blocked for. Nothing here sends a request to Go.
-#
-# Deliberately NOT added to SOURCES. That tuple drives every role picker on
-# this page, and a Go model reaching `assistant.models` is precisely the thing
-# CLAUDE.md is about -- five containers on one key, unattended, around the
-# clock. These belong to `cloud.opencode.model` and nowhere else, because that
-# one is spent by a person sitting at a keyboard asking for code.
+# The flat plan's provider key on models.dev and in opencode's own spelling.
+# The household cancelled Go on 2026-12-10, so this page no longer lists its
+# models; a saved `opencode-go/...` Programmer model is still shown, as "not on
+# offer", and kept. What stays is the guard below: no role may name one.
 GO_PROVIDER = "opencode-go"
-
-# Not `opencode_go`: that name belongs to RETIRED_SOURCE, and load_cache()
-# migrates anything under it into `opencode_zen`. Reusing the string would make
-# every Go model silently reappear in the Zen roster on the next page load,
-# which is the one outcome this whole arrangement exists to prevent.
-GO_CACHE_KEY = "code_go"
-
-
-def fetch_opencode_go(data: dict | None = None) -> tuple[list[dict], str]:
-    """(models, error) for the flat plan, from models.dev. Never raises.
-
-    `data` is an already-fetched models.dev payload. Both OpenCode rosters come
-    out of the same document, and fetching it twice per refresh was a second
-    ~0.8s on a page somebody is waiting for.
-    """
-    if data is None:
-        try:
-            data = _get(MODELS_DEV)
-        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
-            return [], f"could not reach models.dev: {exc}"
-    provider = data.get(GO_PROVIDER) or {}
-    out = []
-    for mid, m in (provider.get("models") or {}).items():
-        limit = m.get("limit") or {}
-        out.append({
-            "id": mid,
-            "name": m.get("name", mid),
-            "provider": GO_CACHE_KEY,
-            "context": limit.get("context"),
-            "reasoning": bool(m.get("reasoning")),
-            "vision": "image" in ((m.get("modalities") or {}).get("input") or []),
-        })
-    out.sort(key=lambda m: m["id"])
-    return out, ""
 
 
 def code_model_choices(catalogue: dict) -> list[dict]:
-    """The picker for `cloud.opencode.model`: what opencode may answer as.
+    """The picker for `cloud.opencode.model`: what the Programmer may answer as.
 
-    Two groups, because they are two bargains. Go is flat-rate and is what the
-    household already pays for; Zen is per token and is filtered to what the
-    key is actually offered, since a model the account cannot reach fails as
-    `Model is disabled` mid-question rather than at the moment of choosing.
+    Zen is per token and is filtered to what the key is actually offered, since
+    a model the account cannot reach fails as `Model is disabled` mid-question
+    rather than at the moment of choosing. Anthropic runs on omp.
 
     The value is `"<providerID>/<modelID>"` -- opencode's own spelling, written
     straight into the agent's front matter by the deployer.
     """
     groups = []
-    go = [m for m in (catalogue.get(GO_CACHE_KEY) or []) if isinstance(m, dict)]
-    if go:
-        groups.append({"key": "go", "models": [
-            {"id": f"{GO_PROVIDER}/{m['id']}", "label": m["id"],
-             "context": m.get("context")} for m in go]})
     # Already trimmed to what this key is offered, by fetch_opencode_zen().
     zen = [m for m in (catalogue.get("opencode_zen") or []) if isinstance(m, dict)]
     if zen:
@@ -752,7 +703,7 @@ def fetch_opencode_zen(api_key: str = "", verdicts: dict | None = None,
     """(models, error). Never raises: a page that cannot reach models.dev
     should show the cache and say it is old, not return a 500.
 
-    `data` is an already-fetched models.dev payload -- see fetch_opencode_go().
+    `data` is an already-fetched models.dev payload, so a refresh fetches it once.
     """
     if data is None:
         try:
@@ -1766,18 +1717,13 @@ def refresh(path: Path, endpoints: dict | None = None,
 
     zen = endpoints.get("opencode_zen") or {}
     zen_verdicts = {} if recheck else dict(previous.get("opencode_zen_routable") or {})
-    # One document, two rosters. Fetched here so the page pays for models.dev
-    # once per refresh instead of once per OpenCode plan.
+    # models.dev, fetched here once per refresh and handed to the fetcher.
     try:
         _dev = _get(MODELS_DEV)
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
-        _dev = None          # both fetchers then fetch and report it themselves
+        _dev = None          # the fetcher then fetches and reports it itself
     fetched: dict[str, tuple[list, str]] = {
-        "opencode_zen": fetch_opencode_zen(zen.get("key", ""), zen_verdicts, _dev),
-        # The flat plan, for the Code picker only. Fetched unconditionally
-        # rather than behind a key, because it takes no key: models.dev is a
-        # public catalogue and the Go endpoint itself is never called.
-        GO_CACHE_KEY: fetch_opencode_go(_dev)}
+        "opencode_zen": fetch_opencode_zen(zen.get("key", ""), zen_verdicts, _dev)}
     # Which cloud models this key could actually call, last time anyone asked.
     # Carried across refreshes like the Zen and together caches, for the same
     # reason: the answer does not go stale the way a price does.
@@ -1850,12 +1796,6 @@ def refresh(path: Path, endpoints: dict | None = None,
                       or (source == "ollama" and any(is_local_ollama(k) for k in endpoints)))
         catalogue[source] = (models or previous.get(source, [])) if configured else []
         catalogue[f"{source}_error"] = err
-    # Stored outside the SOURCES loop, because it is deliberately not a source:
-    # that tuple is what every role picker reads. Kept here means the Code card
-    # has a roster; kept out of SOURCES means no role can offer one.
-    _go, _go_err = fetched.get(GO_CACHE_KEY, ([], ""))
-    catalogue[GO_CACHE_KEY] = _go or previous.get(GO_CACHE_KEY, [])
-    catalogue[f"{GO_CACHE_KEY}_error"] = _go_err
     catalogue["opencode_zen_at"] = (catalogue["checked_at"]
                                     if fetched["opencode_zen"][0]
                                     else previous.get("opencode_zen_at"))

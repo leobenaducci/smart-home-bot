@@ -3193,8 +3193,7 @@ def _probe_on_pi(role: str, configured: str = "") -> dict:
     run through pi inside an assistant (nanobot/harness/probe.py), because that
     is where the model will run -- a direct question says it answers, not that
     it can use pi's tools and hand back a file. Bench mode: the document is
-    stubbed, nothing reaches the share. An OpenCode Go model is reached from
-    pi, the one place it may be; this page never calls Go itself."""
+    stubbed, nothing reaches the share."""
     containers = bench_containers()
     if not containers:
         return {"ok": False, "error": "no assistant container is running"}
@@ -3218,16 +3217,14 @@ def _probe_on_pi(role: str, configured: str = "") -> dict:
         steps.append({"step": _t_or("admin.models.pi_probe_model", "ran on pi with {model}",
                                     model=doc["model"]), "ok": None})
         # The assistant runs the config it was deployed with. A choice saved
-        # since is not what was tested -- same name on another endpoint (Zen
-        # where Go was picked) included -- and the page says so.
-        want_go = configured.startswith("opencode-go/")
-        want = configured.split("/", 1)[1] if want_go else local_model(configured)[0].split(":", 1)[-1] \
-            if local_model(configured)[0].startswith("ollama:") else configured
-        on_go = "/zen/go/" in str(doc.get("base") or "")
-        if configured and (want != doc["model"] or want_go != on_go):
+        # since is not what was tested, and the page says so. (A Go model
+        # cannot be saved for a role, so there is no endpoint to compare.)
+        want = (local_model(configured)[0].split(":", 1)[-1]
+                if local_model(configured)[0].startswith("ollama:") else configured)
+        if configured and want != doc["model"]:
             steps.append({"step": _t_or("admin.models.pi_probe_stale",
                                         "the assistants still run {model}; deploy nanobot to test {configured}",
-                                        model=doc["model"] + (" (Go)" if on_go else ""),
+                                        model=doc["model"],
                                         configured=configured), "ok": None})
     if doc.get("error") and doc.get("ok") is not True:
         steps.append({"step": _t_or("admin.models.pi_probe_error", "stopped"),
@@ -4018,9 +4015,8 @@ def models_page():
             name = local_model(str(v or "").strip())[0]
             if name:
                 in_use.setdefault(name, []).append(_t_or(key, spec.get("label", role)))
-    # The Code card. Its roster is the flat plan plus the Zen models this key is
-    # actually offered, and it is the ONLY picker on this page that may show a
-    # Go model -- see models.code_model_choices(). `cloud.opencode.model` is a
+    # The Code card. Its roster is the Zen models this key is actually offered
+    # plus Anthropic's -- see models.code_model_choices(). `cloud.opencode.model` is a
     # household setting rather than a role, so it is read and written here
     # rather than through `assistant.models`.
     _oc = (cfg.get("cloud") or {}).get("opencode") or {}

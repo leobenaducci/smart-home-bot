@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -52,7 +51,6 @@ ROOT = Path(os.environ.get("HOME_STACK_LLAMACPP_DIR", "/var/lib/home-stack/llama
 # Where the host helper installs what a unit runs: root-owned, so a unit never
 # executes a file its own user could have replaced.
 INSTALLED = Path("/opt/home-stack/llamacpp")
-BUILD_RE = re.compile(r"(vanilla|prism)-[A-Za-z0-9._-]{1,60}")
 
 
 def build_name(flavor: str) -> str:

@@ -174,10 +174,6 @@ _PYTHON_GUIDE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Module-level store mapping ToolCallRequest.id → original skill invocation JSON.
-# Set by extract_json_skill_invocations; consumed (and cleared) by _maybe_translate_skill_calls.
-_SKILL_INVOCATION_STORE: dict[str, dict] = {}
-
 
 def _extract_python_guide(skill_content: str) -> str | None:
     """Extract the '## Python Translation Guide' section from a SKILL.md."""

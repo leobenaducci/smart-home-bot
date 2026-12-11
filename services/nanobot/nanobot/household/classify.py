@@ -119,17 +119,6 @@ class TurnClass:
     arm: str = ""
     local: bool = False
 
-    def as_record(self) -> dict[str, Any]:
-        """The shape the usage report carries; small on purpose."""
-        return {
-            "tier": self.tier,
-            "label": self.label,
-            "source": self.source,
-            "classifier_ms": round(self.ms, 1),
-            "escalated": bool(self.escalated_from),
-            "escalated_from": self.escalated_from or "",
-        }
-
 
 def parse_label(text: str | None) -> tuple[str, str] | None:
     """The (label, reason) in a classifier answer, or None if there is none.

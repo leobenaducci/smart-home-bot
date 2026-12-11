@@ -989,66 +989,41 @@ check("  and declines only on that gateway, not everywhere",
       f"posted={_posted} ok={_verdict['ok']!r}")
 
 print()
-print("the flat plan is reachable from Code and from nowhere else")
+print("the Code picker: Zen and Anthropic, no flat plan")
 
-_GO = [{"id": "kimi-k3", "context": 256000, "provider": M.GO_CACHE_KEY}]
 _ZEN = [{"id": "gpt-5.3-codex", "context": 400000, "provider": "opencode_zen"}]
-_CAT = {M.GO_CACHE_KEY: _GO, "opencode_zen": _ZEN}
+_CAT = {"code_go": [{"id": "kimi-k3"}], "opencode_zen": _ZEN}
 
 check("  Go is not a source, so no role picker can draw it",
-      M.GO_CACHE_KEY not in M.SOURCES and "opencode-go" not in M.SOURCES)
-check("  and all_models() -- what every role picker reads -- omits it",
-      [m for m in M.all_models(_CAT) if m.get("provider") == M.GO_CACHE_KEY] == [])
-check("  while the Code picker offers both plans",
-      [g["key"] for g in M.code_model_choices(_CAT)] == ["go", "zen"])
-check("  spelled the way opencode reads them",
+      "opencode-go" not in M.SOURCES and "code_go" not in M.SOURCES)
+check("  the Code picker offers Zen and Anthropic; an old cached Go roster is ignored",
+      [g["key"] for g in M.code_model_choices(_CAT)] == ["zen", "anthropic"])
+check("  spelled the way the deployer reads them",
       [m["id"] for g in M.code_model_choices(_CAT) for m in g["models"]]
-      == ["opencode-go/kimi-k3", "opencode/gpt-5.3-codex"])
+      == ["opencode/gpt-5.3-codex"] + [f"anthropic/{m}" for m in M.ANTHROPIC_PROGRAMMER_MODELS])
 check("  is_go_model catches the flat plan and nothing else",
       M.is_go_model("opencode-go/kimi-k3") is True
       and M.is_go_model("opencode/gpt-5.3-codex") is False
       and M.is_go_model("gpt-5.6-luna") is False
       and M.is_go_model("") is False)
 
-# The cache key must not be the retired one: load_cache() folds RETIRED_SOURCE
-# into opencode_zen, so reusing that string would put every Go model into the
-# Zen roster -- and therefore into every role picker -- on the next page load.
-check("  and the Go cache key is not the retired one",
-      M.GO_CACHE_KEY != M.RETIRED_SOURCE, M.GO_CACHE_KEY)
-check("  so a cache holding Go does not leak it into the Zen roster",
-      M.GO_CACHE_KEY not in ("opencode_zen", M.RETIRED_SOURCE))
-
 print()
-print("refresh() keeps the Go roster, which is not a source")
+print("refresh() fetches models.dev once and lists no Go roster")
 
-# The bug this pins: refresh() builds its result with `for source in SOURCES`,
-# and Go is deliberately not in SOURCES -- so the roster was fetched and then
-# dropped, and the Code card would have stayed empty forever. The first test
-# for this passed because it hand-built the catalogue instead of going through
-# refresh(), which is exactly the seam that was broken.
-_real_dev, _real_go, _real_zen = M._get, M.fetch_opencode_go, M.fetch_opencode_zen
+_real_dev, _real_zen = M._get, M.fetch_opencode_zen
 _dev_calls = []
 M._get = lambda url, timeout=20, headers=None: (
     _dev_calls.append(url) or {"opencode": {"models": {}},
-                               "opencode-go": {"models": {}}})
-M.fetch_opencode_go = lambda data=None: (
-    [{"id": "kimi-k3", "provider": M.GO_CACHE_KEY}], "")
+                               "opencode-go": {"models": {"kimi-k3": {}}}})
 M.fetch_opencode_zen = lambda key="", verdicts=None, data=None: ([], "")
 try:
     _out = pathlib.Path(tempfile.mkdtemp()) / "cat.json"
     _cat = M.refresh(_out, endpoints={})
 finally:
-    M._get, M.fetch_opencode_go, M.fetch_opencode_zen = _real_dev, _real_go, _real_zen
+    M._get, M.fetch_opencode_zen = _real_dev, _real_zen
 
-check("  the fetched Go roster survives into the catalogue",
-      [m["id"] for m in (_cat.get(M.GO_CACHE_KEY) or [])] == ["kimi-k3"],
-      _cat.get(M.GO_CACHE_KEY))
-check("  and is written to the cache, not just returned",
-      json.loads(_out.read_text()).get(M.GO_CACHE_KEY) is not None)
-check("  while still reaching no role picker",
-      [m for m in M.all_models(_cat)
-       if m.get("provider") == M.GO_CACHE_KEY] == [])
-check("  and models.dev is fetched once for both OpenCode rosters",
+check("  no Go roster in the catalogue", "code_go" not in _cat, sorted(_cat))
+check("  and models.dev is fetched once",
       _dev_calls.count(M.MODELS_DEV) == 1, _dev_calls)
 
 # The checks that lived here covered `services/z-image`, the house's own image

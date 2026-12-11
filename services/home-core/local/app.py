@@ -2315,12 +2315,6 @@ def _history_path(username, day=None, space=None, create=True):
                         f'{_valid_day(day)}.json')
 
 
-def _legacy_history_path(username):
-    """The pre-per-day single file. Nothing reads it any more — see
-    `load_user_history` for what reading it cost — and it is kept only so the
-    months of chat inside it are not deleted by a code change."""
-    return os.path.join(HISTORY_DIR, f'{username}.json')
-
 # Per-user lock guarding the read-modify-write of each user's history file.
 # The app is threaded=True and several background threads (_spawn_pickup_worker,
 # the tasks daily worker via _alfred_notify) append replies concurrently with the
@@ -7790,18 +7784,6 @@ def _go_is_out():
     return time.time() < _go_out['until']
 
 
-def _opencode_on_go(username, conv, pin=False):
-    """Whether this conversation stays on Go: the local model failed in it, or
-    the person asked for Go. With *pin*, record that it does."""
-    if not conv:
-        return False
-    key = f'{username}:{conv}:stay-go'
-    if pin:
-        _opencode_seen(key, set_ms=time.time() * 1000)
-        return True
-    return _opencode_seen(key) is not None
-
-
 # The person asking for Go in their own words. The chat offers a "Retry on
 # OpenCode Go" button only under a local answer whose last step failed
 # (`_retry_on_go_offer`, 2026-11-28); otherwise asking is typing it: "retry on Go",
@@ -7812,8 +7794,9 @@ _ASKED_GO_RE = re.compile(
 
 
 def _opencode_asked_for_go(username, msg_content):
-    """Whether this message asks for Go: in words, or the old button's label,
-    which conversations from before still have on screen to tap."""
+    """Whether this message asks for the cloud model: in words, or the
+    button's label (current or old), which conversations still have on screen
+    to tap."""
     if isinstance(msg_content, list):
         msg_content = ' '.join(p.get('text') or '' for p in msg_content if isinstance(p, dict))
     said = (msg_content or '').strip()
@@ -7822,7 +7805,13 @@ def _opencode_asked_for_go(username, msg_content):
     typed = said.rsplit('\n\n', 1)[-1]
     return bool(_ASKED_GO_RE.search(typed)) or any(
         said.endswith(label) for label in
-        {t_for(username, 'programmer.retry_go'), t_for('', 'programmer.retry_go')} if label)
+        {t_for(username, 'programmer.retry_go'), t_for('', 'programmer.retry_go'),
+         *_RETRY_GO_OLD_LABELS} if label)
+
+
+# The button's labels from before it said "the cloud model" (2026-12-11); older
+# conversations still show them.
+_RETRY_GO_OLD_LABELS = ('Retry on OpenCode Go', 'Reintentar con OpenCode Go')
 
 
 def _studio_card():
@@ -7837,13 +7826,6 @@ def _studio_card():
         return (r.json() or {}) if r.status_code == 200 else {}
     except (requests.RequestException, ValueError):
         return {}
-
-
-def _studio_rendering():
-    """Whether the Studio is running a job on the card the local model borrows.
-    Lending it means waiting for that job -- a video shot is ~25 minutes -- which
-    is worth it only when there is nowhere else to go."""
-    return bool(_studio_card().get('running'))
 
 
 def _studio_holds_card():
@@ -9578,10 +9560,6 @@ def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key
                     _go_out.update(until=time.time() + seconds, reset=words)
                     app.logger.warning('opencode: Go refused on its usage limit (back in %s)',
                                        words or 'an unknown time')
-                    if turn.get('escalated'):
-                        return t_for(username, 'programmer.local_failed',
-                                     why=turn.get('escalated_said') or turn['escalated'],
-                                     reset=words or '?'), False
                     if OPENCODE_FALLBACK and not turn.get('local_tried'):
                         return 'OpenCode Go is out; the local model takes the turn', True
                     return t_for(username, 'programmer.go_out', reset=words or '?'), False
@@ -9771,7 +9749,8 @@ def _turn_omp(turn, base, msg_content, watch, conv, seen_key, model=''):
                     and _CLOUD_OUT_RE.search(why or '')):
                 long = bool(_CLOUD_OUT_LONG_RE.search(why or ''))
                 _go_out.update(until=time.time() + (3600 if long else 600),
-                               reset='an hour' if long else '10 minutes')
+                               reset=t_for(username, 'programmer.reset_hour' if long
+                                           else 'programmer.reset_minutes'))
                 app.logger.warning('omp: the cloud model is out (%s); the local model takes the turn',
                                    (why or '')[:160])
                 # Even after it said something: the retry loop stops on text
@@ -9954,11 +9933,9 @@ def _turn_attempt_opencode(turn, msg_content):
                     if conv and since is not None else '')
         if handover:
             msg_content = handover + msg_content
-        if engine == 'go' and (turn.get('escalated') or asked_go):
-            note = (f"this house's local model took it first and {turn['escalated']}, so it was "
-                    "stopped" if turn.get('escalated') else
-                    "the person asked for OpenCode Go: if their message is only that, the local "
-                    "model's last answer did not do, so redo their previous request yourself")
+        if asked_go:
+            note = ("the person asked for the cloud model: if their message is only that, the "
+                    "local model's last answer did not do, so redo their previous request yourself")
             msg_content = (f"[Note from HomeCore: {note}. It may have changed files -- check the "
                            "worktree (git status, git diff) before relying on anything.]\n\n"
                            + msg_content)
@@ -26689,18 +26666,6 @@ def _studio_review_frame(username, pid, doc, shot, board, path, round_, threshol
             if url:
                 images.append(url)
                 refs.append(c['name'])
-    sung = ''
-    song = next((a for a in doc.get('audio') or [] if a.get('id') == (doc.get('settings') or {}).get('soundtrack')), None)
-    take = None
-    if song:
-        takes = song.get('takes') or []
-        ci = song.get('chosen', -1)
-        take = takes[ci] if isinstance(ci, int) and 0 <= ci < len(takes) else (takes[-1] if takes else None)
-    if take and (take.get('analysis') or {}).get('file') and shot.get('exact'):
-        an = _studio_call(username, 'POST', f"projects/{pid}/items/{song['id']}/analyze", {'take': take['id']}) or {}
-        a, z = float(shot.get('start') or 0), float(shot.get('start') or 0) + float(shot.get('seconds') or 0)
-        sung = ' / '.join(l.get('text') or '' for l in an.get('lines') or []
-                          if float(l.get('start') or 0) < z and float(l.get('end') or 0) > a)
     look = str((doc.get('settings') or {}).get('look') or '').strip()
     language = {'es': 'Spanish', 'en': 'English'}.get(str((doc.get('settings') or {}).get('language') or 'es')[:2], 'Spanish')
     # The model notices the right things and then scores leniently -- on the

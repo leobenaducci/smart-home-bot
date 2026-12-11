@@ -197,10 +197,6 @@ check("  the saved model is the one tested: no note",
 _r = A._probe_on_pi("subagent", "ollama-text:qwen3.5:9b")
 check("  a model saved since the deploy: said", any("deploy nanobot" in st["step"] or "desplegá" in st["step"]
                                                   for st in _r["steps"]), _r["steps"])
-_doc.update(model="deepseek-v4-pro", base="https://opencode.ai/zen/v1")
-_r = A._probe_on_pi("subagent_powerful", "opencode-go/deepseek-v4-pro")
-check("  Go picked but Zen still running: said, though the names match",
-      any("deploy nanobot" in st["step"] or "desplegá" in st["step"] for st in _r["steps"]), _r["steps"])
 A.subprocess.run = _sp.run
 
 print("\nsaving: roles and the fallback chain follow their setup")

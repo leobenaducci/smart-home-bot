@@ -75,13 +75,6 @@ REPLACEMENTS: list[tuple[str, str]] = _LOCAL.get("REPLACEMENTS", [])
 
 # Applied after the literal table. Each pattern is written so it cannot match
 # its own output -- that is what makes a second run a no-op.
-# Every LAN alias the stack ever used. Kept because other rules and the
-# --selftest fixtures refer to it, and because it is the list of names worth
-# looking at when a new one appears.
-LAN_ALIASES = ["hub", "compute", "storage", "mqtt", "assistant", "ollama",
-               "paperless", "cameras", "homeassistant", "dns", "n8n", "ci", "whisper",
-               "chat", "casa", "ntfy", "media", "horde"]
-
 # There used to be two rules here, and both appended a DNS suffix to
 # `<alias>.home`. That is normalisation, not redaction: `mqtt.home` names the
 # same box either way and identifies nobody, so the rules bought no privacy and
