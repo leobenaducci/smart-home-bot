@@ -6416,6 +6416,13 @@ def _apk_env() -> dict:
         code = str((cfg.get("dns") or {}).get("code", "") or "")
         if code:
             env["CODE_BASE_URL"] = code if "://" in code else f"https://{code}"
+        # Home Assistant, so its card opens in the app: the same address and
+        # port the portal's card links to (the deployer's browsable_address),
+        # which phones reach on the house network or over its VPN.
+        ha = (cfg.get("services") or {}).get("homeassistant") or {}
+        deployer = _deployer()
+        if ha.get("enabled") and isinstance(ha.get("port"), int) and deployer:
+            env["HA_BASE_URL"] = f"http://{deployer.browsable_address(cfg, 'hub')}:{ha['port']}"
     except Exception:  # noqa: BLE001
         pass
     return {k: v for k, v in env.items() if v}
@@ -6496,6 +6503,7 @@ def _run_apk_job(channel: str):
         # on its first request.
         "-e", f"CHAT_BASE_URL={creds.get('CHAT_BASE_URL', '')}",
         "-e", f"CODE_BASE_URL={creds.get('CODE_BASE_URL', '')}",
+        "-e", f"HA_BASE_URL={creds.get('HA_BASE_URL', '')}",
         APK_IMAGE, channel,
     ]
     _apk_dir()

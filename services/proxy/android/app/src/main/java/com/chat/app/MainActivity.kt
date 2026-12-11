@@ -199,6 +199,30 @@ class MainActivity : FragmentActivity() {
         private const val BASE_URL = BuildConfig.CHAT_BASE_URL + "/"
         private const val HOST = BuildConfig.CHAT_HOST
         private const val CODE_HOST = BuildConfig.CODE_HOST
+        /** The house's Home Assistant (`scheme://host:port`), or "". */
+        private const val HA_ORIGIN = BuildConfig.HA_ORIGIN
+
+        /** Whether [url] is on Home Assistant's own origin; see [sameOrigin]. */
+        fun isHomeAssistant(url: Uri): Boolean = sameOrigin(url.toString(), HA_ORIGIN)
+
+        /**
+         * Scheme, host and port all equal, the port written or implied. An
+         * empty [origin] matches nothing, so a build without one keeps every
+         * other host going to the browser, as before.
+         */
+        fun sameOrigin(url: String, origin: String): Boolean {
+            if (origin.isBlank()) return false
+            return try {
+                val a = java.net.URI(url)
+                val b = java.net.URI(origin)
+                fun port(u: java.net.URI) = if (u.port != -1) u.port
+                                            else if (u.scheme.equals("https", true)) 443 else 80
+                a.scheme.equals(b.scheme, true) && a.host != null &&
+                    a.host.equals(b.host, true) && port(a) == port(b)
+            } catch (e: Exception) {
+                false
+            }
+        }
 
         /**
          * Where a plain launch lands: the chat, asking for a new conversation.
@@ -548,6 +572,7 @@ class MainActivity : FragmentActivity() {
                 // opencode behaves exactly as this did before.
                 if (host.equals(HOST, ignoreCase = true)) return false // load in-app
                 if (CODE_HOST.isNotEmpty() && host.equals(CODE_HOST, ignoreCase = true)) return false
+                if (isHomeAssistant(request.url)) return false  // its own origin, in-app
                 startActivity(Intent(Intent.ACTION_VIEW, request.url))  // off-domain → browser
                 return true
             }

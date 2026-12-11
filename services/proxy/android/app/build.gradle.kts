@@ -77,6 +77,17 @@ android {
                        else codeBaseUrl.substringAfter("://").substringBefore("/")
         buildConfigField("String", "CODE_HOST", "\"$codeHost\"")
 
+        // A third origin the WebView keeps: the house's Home Assistant, so its
+        // card opens inside the app rather than in the phone's browser. Kept by
+        // origin (scheme, host and port), not host alone: it is usually the
+        // hub's LAN address, where every other house-only tile also lives.
+        // Reached over the family's VPN from outside. Optional and empty by
+        // default, which keeps the old behaviour.
+        val haBaseUrl = ((project.findProperty("haBaseUrl") as String?) ?: "").trimEnd('/')
+        val haHost = if (haBaseUrl.isBlank()) ""
+                     else haBaseUrl.substringAfter("://").substringBefore("/").substringBefore(":")
+        buildConfigField("String", "HA_ORIGIN", "\"$haBaseUrl\"")
+
         // And the same host into the network security config, which needs it as
         // a literal: a resource file takes no manifest placeholders. Written
         // here rather than checked in, because a checked-in copy would carry a
@@ -114,6 +125,12 @@ android {
             <certificates src="system" />
             <certificates src="user" />
         </trust-anchors>
+    </domain-config>""") +
+            // Home Assistant on the LAN speaks plain http, which Android
+            // refuses inside an app unless that one host is allowed it.
+            (if (haHost.isBlank() || !haBaseUrl.startsWith("http://")) "" else """
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">$haHost</domain>
     </domain-config>""") +
             "\n</network-security-config>\n"
         )
