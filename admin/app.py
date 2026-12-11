@@ -801,28 +801,6 @@ def household_services(cfg: dict) -> list:
             for c in (cfg.get("custom_services") or [])]
 
 
-def _interpolate_or_blank(deployer, value: str, cfg: dict) -> str:
-    """A tile's href, or nothing if it names something this config has not got.
-
-    A row with a blank link is a household seeing that the plugin is there and
-    that its address cannot be worked out yet. An exception here is a page that
-    will not open, which is strictly worse on the screen somebody would use to
-    fix it.
-    """
-    try:
-        return deployer.interpolate(value, cfg)
-    except Exception:  # noqa: BLE001
-        return ""
-
-
-def _browsable_hub(cfg: dict) -> str:
-    deployer = _deployer()
-    try:
-        return deployer.browsable_address(cfg, "hub")
-    except Exception:  # noqa: BLE001
-        return ((cfg.get("hosts") or {}).get("hub") or {}).get("address", "127.0.0.1")
-
-
 def load_manifest() -> dict:
     """What this package ships, and only that. See `all_services_merged`."""
     return yaml.safe_load(MANIFEST.read_text()) if MANIFEST.exists() else {}
@@ -3618,15 +3596,22 @@ def models_page():
                 first = entry(request.form.get("programmer_primary") or "")
                 second = entry(request.form.get("programmer_secondary") or "")
                 if not first:
+                    # The model picked first was just cleared (or never set).
+                    # Leaving the old entry would name a model that is gone, and
+                    # the next deploy refuses it; what survives goes first.
                     flash(_t_or("admin.models.code_order_bad",
-                                "Not saved: the first one picked has no model. Pick a cloud model "
-                                "or a local one above."), "warn")
-                else:
-                    if second == first:
-                        second = ""
+                                "The first one picked has no model; the other one goes first. "
+                                "Pick a cloud model or a local one above to change it."), "warn")
+                    first, second = second or entry("cloud") or entry("local"), ""
+                if second == first:
+                    second = ""
+                if first:
                     opencode["primary"], opencode["secondary"] = first, second
-                    if opencode.get("fallback"):
-                        opencode["fallback"]["first"] = first == "local"
+                else:
+                    opencode.pop("primary", None)
+                    opencode.pop("secondary", None)
+                if opencode.get("fallback"):
+                    opencode["fallback"]["first"] = first == "local"
 
         # The Speech card: which whisper listens and which audio.cpp package
         # speaks. Both already lived in the config -- `services.faster-whisper
@@ -8849,19 +8834,6 @@ def ollama_save():
     return redirect(url_for("models_page") + "#ollama")
 
 
-@app.post("/models/ollama/apply")
-def ollama_apply():
-    """Ask the host to apply the saved list (ollama_host.py --from-trigger)."""
-    if _config_dir_json("ollama-trigger.json").get("version") != OI.HELPER_VERSION:
-        return jsonify(ok=False, message=_t_or(
-            "admin.models.ollama_trigger_missing",
-            "Not installed on the host yet: run sudo ./home-stack ollama --install-trigger once."))
-    (CONFIG.parent / "ollama-apply.request").write_text(
-        json.dumps({"at": int(time.time()), "by": session.get("user", "")}))
-    return jsonify(ok=True, message=_t_or("admin.models.ollama_apply_sent",
-                                          "Sent to the host. Instances restart one by one."))
-
-
 # ---------------------------------------------------------------------------
 # The local model library (deploy/model_library.py runs it on the host)
 # ---------------------------------------------------------------------------
@@ -9091,7 +9063,6 @@ ROLE_BENCH_KIND = {
     "classifier": "background", "titles": "background",
     "subagent": "longtask", "planner": "planner", "plan_steps": "everyday",
 }
-LOCAL_PICKS = 3
 
 
 def _bench_local_best(views: list[dict]) -> dict[str, list[dict]]:

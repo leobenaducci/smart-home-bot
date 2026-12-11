@@ -310,6 +310,22 @@ check("for a while, with the wait said in words", A._go_out["reset"] == "an hour
 t2 = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:cloud3", "2026-09-02", None, "programmer")
 check("and the next attempt is the local engine", A._opencode_engine(t2, "go on") == "local")
 A._go_out.update(until=0.0, reset="")
+cloud = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:cloud5", "2026-09-02", None, "programmer")
+cloud["force_engine"] = "go"
+t, (err, retry), fake = run([{"type": "text", "delta": "Looking at the"},
+                             {"type": "end", "status": "error",
+                              "message": "Your credit balance is too low to access the Anthropic API."}],
+                            turn=cloud)
+check("out of credit after it said something: still handed over, by name, set apart",
+      retry is True and t.get("escalate") is True and t["text"].endswith("\n\n---\n\n"),
+      (err, retry, t.get("escalate"), t["text"][-30:]))
+A._go_out.update(until=0.0, reset="")
+cloud = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:cloud6", "2026-09-02", None, "programmer")
+cloud["force_engine"] = "go"
+t, (err, retry), fake = run(GOOD, turn=cloud, turn_status=401)
+check("omp-serve refusing us (401) is an error, not the cloud being out",
+      retry is False and not A._go_is_out() and "401" in (err or ""), (err, retry))
+A._go_out.update(until=0.0, reset="")
 A.PROGRAMMER_OMP_ONLY = True
 cloud = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:cloud4", "2026-09-02", None, "programmer")
 cloud["force_engine"] = "go"

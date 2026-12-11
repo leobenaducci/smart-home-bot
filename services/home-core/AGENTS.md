@@ -1547,10 +1547,9 @@ Two things to know before changing this code:
 
 - User-facing strings are Spanish. Sizes/dates use `es` formatting.
 - Secrets come from env vars with safe empty defaults (`SMB_PASSWORD`,
-  `PUSHOVER_*`, `NTFY_BASE_URL`); never hardcode. `.env` is gitignored.
+  `NTFY_BASE_URL`); never hardcode. `.env` is gitignored.
   Exception: `SECRET_KEY`/`DEBUG_API_KEY` have **no** fallback — see Auth model.
-- Notifications: **Pushover** (`send_pushover`, single household key) for general
-  alerts; **ntfy** (`send_ntfy`, per-user) for share notifications.
+- Notifications: **ntfy** (`send_ntfy`, per-user).
 - `local/backup_data/` is a mounted volume — the SQLite DBs there persist across
   deploys; don't commit their contents.
 - Templates other than `files.html`: `index.html` (dashboard), `chat.html`

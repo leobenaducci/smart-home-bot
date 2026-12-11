@@ -4026,15 +4026,18 @@ check("  local first, a cloud model second: the local model takes turns first",
       and D.omp_cloud_model(_pm("local", "opencode/claude-haiku-5-5")) == "")
 check("  without either, the older model + first pair is what applies",
       D.programmer_models({"cloud": {"opencode": {"model": "opencode-go/x"}}}) == {})
+check("  a Zen model with `anthropic` in its name needs no local model",
+      D.programmer_models({"cloud": {"opencode": {"primary": "opencode/anthropic-foo"}}})["cloud"]
+      == "opencode/anthropic-foo")
 _refused = []
-for _p, _s in (("anthropic/a", "opencode/b"), ("local", "local"), ("foo/bar", "local"),
+for _p, _s in (("anthropic/claude-sonnet-5-5:x", "local"), ("anthropic/a", "opencode/b"), ("local", "local"), ("foo/bar", "local"),
                ("", "local"), ("anthropic/a", "anthropic/a")):
     try:
         D.programmer_models(_pm(_p, _s))
     except SystemExit:
         _refused.append((_p, _s))
-check("  two cloud models, two locals, an unknown provider, no primary, a repeat: all refused",
-      len(_refused) == 5, _refused)
+check("  an Anthropic name omp would drop, two cloud models, two locals, an unknown provider, "
+      "no primary, a repeat: all refused", len(_refused) == 6, _refused)
 try:
     D.programmer_models({"cloud": {"opencode": {"primary": "local"}}})
     _nofb = False

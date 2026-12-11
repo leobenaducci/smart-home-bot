@@ -1324,7 +1324,12 @@ def _opencode_restart_remedy(target) -> str:
 # turn. One cloud model and one local model is what the portal's two engines
 # can hold, so two cloud entries are refused here rather than half-working.
 PROGRAMMER_CLOUD_PROVIDERS = ("opencode-go", "opencode", "anthropic")
-PROGRAMMER_ENTRY_RE = re.compile(r"(opencode-go|opencode|anthropic)/[A-Za-z0-9._:/@-]{1,120}")
+# An Anthropic model is the one cloud shape omp runs without a provider block,
+# and omp-serve takes it per turn; the entry check and omp_cloud_model share
+# this so a name that passes one cannot be dropped by the other.
+ANTHROPIC_MODEL_RE = re.compile(r"anthropic/[A-Za-z0-9._-]{1,64}")
+PROGRAMMER_ENTRY_RE = re.compile(r"(opencode-go|opencode)/[A-Za-z0-9._:/@-]{1,120}|"
+                                 + ANTHROPIC_MODEL_RE.pattern)
 
 
 def programmer_models(cfg: dict) -> dict:
@@ -1358,7 +1363,7 @@ def programmer_models(cfg: dict) -> dict:
                          "order")
     local = "local" in entries
     fb = conf.get("fallback")
-    if (local or "anthropic" in "".join(clouds)) and not (isinstance(fb, dict) and fb.get("model")):
+    if (local or any(c.startswith("anthropic/") for c in clouds)) and not (isinstance(fb, dict) and fb.get("model")):
         raise SystemExit("cloud.opencode.primary/secondary need cloud.opencode.fallback.model: "
                          "the local model's settings, which omp-serve is also built from")
     return {"primary": primary, "secondary": secondary, "cloud": clouds[0] if clouds else "",
@@ -1376,7 +1381,7 @@ def omp_cloud_model(cfg: dict) -> str:
     """
     fb = opencode_fallback(cfg)
     model = opencode_model(cfg)
-    if fb and fb.get("harness") == "omp" and re.fullmatch(r"anthropic/[A-Za-z0-9._-]{1,64}", model):
+    if fb and fb.get("harness") == "omp" and ANTHROPIC_MODEL_RE.fullmatch(model):
         return model
     return ""
 

@@ -180,10 +180,6 @@ class LoopAdapter:
             private.PRIVATE_TURN.reset(token)
             # Pictures sent with the turn are not kept past it.
             private.discard_media(kwargs.get("media"))
-            # The loop keeps a lock per session key; this key is never used again.
-            locks = getattr(self._loop, "_session_locks", None)
-            if isinstance(locks, dict):
-                locks.pop(kwargs.get("session_key"), None)
         if watch.failed:
             raise private.PrivateUnavailable("the local model returned an error")
         return result

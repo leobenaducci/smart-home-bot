@@ -176,7 +176,6 @@ if not _SECRET_KEY:
         'Generate one with: python -c "import secrets; print(secrets.token_hex(32))"'
     )
 app.secret_key = _SECRET_KEY
-DEBUG_NANOBOT_URL = None #os.environ.get('DEBUG_NANOBOT_URL')
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['SESSION_COOKIE_SECURE'] = True
@@ -211,26 +210,6 @@ MAX_HISTORY_MSGS = 500
 # broker moved into nanobot; a per-member table nothing consults is a table
 # that is wrong and cannot be noticed.
 ADVANCED_USERS = set()
-
-
-# Pushover configuration
-PUSHOVER_API_KEY = os.environ.get('PUSHOVER_API_KEY', '')
-PUSHOVER_USER_KEY = os.environ.get('PUSHOVER_USER_KEY', '')
-PUSHOVER_ENABLED = bool(PUSHOVER_API_KEY and PUSHOVER_USER_KEY)
-
-
-def send_pushover(message, title=None, priority=0):
-    """Send Pushover notification."""
-    if not PUSHOVER_ENABLED:
-        return False
-    data = {'token': PUSHOVER_API_KEY, 'user': PUSHOVER_USER_KEY, 'message': message, 'priority': priority}
-    if title:
-        data['title'] = title
-    try:
-        resp = requests.post('https://api.pushover.net/1/messages.json', data=data, timeout=5)
-        return resp.ok
-    except Exception:
-        return False
 
 
 # ntfy configuration (per-recipient push, e.g. when a file is shared with you
@@ -511,9 +490,6 @@ def nanobot_base(nanobot_id):
 
 def nanobot_url(nanobot_id):
     return f"{nanobot_base(nanobot_id)}/v1"
-
-def nanobot_webui_url(nanobot_id):
-    return f"http://{NANOBOT_HOST}:{NANOBOT_WEBUI_BASE_PORT + nanobot_id - 1}"
 
 
 # Per-instance shared secret HomeCore presents to a nanobot. Both of nanobot's
@@ -3537,14 +3513,11 @@ def chat_sessions():
 @app.route('/chat/health')
 @api_login_required
 def chat_health():
-    if DEBUG_NANOBOT_URL:
-        base = DEBUG_NANOBOT_URL
-    else:
-        user = find_user(session['user'])
-        nanobot_id = user.get('nanobot_id') if user else None
-        if not nanobot_id:
-            return jsonify(ok=False)
-        base = nanobot_base(nanobot_id)
+    user = find_user(session['user'])
+    nanobot_id = user.get('nanobot_id') if user else None
+    if not nanobot_id:
+        return jsonify(ok=False)
+    base = nanobot_base(nanobot_id)
     try:
         r = requests.get(f"{base}/health", timeout=3)
         return jsonify(ok=r.ok)
@@ -4592,13 +4565,6 @@ _PROXY_SKIP_HEADERS = {'connection', 'keep-alive', 'proxy-authenticate',
                        # arrive upstream as a client-supplied "same-origin"
                        # and pre-satisfy any CSRF check added there later.
                        'sec-fetch-site'}
-
-# The whole upload is buffered here and copied again by requests, on a Pi that
-# also runs five Alfred containers. Statements are a few hundred KB; anything
-# far past that is a mistake or an attack, so refuse it before reading a byte
-# rather than capping uploads app-wide (which would break /files and
-# /chat/upload-doc).
-FINANCE_MAX_UPLOAD_BYTES = int(os.environ.get('FINANCE_MAX_UPLOAD_MB', '32')) * 1024 * 1024
 
 
 # --- Per-user themes ---------------------------------------------------------
@@ -6607,8 +6573,6 @@ def _nanobot_for(username):
     thread with no request and no session, and resolving which container to
     talk to must not be something only the request path knows how to do.
     """
-    if DEBUG_NANOBOT_URL:
-        return f"{DEBUG_NANOBOT_URL}/v1", None
     user = find_user(username)
     nanobot_id = user.get('nanobot_id') if user else None
     if not nanobot_id:
@@ -9791,19 +9755,34 @@ def _turn_omp(turn, base, msg_content, watch, conv, seen_key, model=''):
     def watched(part):
         return watch is not None and watch.tool(part)
 
-    def fail(why, reason):
+    def fail(why, reason, provider=False):
         """The local model failing is `_local_failed`'s business (stopped, and
         Go offered). The cloud model failing is the secondary's business when
         its provider is out (credit gone, key refused, overloaded) and the
-        house has a local model to go on with; otherwise just an error."""
+        house has a local model to go on with; otherwise just an error.
+
+        `provider`: `why` is the provider's own words (omp's `end` frame).
+        Only those are read for "out": omp-serve refusing us with a 401 is our
+        password being wrong, and reading it as the cloud being out would hide
+        that behind an hour of quiet local turns."""
         if model:
             _omp_abort(base, key)
-            if (OPENCODE_FALLBACK and not turn.get('local_tried') and _CLOUD_OUT_RE.search(why or '')):
+            if (provider and OPENCODE_FALLBACK and not turn.get('local_tried')
+                    and _CLOUD_OUT_RE.search(why or '')):
                 long = bool(_CLOUD_OUT_LONG_RE.search(why or ''))
                 _go_out.update(until=time.time() + (3600 if long else 600),
                                reset='an hour' if long else '10 minutes')
                 app.logger.warning('omp: the cloud model is out (%s); the local model takes the turn',
                                    (why or '')[:160])
+                # Even after it said something: the retry loop stops on text
+                # (a repeat would duplicate it), so this asks for the handover
+                # by name, and the local answer follows the partial one, set
+                # apart.
+                turn['escalate'] = True
+                if turn['text']:
+                    with turn['cond']:
+                        turn['text'] += '\n\n---\n\n'
+                    _turn_emit(turn, {'text': '\n\n---\n\n'})
                 return 'The cloud model is out; the local model takes the turn', True
             return f'The Programmer stopped: {why}', False
         return _local_failed(turn, None, why, reason)
@@ -9900,7 +9879,7 @@ def _turn_omp(turn, base, msg_content, watch, conv, seen_key, model=''):
         return 'omp stopped the turn', True
     if status != 'completed':
         detail = str(end.get('message') or 'the turn failed')
-        return fail(f'failed: {detail[:200]}', ('programmer.local_why_error', {}))
+        return fail(f'failed: {detail[:200]}', ('programmer.local_why_error', {}), provider=True)
     if watch:
         turn['last_step_failed'] = watch.errors > 0
     if watch and watch.at_end(turn['text']):
@@ -10363,9 +10342,9 @@ def _turn_worker(turn, api, nanobot_id, msg_content, powerful, profile):
                 turn, api, nanobot_id, msg_content, powerful, profile)
             if error is None or turn['cancelled']:
                 break
-            # The local model failing hands the turn to Go (`_local_failed`):
-            # at once, and even after it said something -- Go's answer follows
-            # its partial one, set apart, and the hint says why.
+            # A cloud model whose provider is out hands the turn to the local
+            # one (`_turn_omp`'s fail): at once, and even after it said
+            # something -- the local answer follows the partial one, set apart.
             if turn.pop('escalate', False) and attempt < TURN_RETRIES:
                 continue
             if not retryable or turn['text'] or attempt == TURN_RETRIES:

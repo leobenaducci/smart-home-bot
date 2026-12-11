@@ -79,11 +79,6 @@ def _rescue(cfg: Any, session_key: str | None = None) -> tuple[str | None, str |
             or (d.model_powerful, d.provider_powerful))
 
 
-def _rescue_model(config: Any = None) -> str | None:
-    cfg = config or RUNTIME.config
-    return _rescue(cfg)[0] if cfg is not None else None
-
-
 def _strong_models(config: Any = None) -> set[str]:
     """Every model a rescue can run on: the powerful sub-agent tier, the
     powerful role and each arm it rotates over. Comparing a run's model with
