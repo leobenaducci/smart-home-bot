@@ -75,11 +75,30 @@ def _resolve(location):
 def get_weather(location=None, units="metric", **kw):
     loc = urllib.parse.quote(_resolve(location).replace(" ", "+"))
     flag = "m" if units != "imperial" else "u"
+    # format=3 plus today's sunrise and sunset, in the place's own time.
+    fmt = "%l:+%c+%t+%7C+sunrise+%S,+sunset+%s"
     r = subprocess.run(
-        ["curl", "-s", f"wttr.in/{loc}?format=3&{flag}"],
+        ["curl", "-s", f"wttr.in/{loc}?format={fmt}&{flag}"],
         capture_output=True, text=True, timeout=15
     )
     return r.stdout.strip() or "unavailable"
+
+def _sun_lines(loc, days):
+    """Sunrise and sunset for each forecast day, local to the place. Asked for
+    with the forecast so nobody has to ask separately (fix request #9). Empty
+    when wttr.in's JSON does not answer: the forecast still stands."""
+    try:
+        r = subprocess.run(["curl", "-s", "--max-time", "12", f"wttr.in/{loc}?format=j1"],
+                           capture_output=True, text=True, timeout=15)
+        rows = json.loads(r.stdout).get("weather") or []
+    except Exception:
+        return ""
+    out = []
+    for w in rows[:days]:
+        a = (w.get("astronomy") or [{}])[0]
+        if a.get("sunrise") and a.get("sunset"):
+            out.append(f"{w.get('date', '')}: sunrise {a['sunrise']}, sunset {a['sunset']}")
+    return ("Sun:\n" + "\n".join(out)) if out else ""
 
 def get_forecast(location=None, days=3, units="metric", **kw):
     loc = urllib.parse.quote(_resolve(location).replace(" ", "+"))
@@ -89,7 +108,9 @@ def get_forecast(location=None, days=3, units="metric", **kw):
         ["curl", "-s", f"wttr.in/{loc}?{d}T&{flag}"],
         capture_output=True, text=True, timeout=15
     )
-    return r.stdout.strip() or "unavailable"
+    text = r.stdout.strip() or "unavailable"
+    sun = _sun_lines(loc, max(d, 1))
+    return f"{text}\n\n{sun}" if sun else text
 
 get_current_weather = get_weather
 get_conditions = get_weather

@@ -360,7 +360,24 @@ async def status(workspace: Workspace, user: str, slug: str) -> dict:
     path = workspace.path_for(user, slug)
     if not (path / ".git").is_dir():
         raise BrokerError(f"{slug} is not checked out yet", status=404)
-    return {"path": str(path), **await _describe(path)}
+    return {"path": str(path), **await _describe(path), **await _branch_lists(path)}
+
+
+async def _branch_lists(path: Path, cap: int = 100) -> dict:
+    """The branches the checkout has, and the remote's as of the last fetch.
+
+    No network: `remote_branches` is what `origin/*` says now, so a branch made
+    since then is missing until `checkout_project` refreshes. That is what lets
+    an agent see that `staging` exists before it asks `switch_branch` for it.
+    """
+    def names(out):
+        return sorted(n for n in out.stdout.split() if n and n != "HEAD")
+    local = await _git(["for-each-ref", "--format=%(refname:short)", "refs/heads"], cwd=path)
+    remote = await _git(["for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin"],
+                        cwd=path)
+    lb, rb = names(local), names(remote)
+    return {"local_branches": lb[:cap], "remote_branches": rb[:cap],
+            **({"branches_truncated": True} if len(lb) > cap or len(rb) > cap else {})}
 
 
 # The branches nobody works on directly. Not a list of names the house happens
@@ -468,6 +485,62 @@ async def branch(workspace: Workspace, user: str, slug: str, name: str,
                 f" from origin/{base}" if base else "")
     return {"action": "switched" if existing.ok else "created",
             **({"base": f"origin/{base}"} if base else {}),
+            "path": str(path), **await _describe(path)}
+
+
+async def switch(workspace: Workspace, user: str, slug: str, name: str,
+                 credential: Credential | None = None) -> dict:
+    """Move the checkout onto a branch that already exists, here or on the remote.
+
+    `branch` makes work branches (always under the house prefix, never a trunk
+    name); this is the other half, for the branches somebody else made --
+    `staging`, `master`, an earlier `alfred/...` -- to read them, update them
+    (`pull`) or carry on from them. It creates nothing: a name neither the
+    checkout nor the remote has is a 404, and the way to start new work is
+    still `branch`.
+
+    It will not move a checkout that has uncommitted changes to tracked files:
+    `git switch` would carry them over or fail half way, and either way the
+    person's work ends up on a branch it was not written for. Untracked files
+    (build output) do not count.
+    """
+    path = _checked_out(workspace, user, slug)
+    name = (name or "").strip()
+    if name.startswith("origin/"):
+        name = name[len("origin/"):]
+    if not _SAFE_BRANCH.match(name) or name == "HEAD":
+        raise BrokerError(f"«{name}» is not a branch name", status=400)
+    dirty = await _git(["status", "--porcelain", "--untracked-files=no"], cwd=path)
+    if dirty.ok and dirty.stdout.strip():
+        raise BrokerError(
+            "the checkout has changes that are not committed; commit them first "
+            "(commit_changes) or ask the person what to do with them, then switch",
+            status=409)
+    local = await _git(["rev-parse", "--verify", "--quiet", f"refs/heads/{name}"], cwd=path)
+    fetched_from_remote = False
+    if local.ok:
+        result = await _git(["switch", name], cwd=path)
+    else:
+        if credential is None:
+            raise BrokerError("switching to a remote branch needs the project's credential",
+                              status=500)
+        with credential as cred:
+            fetched = await _git(
+                [*cred.git_args(), "fetch", "--prune", "origin",
+                 f"+refs/heads/{name}:refs/remotes/origin/{name}"],
+                cwd=path, env_extra=cred.env())
+            if not fetched.ok:
+                err = _scrub(fetched.stderr, cred.secret).strip()
+                if "couldn't find remote ref" in err.lower():
+                    raise BrokerError(f"neither the checkout nor the remote has a branch «{name}»",
+                                      status=404)
+                raise BrokerError(f"git fetch failed: {err[:400]}", status=502)
+        result = await _git(["switch", "--track", "-c", name, f"origin/{name}"], cwd=path)
+        fetched_from_remote = True
+    if not result.ok:
+        raise BrokerError(f"git switch failed: {result.stderr.strip()[:400]}", status=502)
+    logger.info("code-broker: {} switched {} to {}", user, slug, name)
+    return {"action": "switched", **({"from_remote": f"origin/{name}"} if fetched_from_remote else {}),
             "path": str(path), **await _describe(path)}
 
 

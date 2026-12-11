@@ -132,6 +132,9 @@ class LoopAdapter:
     ) -> Any:
         from nanobot.household.routing import resolve_runtime
 
+        if profile == "private":
+            return await self._process_private(content, on_progress=on_progress, **kwargs)
+
         # Only a role the caller asked for is preset. A plain turn is left to
         # the loop, which classifies it like a chat turn and applies the
         # default effort itself (turn_router); presetting it here whenever
@@ -147,3 +150,36 @@ class LoopAdapter:
             extra["on_progress"] = on_progress
             extra["hooks"] = [_UsageHook(on_progress, model)]
         return await self._loop.process_direct(content=content, **kwargs, **extra)
+
+    async def _process_private(self, content: str, *, on_progress: Any = None, **kwargs: Any) -> Any:
+        """A Private-space turn (household.private): its own throwaway
+        session, the local model with no chain, the reduced registry. Raises
+        PrivateUnavailable rather than answering on anything else."""
+        from nanobot.household import private
+        from nanobot.session.manager import SessionPolicy
+
+        watch = private.ErrorWatch()
+        kwargs.pop("hooks", None)
+        token = private.PRIVATE_TURN.set(True)
+        try:
+            runtime = private.runtime(self._loop)  # raises PrivateUnavailable
+            hooks: list[Any] = [watch]
+            if on_progress is not None:
+                hooks.append(_UsageHook(on_progress, runtime.model))
+            result = await self._loop.process_direct(
+                content=content,
+                runtime=runtime,
+                tools=private.tools(self._loop.tools),
+                hooks=hooks,
+                on_progress=on_progress,
+                _run_extra_hooks_for_ephemeral=True,
+                _session_policy=SessionPolicy(persist=False, log_content=False),
+                **kwargs,
+            )
+        finally:
+            private.PRIVATE_TURN.reset(token)
+            # Pictures sent with the turn are not kept past it.
+            private.discard_media(kwargs.get("media"))
+        if watch.failed:
+            raise private.PrivateUnavailable("the local model returned an error")
+        return result

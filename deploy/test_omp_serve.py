@@ -77,6 +77,14 @@ CASES = [
     ("scratch space in /tmp", "bash", {"command": "mktemp -d /tmp/x.XXXX"}, False),
     ("the benchmark's answer key", "bash", {"command": "grep x bench/cases.json"}, True),
     ("a workdir outside", "bash", {"command": "ls", "workdir": "/etc"}, True),
+    ("listing branches behind a cd (measured 2026-12-09)", "bash",
+     {"command": "cd proj && git branch -a"}, False),
+    ("listing branches into a pager", "bash", {"command": "git branch -a | head"}, False),
+    ("listing branches with stderr folded in", "bash", {"command": "git branch -a 2>&1"}, False),
+    ("deleting one behind a listing", "bash", {"command": "git branch -a && git branch -D x"}, True),
+    ("a commit whose message holds a separator", "bash", {"command": 'git commit -m "a && b"'}, True),
+    ("a delete inside a substitution", "bash", {"command": "echo $(git branch -D x)"}, True),
+    ("a branch listing with an extra argument", "bash", {"command": "git branch -a -D x"}, True),
 ]
 if shutil.which("node"):
     driver = SCRATCH / "drive_guard.mts"
@@ -193,6 +201,7 @@ FAKE_LOG = SCRATCH / "fake.log"
 env = {**os.environ, "OMP_SERVE_PORT": str(PORT), "OMP_SERVE_PASSWORD": "pw", "OMP_BIN": str(FAKE),
        "OMP_SERVE_STATE": str(SCRATCH / "state"), "OMP_SERVE_CWD": str(SCRATCH),
        "OMP_MODEL": "home/m", "OMP_IDLE_SECONDS": "3", "FAKE_LOG": str(FAKE_LOG),
+       "OMP_EXTRA_MODELS": "anthropic/claude-haiku-5-5",
        "OMP_REAP_EVERY": "0.5", "CLAUDE_CONFIG_DIR": "/nope",
        # The child gets an allowlist of the environment; FAKE_LOG is named into it.
        "OMP_PASS_ENV": "FAKE_LOG,FAKE_BAD_EXT",
@@ -249,6 +258,17 @@ try:
     call("POST", "/v1/turn", {"key": "conv-b", "text": "other"}, stream=True)
     check("another conversation gets its own", len(FAKE_LOG.read_text().splitlines()) == 2)
 
+    print("\na turn may name the cloud model, and nothing else")
+    call("POST", "/v1/turn", {"key": "conv-cloud", "text": "hi", "model": "anthropic/claude-haiku-5-5"},
+         stream=True)
+    argvc = [json.loads(line)["argv"] for line in FAKE_LOG.read_text().splitlines()][-1]
+    check("its omp runs on the model the turn named", argvc[argvc.index("--model") + 1]
+          == "anthropic/claude-haiku-5-5", argvc)
+    code, body = call("POST", "/v1/turn", {"key": "conv-bad", "text": "hi", "model": "anthropic/other"})
+    check("a model the server was not given is refused", code == 400, (code, body))
+    argvb = [json.loads(line)["argv"] for line in FAKE_LOG.read_text().splitlines()]
+    check("and no omp was started for it", len(argvb) == 3, len(argvb))
+
     print("\nidle processes stop; the conversation resumes")
     time.sleep(4.5)
     code, health = call("GET", "/v1/health")
@@ -302,7 +322,8 @@ print("\na tool at work is not silence; one past the cap is stopped")
 PORT3 = PORT + 1
 server3 = subprocess.Popen([sys.executable, str(ROOT / "deploy/host/omp-serve.py")],
                            env={**env, "OMP_SERVE_PORT": str(PORT3), "OMP_SILENCE_SECONDS": "0.5",
-                                "OMP_TOOL_CAP_SECONDS": "4", "OMP_SERVE_STATE": str(SCRATCH / "state3")},
+                                "OMP_TOOL_CAP_SECONDS": "4", "OMP_SERVE_STATE": str(SCRATCH / "state3"),
+                                "OMP_THINKING": "high"},
                            stderr=open(SCRATCH / "serve3.err", "w"))
 try:
     for _ in range(50):
@@ -319,6 +340,9 @@ try:
     frames = call3("longtool")
     check("a 2.5 s tool under a 0.5 s silence limit runs to its end",
           frames[-1] == {"type": "end", "status": "completed"} or frames[-1].get("status") == "completed", frames[-3:])
+    argv3 = [json.loads(line)["argv"] for line in FAKE_LOG.read_text().splitlines()][-1]
+    check("the level the deployer wrote reaches omp (OMP_THINKING=high)",
+          argv3[argv3.index("--thinking") + 1] == "high", argv3)
     frames = call3("stucktool")
     check("a tool still running past the cap is aborted, saying so",
           frames and frames[-1].get("type") == "end" and frames[-1].get("status") in ("error", "aborted")

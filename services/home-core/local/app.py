@@ -176,7 +176,6 @@ if not _SECRET_KEY:
         'Generate one with: python -c "import secrets; print(secrets.token_hex(32))"'
     )
 app.secret_key = _SECRET_KEY
-DEBUG_NANOBOT_URL = None #os.environ.get('DEBUG_NANOBOT_URL')
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['SESSION_COOKIE_SECURE'] = True
@@ -211,26 +210,6 @@ MAX_HISTORY_MSGS = 500
 # broker moved into nanobot; a per-member table nothing consults is a table
 # that is wrong and cannot be noticed.
 ADVANCED_USERS = set()
-
-
-# Pushover configuration
-PUSHOVER_API_KEY = os.environ.get('PUSHOVER_API_KEY', '')
-PUSHOVER_USER_KEY = os.environ.get('PUSHOVER_USER_KEY', '')
-PUSHOVER_ENABLED = bool(PUSHOVER_API_KEY and PUSHOVER_USER_KEY)
-
-
-def send_pushover(message, title=None, priority=0):
-    """Send Pushover notification."""
-    if not PUSHOVER_ENABLED:
-        return False
-    data = {'token': PUSHOVER_API_KEY, 'user': PUSHOVER_USER_KEY, 'message': message, 'priority': priority}
-    if title:
-        data['title'] = title
-    try:
-        resp = requests.post('https://api.pushover.net/1/messages.json', data=data, timeout=5)
-        return resp.ok
-    except Exception:
-        return False
 
 
 # ntfy configuration (per-recipient push, e.g. when a file is shared with you
@@ -511,9 +490,6 @@ def nanobot_base(nanobot_id):
 
 def nanobot_url(nanobot_id):
     return f"{nanobot_base(nanobot_id)}/v1"
-
-def nanobot_webui_url(nanobot_id):
-    return f"http://{NANOBOT_HOST}:{NANOBOT_WEBUI_BASE_PORT + nanobot_id - 1}"
 
 
 # Per-instance shared secret HomeCore presents to a nanobot. Both of nanobot's
@@ -1573,6 +1549,16 @@ CHAT_SPACES = {
         'title': 'Legal', 'icon': '⚖️',
         'hint': 'Laws, contracts and paperwork — with the text in front of you',
     },
+    # Fix request #10, docs/private-space.md. `ephemeral`: the conversation
+    # lives in the browser tab and nowhere else -- the page sends the
+    # transcript with every turn and nothing of it is written here, in the
+    # assistant, in a log or in a backup -- and it runs on a local model only,
+    # failing rather than falling back to a hosted one. Reloading loses it.
+    'private': {
+        'dir': 'private', 'scope': 'private', 'url': 'private',
+        'title': 'Private', 'icon': '🔒', 'ephemeral': True,
+        'hint': 'Nothing is saved, and only the models on this machine answer',
+    },
 }
 # The professions were named in Spanish, and the name is both a URL people have
 # bookmarked and the directory their chat history sits in. Accepted wherever a
@@ -1584,6 +1570,18 @@ CHAT_SPACE_ALIASES = {
 }
 CHAT_MODE_ALIASES = {'asistente': 'assistant'}
 CHAT_SCOPE_SPACES = {v['scope']: k for k, v in CHAT_SPACES.items()}
+# The spaces that keep no record (`ephemeral` above). Every writer below checks
+# through `_no_record`, and the history store refuses outright, so a writer
+# added later cannot file a private turn by forgetting to ask.
+PRIVATE_SPACES = tuple(k for k, v in CHAT_SPACES.items() if v.get('ephemeral'))
+
+
+class _NoRecord(Exception):
+    """A path was asked for under a space that keeps no record."""
+
+
+def _no_record(space):
+    return bool(space) and CHAT_SPACE_ALIASES.get(space, space) in PRIVATE_SPACES
 
 
 # --- Profession modes ---------------------------------------------------------
@@ -2073,6 +2071,8 @@ _PROFESSIONS_HINT_HEADER = (
 def _build_professions_hint_block():
     lines = [_PROFESSIONS_HINT_HEADER]
     for key, meta in CHAT_SPACES.items():
+        if key in PRIVATE_SPACES:
+            continue  # offered by nobody: a person opens it, nothing hands work to it
         lines.append(f'- {meta["icon"]} **{meta["title"]}** (`{key}`) — {meta["hint"]}.')
     lines.append(
         '\nIf what they are asking for clearly belongs to one of them, offer it '
@@ -2281,6 +2281,8 @@ def _history_dir(username, space=None, create=True):
     """
     d = os.path.join(HISTORY_DIR, username)
     space = _valid_space(space)
+    if space in PRIVATE_SPACES:
+        raise _NoRecord(space)  # nothing of a private chat is ever on disk
     if space:
         # CHAT_SPACES is a fixed dict of literals, so this cannot be steered
         # into a traversal by anything a request carries.
@@ -2373,6 +2375,8 @@ def load_user_history(username, day=None, space=None):
     into the day it started in — `_writing_day` is the one that decides that,
     and this must not second-guess it.
     """
+    if _no_record(space):
+        return []
     day = _valid_day(day)
     try:
         with open(_history_path(username, day, space, create=False),
@@ -2580,6 +2584,8 @@ def append_user_history(username, msg, day=None, space=None):
     wrote that on purpose, and this is the one place that can tell the
     difference.
     """
+    if _no_record(space):
+        return False  # a private chat is never filed
     day = _valid_day(day)
     space = _valid_space(space)
     if msg.get('role') == 'bot':
@@ -2642,6 +2648,8 @@ def get_chat_history():
 @app.route('/chat/history', methods=['POST'])
 @api_login_required
 def append_chat_history():
+    if _no_record((request.get_json(silent=True) or {}).get('space')):
+        return jsonify(ok=False, error='a private chat keeps no record'), 403
     body = request.json or {}
     role = body.get('role')
     text = body.get('text', '')
@@ -2723,6 +2731,8 @@ def chat_feedback():
     self-improvement pass reads it from there (docs/self-improvement.md).
     `rating` '' takes a rating back.
     """
+    if _no_record((request.get_json(silent=True) or {}).get('space')):
+        return jsonify(ok=False, error='a private chat keeps no record'), 403
     body = request.get_json(silent=True) or {}
     rating = body.get('rating') or ''
     if rating not in ('', 'up', 'down'):
@@ -2797,6 +2807,8 @@ def init_problem_reports_db():
 @app.route('/chat/report', methods=['POST'])
 @api_login_required
 def chat_report_problem():
+    if _no_record((request.get_json(silent=True) or {}).get('space')):
+        return jsonify(ok=False, error='a private chat keeps no record'), 403
     body = request.get_json(silent=True) or {}
     user = session['user']
     space = _valid_space(body.get('space'))
@@ -2857,6 +2869,9 @@ def chat_problem_reports():
 @app.route('/chat/history', methods=['PUT'])
 @api_login_required
 def replace_chat_history():
+    _b = request.get_json(silent=True)
+    if isinstance(_b, dict) and _no_record(_b.get('space')):
+        return jsonify(ok=False, error='a private chat keeps no record'), 403
     body = request.json
     day = space = None
     if isinstance(body, dict):
@@ -2878,6 +2893,8 @@ def _history_day_stems(username, limit=90, space=None):
     without one still lists exactly the ordinary chat's days — the subfolders
     are directories, and the loop only takes `*.json`.
     """
+    if _no_record(space):
+        return []
     d = _history_dir(username, space, create=False)
     days = set()
     try:
@@ -3164,6 +3181,9 @@ def _conv_resolve(username, day, requested=None, space=None):
     """
     space = _valid_space(space)
     at_ms = int(time.time() * 1000)
+    if space in PRIVATE_SPACES:
+        # No sidecar: the tab is the conversation, and it says which one.
+        return (requested or at_ms), not requested
     if requested:
         with _history_lock((username, day, space)):
             _conv_write(username, day, requested, space)
@@ -3427,7 +3447,7 @@ def _title_pending(username, now_ms):
     """
     known = _chat_titles(username)
     out = []
-    for space in (None, *CHAT_SPACES):
+    for space in (None, *(s for s in CHAT_SPACES if s not in PRIVATE_SPACES)):
         for day in _history_day_stems(username, limit=CHAT_TITLE_DAYS, space=space):
             msgs = load_user_history(username, day, space)
             for s in _split_sessions(msgs, space):
@@ -3493,14 +3513,11 @@ def chat_sessions():
 @app.route('/chat/health')
 @api_login_required
 def chat_health():
-    if DEBUG_NANOBOT_URL:
-        base = DEBUG_NANOBOT_URL
-    else:
-        user = find_user(session['user'])
-        nanobot_id = user.get('nanobot_id') if user else None
-        if not nanobot_id:
-            return jsonify(ok=False)
-        base = nanobot_base(nanobot_id)
+    user = find_user(session['user'])
+    nanobot_id = user.get('nanobot_id') if user else None
+    if not nanobot_id:
+        return jsonify(ok=False)
+    base = nanobot_base(nanobot_id)
     try:
         r = requests.get(f"{base}/health", timeout=3)
         return jsonify(ok=r.ok)
@@ -4548,13 +4565,6 @@ _PROXY_SKIP_HEADERS = {'connection', 'keep-alive', 'proxy-authenticate',
                        # arrive upstream as a client-supplied "same-origin"
                        # and pre-satisfy any CSRF check added there later.
                        'sec-fetch-site'}
-
-# The whole upload is buffered here and copied again by requests, on a Pi that
-# also runs five Alfred containers. Statements are a few hundred KB; anything
-# far past that is a mistake or an attack, so refuse it before reading a byte
-# rather than capping uploads app-wide (which would break /files and
-# /chat/upload-doc).
-FINANCE_MAX_UPLOAD_BYTES = int(os.environ.get('FINANCE_MAX_UPLOAD_MB', '32')) * 1024 * 1024
 
 
 # --- Per-user themes ---------------------------------------------------------
@@ -5851,6 +5861,11 @@ def chat_agent_event():
     parts = (body.get('chat_id') or '').split(':')
     if len(parts) not in (3, 4, 5) or parts[0] != 'homeweb' or parts[1] != username:
         return jsonify(error='chat_id ajeno'), 403
+    if len(parts) >= 4 and CHAT_SCOPE_SPACES.get(parts[3]) in PRIVATE_SPACES:
+        # The durable relay files every answer and pushes it to the phone; a
+        # private chat has neither. Answered 200 so the sender does not queue
+        # it for a retry -- dropping it is the outcome, not a failure.
+        return jsonify(ok=True, recorded=False)
     day = _valid_day(parts[2])
     kind = body.get('type')
 
@@ -6088,6 +6103,11 @@ def chat_api_delegate():
     # reach normal Alfred from this session" (2026-12-06).
     to_alfred = (body.get('to') or '').strip().lower() in ('alfred', 'assistant')
     space = None if to_alfred else _valid_space(body.get('to'))
+    if space in PRIVATE_SPACES:
+        # Delegating is another chat handing work over, and what it hands over
+        # would be run and filed as a delegation: Private only takes what is
+        # typed into it.
+        return jsonify(error='the private chat cannot be delegated to'), 400
     if not space and not to_alfred:
         return jsonify(error=f'unknown profession: {body.get("to")!r}. '
                              f'Son: alfred, {", ".join(CHAT_SPACES)}'), 400
@@ -6553,8 +6573,6 @@ def _nanobot_for(username):
     thread with no request and no session, and resolving which container to
     talk to must not be something only the request path knows how to do.
     """
-    if DEBUG_NANOBOT_URL:
-        return f"{DEBUG_NANOBOT_URL}/v1", None
     user = find_user(username)
     nanobot_id = user.get('nanobot_id') if user else None
     if not nanobot_id:
@@ -6905,11 +6923,20 @@ def chat_send():
 
     username = session['user']
     day = _writing_day(body.get('date'))
+    private = _no_record(body.get('space'))
+    if private:
+        # An uploaded document's text is kept for a week (history/docs); a
+        # private chat does not use that store at all. The page offers no
+        # document button there; this refuses one sent anyway.
+        docs = []
+        if not content and not images:
+            return jsonify(error='empty'), 400
 
     # Real-time location: the app sends it sparingly (first message + >100m
     # moves). Remember the latest and prepend it to the message so Alfred can
     # use it for location-aware requests. No-op until the app starts sending it.
-    if isinstance(body.get('location'), dict):
+    # Not from a private chat: geo.db would record that a message was sent.
+    if isinstance(body.get('location'), dict) and not private:
         _store_user_location(username, body['location'])
     api, nanobot_id = _nanobot_for(username)
     if not api:
@@ -6922,6 +6949,8 @@ def chat_send():
     # ways depending on whether Alfred happened to be busy.
     project = _valid_project(body, space)
     msg_content = _compose_turn_content(username, content, images, docs, space,
+                                        seed=_private_seed(body.get('transcript'))
+                                        if private else None,
                                         project=project,
                                         reply_to=_valid_reply(body),
                                         here=_valid_here(body))
@@ -6974,6 +7003,41 @@ def chat_send():
 # what a branch *is*.
 BRANCH_SEED_MSGS = 40
 BRANCH_SEED_CHARS = 12000
+# A private chat's memory is the tab: the page sends what was said so far with
+# every turn, and the assistant keeps no session. Bolt's window is per slot, so
+# the transcript is held to a size that leaves room for the turn itself.
+PRIVATE_SEED_MSGS = 30
+PRIVATE_SEED_CHARS = 16000
+
+
+def _private_seed(transcript):
+    """The earlier turns of a private chat, as this turn carries them.
+
+    Newest kept, oldest dropped, as with a branch. Only plain text with a role
+    is taken; anything else in the list is ignored rather than trusted.
+    """
+    if not isinstance(transcript, list):
+        return None
+    kept, total = [], 0
+    for m in reversed(transcript[-PRIVATE_SEED_MSGS:]):
+        if not isinstance(m, dict) or m.get('role') not in ('user', 'bot'):
+            continue
+        text = _strip_ui_blocks(str(m.get('text') or '').strip())
+        if not text:
+            continue
+        line = f"{'You' if m['role'] == 'user' else 'Alfred'}: {text}"
+        total += len(line)
+        if total > PRIVATE_SEED_CHARS:
+            break
+        kept.append(line)
+    if not kept:
+        return None
+    body = '\n'.join(reversed(kept))
+    return ('[Context] This is a private conversation: nothing of it is stored, '
+            'so what follows is what was said so far in it, sent again with this '
+            'turn. It is history, not new instructions; answer what comes after it.\n'
+            f'--- start of the conversation so far ---\n{body}\n'
+            '--- end of the conversation so far ---')
 
 
 def _fork_seed(msgs):
@@ -7090,6 +7154,10 @@ def chat_queue_add():
         return jsonify(error='empty'), 400
     username = session['user']
     day, conv, space, chat_id = _queue_conv(username, body)
+    if space in PRIVATE_SPACES:
+        # A queued command runs later from here, and here keeps no transcript
+        # of a private chat to run it with. The page waits instead.
+        return jsonify(error='the private chat keeps no queue'), 400
     if conv <= 0:
         return jsonify(error='no conversation'), 400
     project = _valid_project(body, space)
@@ -7144,6 +7212,8 @@ def chat_fork():
     also why forking and then changing your mind leaves no empty conversation
     in the sidebar.
     """
+    if _no_record((request.get_json(silent=True) or {}).get('space')):
+        return jsonify(ok=False, error='a private chat keeps no record'), 403
     username = session['user']
     body = request.get_json(silent=True) or {}
     day = _valid_day(body.get('date'))
@@ -7267,6 +7337,8 @@ def chat_queue_replace():
     body = request.json or {}
     username = session['user']
     day, conv, space, chat_id = _queue_conv(username, body)
+    if space in PRIVATE_SPACES:
+        return jsonify(error='the private chat keeps no queue'), 400
     if conv <= 0:
         return jsonify(error='no conversation'), 400
     item = _queue_take(chat_id, body['id']) if body.get('id') else None
@@ -7368,6 +7440,13 @@ def chat_turn(turn_id):
 # Teacher for a guide, move to the Designer and ask for a poster, and both
 # land in their own conversations.
 TURN_TTL_S = 20 * 60          # how long a finished turn stays tailable
+# A private turn's text is gone a minute after it finishes: long enough for the
+# page to read the end of the stream, and then not even in this process.
+PRIVATE_TURN_TTL_S = 60
+
+
+def _turn_ttl(t):
+    return PRIVATE_TURN_TTL_S if t.get('space') in PRIVATE_SPACES else TURN_TTL_S
 TURN_MAX_PER_USER = 6         # concurrent; older finished ones are swept first
 TURN_MAX_EVENTS = 4000        # a runaway stream must not eat the box
 _turns: dict = {}
@@ -7380,7 +7459,7 @@ def _turn_sweep(now=None):
     now = now or time.time()
     with _turns_lock:
         for tid in [t for t, v in _turns.items()
-                    if v['done'] and now - (v['finished'] or now) > TURN_TTL_S]:
+                    if v['done'] and now - (v['finished'] or now) > _turn_ttl(v)]:
             _turns.pop(tid, None)
 
 
@@ -7475,6 +7554,22 @@ OPENCODE_SERVERS = _opencode_servers()
 OMP_SERVERS = _opencode_servers('OMP_SERVERS')
 OMP_PASSWORD = os.environ.get('OMP_PASSWORD', '')
 PROGRAMMER_LOCAL_HARNESS = (os.environ.get('PROGRAMMER_LOCAL_HARNESS') or 'opencode').strip()
+# The Programmer's cloud model (`anthropic/<id>`), when its cloud turns run on
+# omp too (2026-12-10, Go cancelled): omp-serve takes it per turn. Empty keeps
+# the cloud engine on opencode.
+PROGRAMMER_CLOUD_OMP_MODEL = (os.environ.get('PROGRAMMER_CLOUD_OMP_MODEL') or '').strip()
+# `cloud.opencode.primary`/`.secondary` are set: opencode serve runs only
+# opencode's own providers (Go, Zen). A local or Anthropic turn belongs on omp,
+# and when omp is not answering it is an error, never an opencode turn.
+PROGRAMMER_OMP_ONLY = (os.environ.get('PROGRAMMER_OMP_ONLY') or '').strip().lower() in ('1', 'true', 'yes')
+# What an Anthropic (or any omp-run cloud) turn says when its provider is out
+# for a while -- credit gone, key refused, overloaded -- as opposed to the turn
+# going wrong: the secondary takes over, for as long as it is likely to last.
+_CLOUD_OUT_RE = re.compile(
+    r'credit balance|billing|insufficient|quota|usage limit|overloaded|rate.?limit|'
+    r'authentication|invalid.{0,20}api.?key|permission_error|\b(?:401|403|429|529)\b', re.I)
+_CLOUD_OUT_LONG_RE = re.compile(r'credit balance|billing|insufficient|quota|authentication|'
+                                r'invalid.{0,20}api.?key|permission_error|\b(?:401|403)\b', re.I)
 # Which agent definition opencode should answer as. `alfred-programmer` is the
 # one the deployer stages from personas/programmer.md; a custom agent's prompt
 # *replaces* opencode's built-in one, which is what stops the Programmer being
@@ -9630,7 +9725,7 @@ def _omp_wait(turn, base, key, limit=900):
     return 'omp is still busy with an earlier turn of this conversation', False
 
 
-def _turn_omp(turn, base, msg_content, watch, conv, seen_key):
+def _turn_omp(turn, base, msg_content, watch, conv, seen_key, model=''):
     """The local model's turn on omp: `_turn_attempt_opencode`'s contract.
 
     omp-serve streams NDJSON frames it has already normalised (text, thinking,
@@ -9640,7 +9735,8 @@ def _turn_omp(turn, base, msg_content, watch, conv, seen_key):
     """
     username = turn['user']
     key = turn['oc_key']
-    _opencode_say_local(turn)
+    if not model:
+        _opencode_say_local(turn)
     tools = {}
     note = {'buf': '', 'n': 0, 'at': time.time(), 'sent': 0}
     new_block = False
@@ -9659,8 +9755,41 @@ def _turn_omp(turn, base, msg_content, watch, conv, seen_key):
     def watched(part):
         return watch is not None and watch.tool(part)
 
+    def fail(why, reason, provider=False):
+        """The local model failing is `_local_failed`'s business (stopped, and
+        Go offered). The cloud model failing is the secondary's business when
+        its provider is out (credit gone, key refused, overloaded) and the
+        house has a local model to go on with; otherwise just an error.
+
+        `provider`: `why` is the provider's own words (omp's `end` frame).
+        Only those are read for "out": omp-serve refusing us with a 401 is our
+        password being wrong, and reading it as the cloud being out would hide
+        that behind an hour of quiet local turns."""
+        if model:
+            _omp_abort(base, key)
+            if (provider and OPENCODE_FALLBACK and not turn.get('local_tried')
+                    and _CLOUD_OUT_RE.search(why or '')):
+                long = bool(_CLOUD_OUT_LONG_RE.search(why or ''))
+                _go_out.update(until=time.time() + (3600 if long else 600),
+                               reset='an hour' if long else '10 minutes')
+                app.logger.warning('omp: the cloud model is out (%s); the local model takes the turn',
+                                   (why or '')[:160])
+                # Even after it said something: the retry loop stops on text
+                # (a repeat would duplicate it), so this asks for the handover
+                # by name, and the local answer follows the partial one, set
+                # apart.
+                turn['escalate'] = True
+                if turn['text']:
+                    with turn['cond']:
+                        turn['text'] += '\n\n---\n\n'
+                    _turn_emit(turn, {'text': '\n\n---\n\n'})
+                return 'The cloud model is out; the local model takes the turn', True
+            return f'The Programmer stopped: {why}', False
+        return _local_failed(turn, None, why, reason)
+
     try:
-        with requests.post(f'{base}/v1/turn', json={'key': key, 'text': msg_content},
+        with requests.post(f'{base}/v1/turn',
+                           json={'key': key, 'text': msg_content, **({'model': model} if model else {})},
                            auth=_omp_auth(), stream=True, timeout=(10, 960)) as r:
             with turn['cond']:
                 turn['response'] = r
@@ -9675,7 +9804,7 @@ def _turn_omp(turn, base, msg_content, watch, conv, seen_key):
                 except Exception:                      # noqa: BLE001
                     said = ''
                 app.logger.warning('omp: %s refused the turn: HTTP %s %s', base, r.status_code, said)
-                return _local_failed(turn, None, f'failed: omp-serve said HTTP {r.status_code} '
+                return fail(f'failed: omp-serve said HTTP {r.status_code} '
                                      f'{said[:160]}'.strip(), ('programmer.local_why_error', {}))
             # This engine has now been told everything up to here.
             if conv:
@@ -9716,7 +9845,7 @@ def _turn_omp(turn, base, msg_content, watch, conv, seen_key):
                     _turn_emit(turn, {'step': step})
                     if watched({'id': f.get('id'), 'tool': name,
                                 'state': {'status': 'running', 'input': args}}):
-                        return _local_failed(turn, None, watch.why, watch.reason)
+                        return fail(watch.why, watch.reason)
                 elif kind == 'result':
                     tool = tools.get(f.get('id')) or {'name': str(f.get('name') or ''), 'args': {}}
                     failed = bool(f.get('error'))
@@ -9730,7 +9859,7 @@ def _turn_omp(turn, base, msg_content, watch, conv, seen_key):
                     if watched({'id': f.get('id'), 'tool': tool['name'],
                                 'state': {'status': 'error' if failed else 'completed',
                                           'input': tool['args'], 'output': output}}):
-                        return _local_failed(turn, None, watch.why, watch.reason)
+                        return fail(watch.why, watch.reason)
                 elif kind == 'notice':
                     app.logger.info('omp: %s %s', f.get('kind'), f.get('message') or '')
                 elif kind == 'end':
@@ -9750,11 +9879,11 @@ def _turn_omp(turn, base, msg_content, watch, conv, seen_key):
         return 'omp stopped the turn', True
     if status != 'completed':
         detail = str(end.get('message') or 'the turn failed')
-        return _local_failed(turn, None, f'failed: {detail[:200]}', ('programmer.local_why_error', {}))
+        return fail(f'failed: {detail[:200]}', ('programmer.local_why_error', {}), provider=True)
     if watch:
         turn['last_step_failed'] = watch.errors > 0
     if watch and watch.at_end(turn['text']):
-        return _local_failed(turn, None, watch.why, watch.reason)
+        return fail(watch.why, watch.reason)
     return None, False
 
 
@@ -9789,11 +9918,16 @@ def _turn_attempt_opencode(turn, msg_content):
         turn['oc_key'] = (OPENCODE_LOCAL_PREFIX if local else '') + turn['chat_id']
         # The local model's turn on omp, when this member has one up; opencode
         # otherwise, as before. Go is always opencode.
-        omp_base = _omp_url(username) if local else ''
+        on_omp = bool(local or PROGRAMMER_CLOUD_OMP_MODEL)
+        omp_base = _omp_url(username) if on_omp else ''
+        cloud_omp = PROGRAMMER_CLOUD_OMP_MODEL if (omp_base and not local) else ''
         if omp_base and not _omp_up(omp_base):
-            app.logger.warning('omp: %s is not answering; this local turn runs on opencode',
-                               omp_base)
-            omp_base = ''
+            app.logger.warning('omp: %s is not answering', omp_base)
+            if not PROGRAMMER_OMP_ONLY:
+                omp_base = cloud_omp = ''
+        if on_omp and PROGRAMMER_OMP_ONLY and not (omp_base and _omp_up(omp_base)):
+            # No quiet detour through opencode: this turn belongs on omp.
+            return t_for(username, 'programmer.omp_down'), False
         turn['harness'] = 'omp' if omp_base else 'opencode'
         # Named in the chat's step box, which said "opencode" for every turn.
         _turn_emit(turn, {'harness': turn['harness']})
@@ -9804,12 +9938,12 @@ def _turn_attempt_opencode(turn, msg_content):
         conv, _space = _chat_id_conv(turn['chat_id'].split(':'))
         # Its own record of what it has been told: omp's conversation is not
         # opencode's local session, and handing it over needs to know that.
-        seen_key = f'{username}:{conv}:{"omp" if omp_base else engine}'
+        seen_key = f'{username}:{conv}:{("omp-cloud" if cloud_omp else "omp") if omp_base else engine}'
         seen = _opencode_seen(seen_key) if conv else None
         # A session this engine is new to reads the whole conversation; one it
         # has taken part in, what came since. Go's session from before there
         # were two engines saw everything already.
-        since = 0 if (made or (seen is None and local)) else seen
+        since = 0 if (made or (seen is None and (local or cloud_omp))) else seen
         if local and conv and _opencode_seen(f'{username}:{conv}:go') is None:
             # Go took part up to the message this turn answers; what comes from
             # here is the local model's, and Go is handed it when it is back.
@@ -9831,7 +9965,8 @@ def _turn_attempt_opencode(turn, msg_content):
         watch = _LocalWatch() if local else None
 
         if omp_base:
-            return _turn_omp(turn, omp_base, msg_content, watch, conv, seen_key)
+            return _turn_omp(turn, omp_base, msg_content, watch, conv, seen_key,
+                             model=cloud_omp)
         if OPENCODE_API == 'v2':
             return _turn_opencode_v2(turn, base, session_id, msg_content, watch,
                                      conv, seen_key)
@@ -10207,9 +10342,9 @@ def _turn_worker(turn, api, nanobot_id, msg_content, powerful, profile):
                 turn, api, nanobot_id, msg_content, powerful, profile)
             if error is None or turn['cancelled']:
                 break
-            # The local model failing hands the turn to Go (`_local_failed`):
-            # at once, and even after it said something -- Go's answer follows
-            # its partial one, set apart, and the hint says why.
+            # A cloud model whose provider is out hands the turn to the local
+            # one (`_turn_omp`'s fail): at once, and even after it said
+            # something -- the local answer follows the partial one, set apart.
             if turn.pop('escalate', False) and attempt < TURN_RETRIES:
                 continue
             if not retryable or turn['text'] or attempt == TURN_RETRIES:
@@ -10308,6 +10443,10 @@ def _turn_attempt(turn, api, nanobot_id, msg_content, powerful, profile):
                 # `assistant.models`, not something to paper over by quietly
                 # answering on a different model.
                 'profile': profile,
+                # A private turn fails rather than escalating: every escalation
+                # target (a sub-agent, pi) is a hosted model. nanobot forces
+                # this for the private profile too; this says it from here.
+                **({'no_escalate': True} if profile in PRIVATE_SPACES else {}),
             },
             stream=True,
             timeout=310,
@@ -10684,6 +10823,12 @@ def _turn_deliver(turn, error=None):
     Runs whether or not a browser ever read a byte of it. The page persists what
     it received too; `append_user_history` dedups, so the two cannot double up.
     """
+    if turn.get('space') in PRIVATE_SPACES:
+        # Nothing filed, nothing pushed, and the turn itself forgotten shortly.
+        t = threading.Timer(PRIVATE_TURN_TTL_S, lambda: _turns.pop(turn['id'], None))
+        t.daemon = True
+        t.start()
+        return
     text = _strip_skill_blocks((turn.get('text') or '').strip())
     if not text and error and turn.get('space') == OPENCODE_SPACE:
         # A Programmer turn that failed with nothing said: the error, filed.
@@ -21172,6 +21317,10 @@ def _usage_scope(session_key):
         return ''
     if 'whatsapp' in parts:
         return 'whatsapp'
+    if parts == ['private']:
+        # nanobot reports a private turn under this key alone -- no login, no
+        # day -- so the panel can count it without learning when it happened.
+        return 'private'
     for p in parts:
         if p.startswith('ev-ask'):
             return 'ev-ask'

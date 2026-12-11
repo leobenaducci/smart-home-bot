@@ -727,7 +727,15 @@ def code_model_choices(catalogue: dict) -> list[dict]:
         groups.append({"key": "zen", "models": [
             {"id": f"opencode/{m['id']}", "label": m["id"],
              "context": m.get("context")} for m in zen]})
+    # Anthropic's own API (a key of the household's, per token or credit). The
+    # Programmer runs it on omp, not opencode -- deploy.py programmer_models.
+    groups.append({"key": "anthropic", "models": [
+        {"id": f"anthropic/{m}", "label": m, "context": None}
+        for m in ANTHROPIC_PROGRAMMER_MODELS]})
     return groups
+
+
+ANTHROPIC_PROGRAMMER_MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")
 
 
 def is_go_model(value: str) -> bool:

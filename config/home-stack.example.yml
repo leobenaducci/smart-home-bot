@@ -1278,6 +1278,15 @@ cloud:
       # red, its server down) or the person taps "Retry on OpenCode Go". Go
       # also takes a turn while the Studio is rendering, rather than wait.
       first: false
+      # true: loaded whenever the Studio's card is free, so a turn does not
+      # wait for the load; anything else that wants the card stops it first.
+      keep_loaded: false
+      # Strata only: which measured pin serves it (0.2.24, the Coder's; 0.2.28,
+      # Qwen4's), int8 KV for a long window on a 12 GB card, and engine settings
+      # (as cloud.everyday_local.strata_set). Unset: 0.2.24 and the defaults.
+      # strata: "0.2.28"
+      # kv: int8
+      # strata_set: prompt-cache-every=4096 prompt-cache-tail=1 prompt-cache=16
       gpu: 1
       # The window. A conversation that began on Go can already be longer than
       # 64k -- give it the model's own maximum when the card holds it

@@ -668,6 +668,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     #log-text::-webkit-scrollbar-thumb { background:#d8ccb4; border-radius:4px; }
 
     /* ── Files panel ── */
+    .private-banner { margin:8px 16px 0; padding:8px 12px; border:1px solid var(--line); border-radius:10px; background:var(--paper); font-size:.9em; }
     #files-panel {
       display:none; position:absolute; inset:0; z-index:50;
       background:var(--plaster);
@@ -1422,7 +1423,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
   </a>
   {% endfor %}
 {% endmacro %}
-      <button id="report-btn" type="button" title="{{ t('chat.report.hint') }}" aria-haspopup="dialog">⚑ <span class="report-label">{{ t('chat.report.button') }}</span></button>
+      {% if space != 'private' %}<button id="report-btn" type="button" title="{{ t('chat.report.hint') }}" aria-haspopup="dialog">⚑ <span class="report-label">{{ t('chat.report.button') }}</span></button>
       <dialog id="report-dlg" aria-labelledby="report-title">
         <form id="report-form" method="dialog">
           <h2 id="report-title">{{ t('chat.report.title') }}</h2>
@@ -1434,7 +1435,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
             <button type="submit" id="report-send">{{ t('chat.report.send') }}</button>
           </div>
         </form>
-      </dialog>
+      </dialog>{% endif %}
       <div class="apps-menu">
         <button id="apps-btn" title="Apps" aria-haspopup="true" aria-expanded="false">▦ {{ t('nav.apps') }}</button>
         <div id="apps-dropdown" class="apps-dropdown" role="menu">
@@ -1625,6 +1626,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
       <div class="sa-spinner"></div>
       <div class="sa-text">Alfred is working in the background: <span class="sa-tasks" id="sa-task-list"></span></div>
     </div>
+    {% if space == 'private' %}<div class="private-banner" role="note">🔒 {{ t('chat.private_banner') }}</div>{% endif %}
     <div id="messages"></div>
     <!-- What Alfred is doing and what is waiting behind it. Sits below the
          conversation and above the box, because it is about what happens next
@@ -1660,7 +1662,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
       <!-- Documents are read server-side (/chat/upload-doc) and reach Alfred as
            text; images take the separate vision path. The old .doc/.xls binary
            formats are deliberately absent — see _extract_document_text. -->
-      <input type="file" id="file-input" accept="image/*,.pdf,.docx,.xlsx,.txt,.md,.csv" multiple hidden>
+      <input type="file" id="file-input" accept="{% if space == 'private' %}image/*{% else %}image/*,.pdf,.docx,.xlsx,.txt,.md,.csv{% endif %}" multiple hidden>
 
       <button class="tool-btn" id="camera-btn" title="Camera" aria-label="Open the camera">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>
@@ -2068,6 +2070,24 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
   const perfBtn       = document.getElementById('perf-btn');
 
   let pendingImages = [], nextId = 0, busy = false;
+  /* `busy` is the conversation on screen, not the page. It used to be the
+     page: start a turn in one conversation, press «+ New» while it runs, and
+     what was typed in the new one was queued behind the first -- in a
+     conversation it had nothing to do with -- even though the server runs two
+     conversations side by side. `viewTurn` names the turn the view holds;
+     leaving its conversation lets go of it (`releaseView`), and the turn goes
+     on in the background, filing its own answer where it was asked. A turn
+     only clears `busy` if the view still holds it. */
+  let viewTurn = 0, nextViewTurn = 0;
+  function holdView() { viewTurn = ++nextViewTurn; return viewTurn; }
+  function releaseView() {
+    if (!busy) return;
+    // Forget it was attached, so coming back to that conversation while it is
+    // still running tails it again instead of showing nothing.
+    if (currentTurnId) delete attachedTurns[currentTurnId];
+    busy = false; currentTurnId = null; viewTurn = 0;
+    renderQueue();
+  }
   var lastMsgDay = null;
 
   /* ── History storage ── */
@@ -2097,6 +2117,10 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
      that touches history or the stream has to name it — a request that forgets
      lands in the ordinary chat, which is exactly the mixing we just removed. */
   const SPACE = '{{ space }}';
+  /* The private chat (docs/private-space.md): the conversation lives in this
+     tab and nowhere else. Nothing is filed, each turn carries what was said so
+     far, and reloading clears it. */
+  const PRIVATE = SPACE === 'private';
 /* From the server, not a name compared here: this page checked for
    `programador`, which is what the space was called before it was renamed,
    so the selector never loaded. `PROJECT_SPACES` decides. */
@@ -2334,6 +2358,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       allMsgs.push(msg);
       if (allMsgs.length > MAX_MSGS) allMsgs = allMsgs.slice(-MAX_MSGS);
     }
+    if (PRIVATE) return;   // the tab is the only copy
     fetch('/chat/history', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN },
@@ -2762,6 +2787,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
   async function openSessionEntry(s) {
     if (s.id === curSessionId && messagesEl.children.length) { closeSidebarMobile(); return; }
     var epoch = ++viewEpoch;
+    releaseView();       // the turn on screen goes on in its own conversation
     curDay = s.date;
     curSessionId = s.id;
     dayView = false;     // one conversation, not the day it came from
@@ -2882,6 +2908,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
      where a prefill may already be staged, and the button clears it itself. */
   function startNewChat(project) {
     viewEpoch++;         // anything already reading history is now out of date
+    releaseView();       // a turn still running elsewhere carries on without this view
     curDay = TODAY;
     curSessionId = curDay + ':' + Date.now();
     freshChat = true;
@@ -4454,6 +4481,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     timeSpan.appendChild(bar);
   }
   function feedbackBar(div, timeSpan, textSpan, ts, saved) {
+    if (PRIVATE) return null;   // a rating is filed on the answer; nothing is filed here
     var bar = document.createElement('span'); bar.className = 'fb';
     var state = { rating: (saved && saved.rating) || '' };
     function btn(kind, glyph) {
@@ -5047,6 +5075,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
   async function tailTurn(t) {
     if (busy) return;
     busy = true; currentTurnId = t.id; renderQueue();
+    var held = holdView();
     var ref = addMessage('', 'bot');
     ref.div.classList.add('streaming');
     try {
@@ -5067,7 +5096,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       ref.div.remove();
     } finally {
       ref.div.classList.remove('streaming');
-      busy = false; currentTurnId = null;
+      if (viewTurn === held) { busy = false; currentTurnId = null; viewTurn = 0; }
       pumpQueue();                        // and what the queue does next
       resumeTurns();                      // another may have been queued behind it
     }
@@ -5318,7 +5347,12 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     // `busy` is no longer a lock on the box. What you type while Alfred is
     // working joins the queue and runs when he is done — which is the whole
     // point, and the reason the input is never disabled below.
-    if (busy) return enqueue();
+    if (busy) {
+      // A queued message runs later, from the server, without this tab's
+      // transcript -- and a private chat has no other memory. So it waits.
+      if (PRIVATE) { addHint({{ t('chat.private_wait')|tojson }}); return; }
+      return enqueue();
+    }
     var content = inputEl.value.trim();
     var images = pendingImages.map(function(p){return p.dataUrl;});
     // Sending now would clear the bar and silently drop a document still being
@@ -5336,6 +5370,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     }
 
     busy = true; inputEl.value = ''; autoResize(); renderQueue();
+    var held = holdView();
     clearReply();
     var sentImages = images.slice(); pendingImages = [];
     pendingDocs = []; attachBar.innerHTML = '';
@@ -5399,6 +5434,14 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       var payload = {content:content, images:sentImages, date:curDay,
                      conv: convStart(), space: SPACE,
                      documents: docs.map(function(d){ return d.docId; })};
+      if (PRIVATE) {
+        // What was said before this message: the server keeps none of it.
+        var earlier = allMsgs.slice();
+        var last = earlier[earlier.length - 1];
+        if (last && last.role === 'user' && last.text === content) earlier.pop();
+        payload.transcript = earlier.map(function(m) { return { role: m.role, text: m.text }; });
+        payload.documents = [];
+      }
       var proj = activeProject();
       if (proj) payload.project = proj;
       if (REPLY) payload.reply_to = REPLY;
@@ -5414,7 +5457,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       if (!resp.ok) {
         ref.textSpan.textContent = 'Could not connect to the server.';
       } else {
-        if (resp.headers.get('X-Turn-Id')) {
+        if (resp.headers.get('X-Turn-Id') && viewTurn === held) {
           currentTurnId = resp.headers.get('X-Turn-Id');
           attachedTurns[currentTurnId] = true;
           renderQueue();          // «Detener» has something to aim at now
@@ -5440,7 +5483,9 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       ref.textSpan.textContent = 'Connection error.';
     } finally {
       ref.div.classList.remove('streaming');
-      busy = false; currentTurnId = null; inputEl.focus();
+      // Only if this view still holds the turn: after «+ New» the view
+      // belongs to another conversation, which may have its own turn running.
+      if (viewTurn === held) { busy = false; currentTurnId = null; viewTurn = 0; inputEl.focus(); }
       // Whatever is next in this conversation was started by the server the
       // moment this turn ended; this is the page finding out about it.
       pumpQueue();

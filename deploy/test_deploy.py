@@ -95,6 +95,9 @@ check("their own language is used, not the site's",
 # OpenCode Zen while the cameras are read by a model on your own GPU.
 print("\na model says which provider it wants")
 check("a bare name is OpenCode Zen", D.split_model("kimi-k3") == ("kimi-k3", "custom"))
+check("`anthropic:` is Anthropic's own API, not Zen, and needs ANTHROPIC_API_KEY",
+      D.split_model("anthropic:claude-haiku-5-5") == ("claude-haiku-5-5", "anthropic")
+      and "ANTHROPIC_API_KEY" in D.PROVIDER_REQUIREMENT["anthropic"])
 check("`ollama:` is your own box",
       D.split_model("ollama:qwen3-vl:8b") == ("qwen3-vl:8b", "ollama"),
       D.split_model("ollama:qwen3-vl:8b"))
@@ -1490,6 +1493,9 @@ _every = {"everyday": "together:E", "powerful": "together:P",
           "subagent": "together:S",
           "vision": "ollama:v", "fallback": "together:F"}
 _every.update({role: f"together:{role}" for role in (_base.get("modelProfiles") or {})})
+# Private runs on this machine or not at all (docs/private-space.md): the one
+# profession a hosted model is refused for, so it moves to a local one here.
+_every["private"] = "ollama:private"
 _after = _json.loads(D.apply_model_choices(
     (D.ROOT / "services/nanobot/config/config.json").read_text(encoding="utf-8"),
     {"assistant": {"models": _every}}))["agents"]["defaults"]
@@ -1506,6 +1512,25 @@ for _field in ("provider", "providerPowerful", "subagentProvider"):
 _left = sorted(r for r, m in (_after.get("modelProfiles") or {}).items() if m != r)
 check("  every profession the config declares moved too", not _left,
       f"{_left} kept the shipped model -- they are unsettable from the site config")
+
+print("\nthe private chat runs on this machine or the deploy refuses")
+for _hosted in ("together:x", "ollama-cloud:gemma4:31b", "gpt-5.6-luna", "openai-compatible:x"):
+    try:
+        D.apply_model_choices(
+            (D.ROOT / "services/nanobot/config/config.json").read_text(encoding="utf-8"),
+            {"assistant": {"models": {"private": _hosted}}})
+        check(f"  {_hosted} refused for private", False, "written")
+    except SystemExit as _e:
+        check(f"  {_hosted} refused for private", "not a model on this machine" in str(_e), _e)
+for _local, _prov in (("ollama:gemma4:e4b", "ollama"), ("ollama-vision:qwen3-vl:8b", "ollama_vision")):
+    _p = _json.loads(D.apply_model_choices(
+        (D.ROOT / "services/nanobot/config/config.json").read_text(encoding="utf-8"),
+        {"assistant": {"models": {"private": _local}}}))["agents"]["defaults"]
+    check(f"  {_local} accepted, on {_prov}",
+          _p["providerProfiles"].get("private") == _prov, _p["providerProfiles"].get("private"))
+_shipped = _json.loads((D.ROOT / "services/nanobot/config/config.json").read_text(encoding="utf-8"))
+check("  with none set, the shipped config names no private model (the turn refuses)",
+      _shipped["agents"]["defaults"]["modelProfiles"].get("private") == "")
 
 # Driven by the file, so a profession added there needs no edit here, and the
 # instance that declares none gets none written into it.
@@ -3915,9 +3940,11 @@ check("  and the config file it writes carries no credentials",
 print("\nthe Programmer's local fallback, for when OpenCode Go is out")
 _fb = D.opencode_fallback({"cloud": {"opencode": {"fallback": {"model": "ornith:9b"}}}})
 check("  a model name is enough: the Studio's card, a 64k window, llama.cpp, loopback only",
-      _fb == {"model": "ornith:9b", "gpu": 1, "context": 65536, "first": False,
-              "engine": "llamacpp", "lan": "off", "harness": "opencode",
+      _fb == {"model": "ornith:9b", "gpu": 1, "context": 65536, "first": False, "keep_loaded": False,
+              "engine": "llamacpp", "strata": "0.2.24", "kv": "", "strata_set": "", "drafting": "",
+              "family": "", "build": "", "lan": "off", "harness": "opencode",
               "omp_bin": "~/.local/bin/omp", "omp_compact_at": 40960,
+              "omp_thinking": "off", "omp_sampling": {},
               "provider": "home", "port": 11460, "backend": 11461, "lan_port": 11462}, _fb)
 
 print("\nthe local model's turns on omp (2026-11-28)")
@@ -3927,7 +3954,11 @@ _ofb = D.opencode_fallback(_omp_cfg)
 check("  omp compacts at 160k of a 256k window unless told otherwise",
       _ofb["harness"] == "omp" and _ofb["omp_compact_at"] == 160000, _ofb)
 for _bad_h in ({"harness": "pi"}, {"harness": "omp", "omp_bin": "omp; rm -rf ~"},
-               {"harness": "omp", "omp_compact_at": 300000}):
+               {"harness": "omp", "omp_compact_at": 300000},
+               {"harness": "omp", "omp_thinking": "max"},
+               {"harness": "omp", "omp_sampling": {"seed": 1}},
+               {"harness": "omp", "omp_sampling": {"presence_penalty": -1}},
+               {"harness": "omp", "omp_sampling": {"reasoning_budget_tokens": 81.5}}):
     try:
         D.opencode_fallback({"cloud": {"opencode": {"fallback": {"model": "ornith:9b", **_bad_h}}}})
         check(f"  refused: {_bad_h}", False)
@@ -3941,6 +3972,18 @@ check("  and thinking off reaches the template (qwen-chat-template)",
       _models["compat"]["thinkingFormat"] == "qwen-chat-template", _models["compat"])
 check("  the model is named without a slash, which --model would split on",
       "/" not in _models["models"][0]["id"] and _models["models"][0]["contextWindow"] == 262144)
+check("  thinking off by default: no level, no template effort, nothing added to requests",
+      "thinking" not in _models["models"][0] and "qwenTemplateReasoningEffort" not in _models["compat"]
+      and "extraBody" not in _models["compat"], _models)
+_on = D.opencode_fallback({"cloud": {"opencode": {"fallback": {
+    "model": "ornith:9b", "context": 262144, "harness": "omp", "omp_thinking": "high",
+    "omp_sampling": {"presence_penalty": 1.0, "reasoning_budget_tokens": 8192}}}}})
+_onm = json.loads(D.build_omp_models(_on))["providers"]["home"]
+check("  thinking on: the level as the template's word, with the loop guards on every request",
+      _onm["models"][0]["thinking"] == {"mode": "effort", "efforts": ["low", "high", "xhigh"],
+                                         "defaultLevel": "high"}
+      and _onm["compat"]["qwenTemplateReasoningEffort"] is True
+      and _onm["compat"]["extraBody"] == {"presence_penalty": 1.0, "reasoning_budget_tokens": 8192}, _onm)
 _set = json.loads(D.build_omp_settings(_ofb))
 check("  config.yml: compaction at the threshold, MCP tools top-level, no update checks",
       _set["compaction"]["thresholdTokens"] == 160000 and _set["tools"]["xdev"] is False
@@ -3961,6 +4004,46 @@ check("  installing past the distribution's refusal is refused by both",
       D.PROGRAMMER_BASH_RULES.get("*--break-system-packages*") == "deny")
 check("  a household on opencode gets no omp-serve",
       D.omp_servers({"cloud": {"opencode": {"enabled": True, "fallback": {"model": "x:1"}}}}) == {})
+_cc = lambda model, harness: {"cloud": {"opencode": {"enabled": True, "model": model, "fallback": {
+    "model": "ornith:9b", "harness": harness}}}}
+check("  an Anthropic Programmer model runs its cloud turns on omp when the harness is omp",
+      D.omp_cloud_model(_cc("anthropic/claude-haiku-5-5", "omp")) == "anthropic/claude-haiku-5-5")
+check("  and not on the opencode harness, nor for a model omp would need a provider block for",
+      D.omp_cloud_model(_cc("anthropic/claude-haiku-5-5", "opencode")) == ""
+      and D.omp_cloud_model(_cc("opencode-go/kimi-k2.7-code", "omp")) == ""
+      and D.omp_cloud_model(_cc("anthropic/x; rm -rf /", "omp")) == "")
+_pm = lambda p, sec, **k: {"cloud": {"opencode": {"enabled": True, "model": "opencode-go/x",
+      "primary": p, "secondary": sec, "fallback": {"model": "ornith:9b", **k}}}}
+_m = D.programmer_models(_pm("anthropic/claude-haiku-5-5", "local"))
+check("  primary anthropic, secondary local: Anthropic first, on omp, the local model second",
+      _m["cloud"] == "anthropic/claude-haiku-5-5" and _m["local"] and not _m["first"]
+      and D.opencode_model(_pm("anthropic/claude-haiku-5-5", "local")) == "anthropic/claude-haiku-5-5"
+      and D.opencode_fallback(_pm("anthropic/claude-haiku-5-5", "local"))["harness"] == "omp"
+      and D.omp_cloud_model(_pm("anthropic/claude-haiku-5-5", "local")) == "anthropic/claude-haiku-5-5"
+      and D.programmer_omp_only(_pm("anthropic/claude-haiku-5-5", "local")), _m)
+check("  local first, a cloud model second: the local model takes turns first",
+      D.opencode_fallback(_pm("local", "opencode/claude-haiku-5-5"))["first"] is True
+      and D.omp_cloud_model(_pm("local", "opencode/claude-haiku-5-5")) == "")
+check("  without either, the older model + first pair is what applies",
+      D.programmer_models({"cloud": {"opencode": {"model": "opencode-go/x"}}}) == {})
+check("  a Zen model with `anthropic` in its name needs no local model",
+      D.programmer_models({"cloud": {"opencode": {"primary": "opencode/anthropic-foo"}}})["cloud"]
+      == "opencode/anthropic-foo")
+_refused = []
+for _p, _s in (("anthropic/claude-sonnet-5-5:x", "local"), ("anthropic/a", "opencode/b"), ("local", "local"), ("foo/bar", "local"),
+               ("", "local"), ("anthropic/a", "anthropic/a")):
+    try:
+        D.programmer_models(_pm(_p, _s))
+    except SystemExit:
+        _refused.append((_p, _s))
+check("  an Anthropic name omp would drop, two cloud models, two locals, an unknown provider, "
+      "no primary, a repeat: all refused", len(_refused) == 6, _refused)
+try:
+    D.programmer_models({"cloud": {"opencode": {"primary": "local"}}})
+    _nofb = False
+except SystemExit:
+    _nofb = True
+check("  `local` with no local model configured is refused", _nofb)
 _gguf = "/var/lib/home-stack/models/hf/a/b/IQ1_M/m-00001-of-00002.gguf"
 check("  Strata serves a .gguf",
       D.opencode_fallback({"cloud": {"opencode": {"fallback": {
@@ -4220,9 +4303,97 @@ D.write_programmer_local(_t, {}, "/scratch/cfg", {}, {}, _Out())
 check("  without a fallback each unit is disabled and stopped on its own",
       len(_t.cmds) == 1 and 'disable "$u"' in _t.cmds[0] and 'stop "$u"' in _t.cmds[0]
       and "--now" not in _t.cmds[0], _t.cmds)
+# keep_loaded: the model stays up while the Studio's card is free.
+check("  keep_loaded is off unless asked for, and refuses what is not true or false",
+      D.opencode_fallback({"cloud": {"opencode": {"fallback": {"model": "o:9b"}}}})["keep_loaded"] is False)
+try:
+    D.opencode_fallback({"cloud": {"opencode": {"fallback": {"model": "o:9b", "keep_loaded": "yes"}}}})
+    check("  (a string is refused)", False)
+except SystemExit:
+    check("  (a string is refused)", True)
+
+
+def _warm(fb_conf, studio=True):
+    t, o = _RecordingTarget(), _Out()
+    cfg = {"paths": {"state": "/scratch/state"}, "cloud": {"opencode": {"fallback": fb_conf}},
+           **({"services": {"home-studio": {"enabled": True}}, "dns": {"studio": "studio.lan"}}
+              if studio else {})}
+    D.write_programmer_local(t, cfg, "/scratch/cfg", D.opencode_fallback(cfg),
+                             {"PROXY_SHARED_SECRET": "s"}, o)
+    return t, o
+
+
+_t, _o = _warm(dict(_strata, keep_loaded=True))
+_env = _t.files.get("/scratch/cfg/home-stack/programmer-local-warm.env", "")
+check("  on, the loop drives the keep unit and does not count the Programmer's own reservation",
+      "UNIT=programmer-local-keep.service" in _env and "IGNORE_HOLDERS=Programmer" in _env
+      and "MODEL_UNIT=programmer-local.service" in _env and "STUDIO_URL=http://studio.lan:21035" in _env
+      and "push /scratch/cfg/home-stack/everyday-local.py" in _t.cmds
+      and any("programmer-local-warm.service" in c and "enable" in c and "disable" not in c
+              for c in _t.cmds), _t.cmds)
+_t, _o = _warm(dict(_strata))
+check("  off, the loop is disabled and the keep unit stopped: the model loads on demand again",
+      any("disable --now programmer-local-warm.service" in c and "stop programmer-local-keep.service" in c
+          for c in _t.cmds)
+      and "/scratch/cfg/home-stack/programmer-local-warm.env" not in _t.files, _t.cmds)
+_t, _o = _warm(dict(_strata, keep_loaded=True), studio=False)
+check("  without a Studio nobody can say the card is free: off, and said",
+      any("disable --now programmer-local-warm.service" in c for c in _t.cmds)
+      and any(k == "warn" and "keep_loaded" in m for k, m in _o.said), _o.said)
+_keep = (D.ROOT / "deploy/host/programmer-local-keep.service").read_text()
+check("  the keep unit needs the model, so starting it loads the model through its reservation",
+      "Requires=programmer-local.service" in _keep and "After=programmer-local.service" in _keep)
 check("  the reservation needs the model, so starting it loads the model",
       "Requires=programmer-local.service" in (D.ROOT / "deploy/host/programmer-local-hold.service").read_text())
 _sh = (D.ROOT / "deploy/host/programmer-local.sh").read_text()
+# Strata's pin and engine settings, for a model measured on another version.
+_q4 = D.opencode_fallback({"cloud": {"opencode": {"fallback": {
+    "model": _gguf, "engine": "strata", "strata": "0.2.28", "kv": "int8",
+    "strata_set": "prompt-cache-every=4096 prompt-cache-tail=1"}}}})
+check("  a fallback may pick a measured Strata pin, int8 KV and engine settings",
+      _q4["strata"] == "0.2.28" and _q4["kv"] == "int8" and "prompt-cache-tail=1" in _q4["strata_set"], _q4)
+for _bad in ({"strata": "0.3.0"}, {"kv": "fp8"}, {"strata_set": "x; rm -rf /"}):
+    try:
+        D.opencode_fallback({"cloud": {"opencode": {"fallback": {"model": _gguf, "engine": "strata", **_bad}}}})
+        check(f"  refuses {_bad}", False)
+    except SystemExit:
+        check(f"  refuses {_bad}", True)
+_g = D.opencode_fallback({"cloud": {"opencode": {"fallback": {
+    "model": "/var/lib/home-stack/models/hf/qwen4-gguf/ISTA-IQ3_XXS/"
+             "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+    "engine": "strata", "strata": "0.2.29", "kv": "int8",
+    "family": "qwen4-35b-a3b", "build": "GSQ-RCO-IQ3_XXS"}}}})
+check("  Strata 0.2.29 runs ISTA's GSQ-RCO IQ3_XXS (build named, image pinned)",
+      _g["strata"] == "0.2.29" and _g["build"] == "GSQ-RCO-IQ3_XXS"
+      and D.OPENCODE_STRATA_IMAGES["0.2.29"].endswith("strata:0.2.29-cuda13"), _g)
+_t, _o = _warm(dict(_strata, strata="0.2.28", kv="int8", strata_set="prompt-cache=16"))
+_penv = _t.files.get("/scratch/cfg/home-stack/programmer-local.env", "")
+check("  the env file carries the chosen image and settings",
+      "STRATA_IMAGE=ghcr.io/niko1221/strata:0.2.28-cuda13" in _penv and "KV=int8" in _penv
+      and "STRATA_SET=prompt-cache=16" in _penv, _penv)
+_t, _o = _warm(dict(_strata))
+_penv = _t.files.get("/scratch/cfg/home-stack/programmer-local.env", "")
+check("  and without them, the Coder's pin and nothing extra",
+      f"STRATA_IMAGE={D.STRATA_IMAGE}" in _penv and "\nKV=\n" in _penv and "\nSTRATA_SET=\n" in _penv, _penv)
+check("  programmer-local.sh passes KV, STRATA_SET, FAMILY and the build only when set",
+      '${KV:+-e "KV=$KV"}' in _sh and '${STRATA_SET:+-e "STRATA_SET=$STRATA_SET"}' in _sh
+      and '${FAMILY:+-e "FAMILY=$FAMILY"}' in _sh and '${BUILD:+-e "MODEL=$BUILD"}' in _sh)
+_t, _o = _warm(dict(_strata, drafting="dflash2"))
+_penv = _t.files.get("/scratch/cfg/home-stack/programmer-local.env", "")
+check("  drafting: dflash2 reaches the env file, and passes to Strata only when set",
+      "\nDRAFTING=dflash2\n" in _penv and '${DRAFTING:+-e "DRAFTING=$DRAFTING"}' in _sh, _penv)
+try:
+    D.opencode_fallback({"cloud": {"opencode": {"fallback": dict(_strata, drafting="turbo")}}})
+    _bad = False
+except SystemExit:
+    _bad = True
+check("  and an unknown drafting value is refused", _bad)
+check("  and each build keeps its own saved launch (Strata 0.2.29 refuses to share one)",
+      '${BUILD:+-e "PRESET=programmer-$(printf %s "$BUILD" | tr' in _sh)
+_t, _o = _warm(dict(_strata, family="qwen4-35b-a3b", build="UD-Q4_K_XL"))
+_penv = _t.files.get("/scratch/cfg/home-stack/programmer-local.env", "")
+check("  the family and build reach the env file", "FAMILY=qwen4-35b-a3b" in _penv and "BUILD=UD-Q4_K_XL" in _penv, _penv)
+
 check("  both engines ask for the key",
       '--api-key "$API_KEY"' in _sh and '-e API_KEY="$API_KEY"' in _sh)
 check("  and the key is derived, not stored",

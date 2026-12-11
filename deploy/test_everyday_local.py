@@ -80,6 +80,37 @@ f = Fake(None, up=True); f.install()
 E.step(0.0, 6000.0)
 check("the Studio not answering: left as it is, neither started nor stopped", f.calls == [], f.calls)
 
+# The Programmer's model kept loaded: a unit, its own reservation ignored.
+E.IGNORE_HOLDERS = {"Programmer"}
+mine = {**IDLE, "reservations": [{"holder": "Programmer", "state": "granted"}]}
+check("its own reservation is not somebody else wanting the card", E.wanted_by_others(mine) == "")
+check("  anybody else's still is", E.wanted_by_others(granted) != "")
+E.IGNORE_HOLDERS = set()
+
+E.UNIT, E.MODEL_UNIT, E.RETRY_S, E._last_start = "programmer-local-keep.service", "programmer-local.service", 600, 0.0
+f = Fake(IDLE, up=False, used=9000); f.install()
+E.unit_up = lambda unit: unit == "programmer-local.service"
+E.step(1.0, 10000.0)
+check("the model already up for a turn is its own memory, not foreign: the keep unit starts",
+      f.calls == ["start"], f.calls)
+f.up = False; f.calls.clear()
+E.step(1.0, 10030.0)
+check("  a unit that did not come up is not started again every round", f.calls == [], f.calls)
+E.step(1.0, 10700.0)
+check("  but is after RETRY_S", f.calls == ["start"], f.calls)
+E.unit_up = lambda unit: False
+f = Fake(IDLE, up=False, used=9000); f.install(); E._last_start = 0.0
+E.step(1.0, 20000.0)
+check("  memory with the model's unit down is still somebody else's", f.calls == [], f.calls)
+E.UNIT, E.MODEL_UNIT = "", ""
+
+_real_run = E.subprocess.run
+E.subprocess.run = lambda argv, **k: E.subprocess.CompletedProcess(argv, 0,
+    "2080 programmer-local-keep.service start waiting\n2081 programmer-local.service start running\n", "")
+check("a keep unit waiting for its model to load counts as on its way, not down",
+      E.start_queued("programmer-local-keep.service") and not E.start_queued("other.service"))
+E.subprocess.run = _real_run
+
 # start(): what the container is given.
 import subprocess as _sp
 import tempfile as _tf

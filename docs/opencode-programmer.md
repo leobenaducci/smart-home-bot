@@ -179,6 +179,30 @@ natively, and its cache is small (mostly linear-attention layers): at 262144 it
 takes 10.7 GB of the 12 GB card. Reading a 180k history the first time runs at
 ~1,600 tokens/s, a couple of minutes, and then it is cached.
 
+**Window above the model's own 262144 (2026-12-09).** `cloud.opencode.fallback.context`
+accepts up to 393216. On Strata's Qwen4 it loads and answers at 384k: the KV cache
+streams from host RAM (16384 cells stay in VRAM), so the card is not what limits
+it -- 3.9 GiB of pinned RAM instead of 2.6. The omp window (`contextWindow` in
+omp's `models.yml`) has to be raised by hand wherever omp runs; compaction stays
+at `omp_compact_at` (160000) unless set.
+
+**Drafter (`cloud.opencode.fallback.drafting`).** Unset is Strata's own choice, the MTP
+layer on Qwen4. `dflash2` fetches RadixArk's Qwen4-35B-A3B drafter once (0.79 GB, packed to
+about 0.4 GB of VRAM, the MTP layer is not loaded beside it); `mtp` and `off` are the others.
+Strata's own start line says that on a 12 GB NVIDIA card the MTP was faster in most of
+its measurements (3% on code prompts), so this is a choice to measure, not a given.
+
+**Primary and secondary (`cloud.opencode.primary` / `.secondary`, 2026-12-10).** Which model
+takes a Programmer turn first and which takes over when the first one's provider is out. An
+entry is `local` (the model under `fallback`) or `<provider>/<model>`: `opencode-go/..`,
+`opencode/..` (Zen) or `anthropic/..`. Go and Zen run on opencode serve; Anthropic and the local
+model run on omp, and nothing quietly falls back to opencode -- a turn whose omp-serve is down is
+an error saying so. The admin page's Programmer card sets both. One cloud model and the local
+one, in either order: two cloud models are refused at deploy, because the portal has two engines.
+When the primary is out -- Anthropic's "credit balance is too low", a refused key, an overload --
+the local model answers for an hour (ten minutes for an overload) and then the primary is tried
+again. Unset, the older `model` + `fallback.first` pair applies as before.
+
 **Each engine has its own session, and a handover.** A bigger window let
 #10's history fit; it did not make it usable. Handed Kimi's ~180k tokens of tool
 output, `ornith:9b` spent ten steps reading one file and committed nothing. So a
@@ -327,6 +351,44 @@ This is opencode driving Go, which is what CLAUDE.md allows it for (the rule is
 the binary; since 2026-12-05 a run the nightly review starts may use it too).
 
 
+`strata`, `kv` and `strata_set` pick Strata's pin and engine settings, for a
+model measured on another version than the Coder: Qwen4-35B-A3B (Unsloth's
+12-07 UD-Q4_K_XL) is `strata: "0.2.28"`, `kv: int8` and the prompt-cache
+spacing of `cloud.everyday_local`, as in the house bench (26/28, 2026-12-07).
+
+ISTA-DASLab's GSQ-RCO builds of the same model (`build: GSQ-RCO-IQ3_XXS`) need
+`strata: "0.2.29"`, the first release that knows them. Their second file is the
+**Q8_0 n-gram (PLE) table** (ISTA's `ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf`,
+21.76 GB, the same bytes Strata pins for these builds), kept beside the model
+under the build's own name, `...-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf`; the
+Unsloth builds use an 11.5 GB Q4 table. Not on the house bench as of
+2026-12-09.
+
+### Kept loaded while the card is free
+
+Loading on the first request costs that request minutes. With
+`cloud.opencode.fallback.keep_loaded: true` (household decision, 2026-12-07)
+the model is loaded whenever the Studio's card is free, so a turn finds it up.
+It is the same loop as everyday Alfred's local model (`everyday-local.py`, as
+`programmer-local-warm.service`), and it is the card's lowest tenant in the
+same way:
+
+- It starts `programmer-local-keep.service`, which needs the model, after the
+  card has been free for two minutes. The model comes up through the
+  Programmer's usual reservation, which the loop does not count as somebody
+  else wanting the card (`IGNORE_HOLDERS`); nor the model's memory when its
+  own unit holds it, as after a turn loaded it.
+- A Studio job (running or queued), the Studio's worker, or anybody else's
+  reservation -- `card run`, the coding benchmark -- stops the keep unit at
+  once. **A Programmer turn in progress still holds the model**, through the
+  socket's proxy, until fifteen quiet minutes, exactly as before: a Studio job
+  queued during a turn waits for it.
+- A keep unit that did not come up is tried again ten minutes later, not every
+  round: each try reserves the card and starts a load.
+
+Off, or with no Studio to ask, the loop is stopped and the model loads on
+demand. Keeping it loaded also keeps whatever host RAM the engine pins for it.
+
 ### Local turns on omp
 
 `cloud.opencode.fallback.harness: omp` runs the local model's turns on
@@ -397,6 +459,34 @@ with an unexpanded `~` failed to load, and the turn that followed read
 
 The same run, unfenced, `pip install --break-system-packages`-ed pytest into
 the account. Both harnesses now refuse that flag.
+
+### Thinking on omp
+
+Off unless the household turns it on: `cloud.opencode.fallback.omp_thinking`
+(`off`, `low`, `high`, `xhigh` -- the words Qwen4's template takes) and
+`omp_sampling`, fields added to every request (`presence_penalty`,
+`reasoning_budget_tokens`, `temperature`, `top_p`, `top_k`, `min_p`; omp's
+`compat.extraBody`). The deployer writes the level into `serve.env`
+(`OMP_THINKING`) and the rest into `models.yml`.
+
+Turn the guards on with the thinking. Measured on 2026-12-08 in a person's
+own omp, same model and server, at `xhigh`: 11 of 109 replies repeated one
+line ("I'm calling the tool now") through their thinking, up to 12,305 tokens,
+before the call. Strata's Qwen4 sampling with thinking on has
+`presence_penalty` 0; with thinking off it is 1.5, which is part of why the
+off path never showed this. What this house runs since 2026-12-08:
+
+```yaml
+omp_thinking: high
+omp_sampling: {presence_penalty: 1.0, reasoning_budget_tokens: 8192}
+```
+
+`high`, not `xhigh`: the loops were in long thinking. `presence_penalty` 1.0,
+not the 1.5 of Qwen's card: higher mixes languages. The budget is Strata's own
+(`reasoning_budget_tokens`): at that many tokens it closes the thinking and
+the model answers -- it caps a loop, it does not prevent one. omp's per-level
+`thinkingBudgets` are not sent to a plain openai-completions provider, so one
+number serves every level.
 
 ## Where the configuration lives
 

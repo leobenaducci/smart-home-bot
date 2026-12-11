@@ -105,7 +105,9 @@ def checkout_project(ctx: Context, project: str) -> dict:
 @mcp.tool()
 @tool
 def project_status(ctx: Context, project: str) -> dict:
-    """The checkout's branch and what is modified, staged or untracked."""
+    """The checkout's branch and what is modified, staged or untracked, plus the
+    branches it has (`local_branches`) and the remote's as of the last fetch
+    (`remote_branches`); `switch_branch` moves onto any of them."""
     return _broker.status(project)
 
 
@@ -123,6 +125,20 @@ def create_branch(ctx: Context, project: str, name: str, base: str = "") -> dict
     name a working branch other than the trunk.
     """
     return _broker.branch(project, name, base)
+
+
+@mcp.tool()
+@tool
+def switch_branch(ctx: Context, project: str, name: str) -> dict:
+    """Move the checkout onto a branch that already exists: `staging`, `master`,
+    an earlier `alfred/...` one. Use it to read, update (`pull_project`) or carry
+    on from somebody else's branch.
+
+    It fetches the branch from the remote if the checkout has never had it, and
+    creates nothing -- to start new work use `create_branch`. It refuses while
+    the checkout has uncommitted changes: commit them, or ask the person.
+    """
+    return _broker.switch(project, name)
 
 
 @mcp.tool()

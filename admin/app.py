@@ -801,28 +801,6 @@ def household_services(cfg: dict) -> list:
             for c in (cfg.get("custom_services") or [])]
 
 
-def _interpolate_or_blank(deployer, value: str, cfg: dict) -> str:
-    """A tile's href, or nothing if it names something this config has not got.
-
-    A row with a blank link is a household seeing that the plugin is there and
-    that its address cannot be worked out yet. An exception here is a page that
-    will not open, which is strictly worse on the screen somebody would use to
-    fix it.
-    """
-    try:
-        return deployer.interpolate(value, cfg)
-    except Exception:  # noqa: BLE001
-        return ""
-
-
-def _browsable_hub(cfg: dict) -> str:
-    deployer = _deployer()
-    try:
-        return deployer.browsable_address(cfg, "hub")
-    except Exception:  # noqa: BLE001
-        return ((cfg.get("hosts") or {}).get("hub") or {}).get("address", "127.0.0.1")
-
-
 def load_manifest() -> dict:
     """What this package ships, and only that. See `all_services_merged`."""
     return yaml.safe_load(MANIFEST.read_text()) if MANIFEST.exists() else {}
@@ -1307,7 +1285,7 @@ SECRET_IMPACT = {
     "OPENAI_COMPATIBLE_API_KEY": ["nanobot", "nanobot-house", "home-core", "home-paperless"],
     # alfred-mcp is the unit that writes opencode's provider file
     # (OPENCODE_PROVIDER_KEYS in deploy.py).
-    "ANTHROPIC_API_KEY": ["alfred-mcp"],
+    "ANTHROPIC_API_KEY": ["alfred-mcp", "nanobot", "nanobot-house", "home-core"],
     # Read by ./home-stack backup on the host, not by any container.
     # Listed so the secrets page shows it and can generate it.
     "BACKUP_ENCRYPTION_KEY": [],
@@ -3586,7 +3564,7 @@ def models_page():
                     fb = opencode.setdefault("fallback", {})
                     fb["model"] = local
                     ctx = request.form.get("code_local_context", type=int) or 65536
-                    fb["context"] = ctx if 4096 <= ctx <= 262144 else 65536
+                    fb["context"] = ctx if 4096 <= ctx <= 393216 else 65536
                     fb.setdefault("gpu", _codebench_gpu() if _codebench_gpu() is not None else 1)
                     fb["first"] = request.form.get("code_local_first") == "1"
                     # Strata serves files only (deploy.py opencode_fallback).
@@ -3606,6 +3584,34 @@ def models_page():
                     flash(_t_or("admin.codebench.programmer_bad",
                                 "That model cannot be the Programmer's: an Ollama name or a "
                                 ".gguf in the models folder."), "warn")
+            # The order the two take a turn in (cloud.opencode.primary/secondary,
+            # deploy.py programmer_models). The card says "cloud" and "local";
+            # the config says which model, so a later change of the picker does
+            # not leave a stale name behind.
+            if "programmer_primary" in request.form:
+                cloud_model = str(opencode.get("model") or "").strip()
+                local_on = bool((opencode.get("fallback") or {}).get("model"))
+                def entry(choice):
+                    return {"cloud": cloud_model, "local": "local" if local_on else ""}.get(choice, "")
+                first = entry(request.form.get("programmer_primary") or "")
+                second = entry(request.form.get("programmer_secondary") or "")
+                if not first:
+                    # The model picked first was just cleared (or never set).
+                    # Leaving the old entry would name a model that is gone, and
+                    # the next deploy refuses it; what survives goes first.
+                    flash(_t_or("admin.models.code_order_bad",
+                                "The first one picked has no model; the other one goes first. "
+                                "Pick a cloud model or a local one above to change it."), "warn")
+                    first, second = second or entry("cloud") or entry("local"), ""
+                if second == first:
+                    second = ""
+                if first:
+                    opencode["primary"], opencode["secondary"] = first, second
+                else:
+                    opencode.pop("primary", None)
+                    opencode.pop("secondary", None)
+                if opencode.get("fallback"):
+                    opencode["fallback"]["first"] = first == "local"
 
         # The Speech card: which whisper listens and which audio.cpp package
         # speaks. Both already lived in the config -- `services.faster-whisper
@@ -6214,10 +6220,9 @@ def secrets_page():
         # around the clock. That is the shape a flat plan flags, and the account
         # can be blocked for it. None of the rest is required, and a local
         # Ollama needs no key at all.
-        # Anthropic's key is not an assistant role's: nothing in assistant.models
-        # names an `anthropic:` provider. opencode reads it when the Programmer
-        # picks a Claude model -- here because it is a model provider's key all
-        # the same, and it had nowhere else to be entered.
+        # Anthropic's key serves two readers: a role written `anthropic:<model>`
+        # in assistant.models (nanobot's built-in Anthropic provider), and
+        # opencode, which reads it when the Programmer picks a Claude model.
         "models": ["OPENCODE_API_KEY", "OPENROUTER_API_KEY",
                    "OLLAMA_API_KEY", "TOGETHER_API_KEY", "NANOGPT_API_KEY",
                    "ANTHROPIC_API_KEY"],
@@ -7618,6 +7623,24 @@ def _lan_modes() -> tuple:
     return _LAN_MODES
 
 
+def _programmer_order(oc: dict) -> dict:
+    """The Programmer's order as the card shows it: which of its two models
+    (`cloud` = the model picked above, `local`) goes first and which, if any,
+    takes over. Read from `primary`/`secondary` when set, else from the older
+    `fallback.first` pair, which says the same thing."""
+    def kind(value):
+        value = str(value or "").strip()
+        return "" if value in ("", "none", "off") else ("local" if value == "local" else "cloud")
+    if oc.get("primary") or oc.get("secondary"):
+        return {"primary": kind(oc.get("primary")) or "cloud", "secondary": kind(oc.get("secondary")) or "none"}
+    fb = oc.get("fallback") or {}
+    has_local = bool(fb.get("model"))
+    has_cloud = bool(str(oc.get("model") or "").strip())
+    if fb.get("first") and has_local:
+        return {"primary": "local", "secondary": "cloud" if has_cloud else "none"}
+    return {"primary": "cloud", "secondary": "local" if has_local else "none"}
+
+
 def _programmer_local(cfg: dict) -> dict:
     fb = ((cfg.get("cloud") or {}).get("opencode") or {}).get("fallback") or {}
     # `lan` was true/false before "demand" (deploy.py opencode_fallback reads
@@ -7626,8 +7649,10 @@ def _programmer_local(cfg: dict) -> dict:
     mode = {True: "reserved", False: "off"}[mode] if isinstance(mode, bool) else str(mode or "off")
     modes = _lan_modes()
     mode = mode if mode in modes else "off"
+    oc = (cfg.get("cloud") or {}).get("opencode") or {}
     return {"model": str(fb.get("model") or ""), "context": int(fb.get("context") or 65536),
             "first": bool(fb.get("first")), "gpu": fb.get("gpu", 1),
+            "order": _programmer_order(oc),
             "engine": str(fb.get("engine") or "llamacpp"),
             "lan": mode != "off", "lan_mode": mode, "lan_modes": modes}
 
@@ -7741,8 +7766,8 @@ def codebench_programmer():
                                              "That model cannot be the Programmer's: an Ollama name or a "
                                              ".gguf in the models folder.")), 400
     context = request.form.get("context", type=int) or 65536
-    if not 4096 <= context <= 262144:
-        return jsonify(ok=False, error="4096-262144"), 400
+    if not 4096 <= context <= 393216:
+        return jsonify(ok=False, error="4096-393216"), 400
     cfg = load_config()
     fb = cfg.setdefault("cloud", {}).setdefault("opencode", {}).setdefault("fallback", {})
     fb["model"], fb["context"] = model, context
@@ -8809,19 +8834,6 @@ def ollama_save():
     return redirect(url_for("models_page") + "#ollama")
 
 
-@app.post("/models/ollama/apply")
-def ollama_apply():
-    """Ask the host to apply the saved list (ollama_host.py --from-trigger)."""
-    if _config_dir_json("ollama-trigger.json").get("version") != OI.HELPER_VERSION:
-        return jsonify(ok=False, message=_t_or(
-            "admin.models.ollama_trigger_missing",
-            "Not installed on the host yet: run sudo ./home-stack ollama --install-trigger once."))
-    (CONFIG.parent / "ollama-apply.request").write_text(
-        json.dumps({"at": int(time.time()), "by": session.get("user", "")}))
-    return jsonify(ok=True, message=_t_or("admin.models.ollama_apply_sent",
-                                          "Sent to the host. Instances restart one by one."))
-
-
 # ---------------------------------------------------------------------------
 # The local model library (deploy/model_library.py runs it on the host)
 # ---------------------------------------------------------------------------
@@ -9051,7 +9063,6 @@ ROLE_BENCH_KIND = {
     "classifier": "background", "titles": "background",
     "subagent": "longtask", "planner": "planner", "plan_steps": "everyday",
 }
-LOCAL_PICKS = 3
 
 
 def _bench_local_best(views: list[dict]) -> dict[str, list[dict]]:

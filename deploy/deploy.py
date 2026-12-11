@@ -434,6 +434,10 @@ MODEL_PROVIDERS = {
     "together": "together_ai",       # together.ai
     "nanogpt": "nanogpt",            # nano-gpt.com, one key for many models
     "openai": "openai",              # OpenAI itself
+    # Anthropic's own API (console.anthropic.com), per token. nanobot has the
+    # provider built in and speaks the Messages API to it; the key is the same
+    # ANTHROPIC_API_KEY opencode reads for the Programmer.
+    "anthropic": "anthropic",
     # Anything that speaks the OpenAI API at a URL you give it: a vLLM or
     # llama.cpp server on the LAN, LM Studio, or a provider this package has
     # never heard of. One entry rather than one per vendor, because the only
@@ -508,6 +512,13 @@ SUBAGENT_INHERITS = {"subagent": "everyday", "planner": "everyday", "plan_steps"
 OUTAGE_FALLBACKS = (
     "minimax-m3",             # 512k of context, and a cache price
 )
+
+
+def is_local_provider(provider: str) -> bool:
+    """A provider that is a model server on this machine: the household's own
+    Ollama or one of its `ollama-<id>` instances (Ollama or llama.cpp), never
+    ollama.com. What the private chat may run on."""
+    return provider == "ollama" or (provider.startswith("ollama_") and provider != "ollama_cloud")
 
 
 def split_model(value: str) -> tuple[str, str]:
@@ -1117,6 +1128,7 @@ PROVIDER_REQUIREMENT = {
     "together_ai": "the TOGETHER_API_KEY credential",
     "nanogpt": "the NANOGPT_API_KEY credential",
     "openai": "the OPENAI_API_KEY credential",
+    "anthropic": "the ANTHROPIC_API_KEY credential",
     "openai_compatible": "cloud.openai_compatible",
     "ollama_vision": "cloud.ollama.vision",
 }
@@ -1298,6 +1310,89 @@ def _opencode_restart_remedy(target) -> str:
     return "Run ./home-stack install --opencode to install the units."
 
 
+# Which models the Programmer may use, and where each runs. `primary` takes a
+# turn first, `secondary` takes it when the primary fails (its provider is out,
+# its credit is gone). An entry is `local` -- the house's own model, on omp --
+# or `<provider>/<model>` for one of three cloud providers:
+#
+#   opencode-go/..  OpenCode Go    flat plan        runs on opencode serve
+#   opencode/..     OpenCode Zen   per token        runs on opencode serve
+#   anthropic/..    Anthropic      per token/credit runs on omp (omp-serve)
+#
+# Only opencode serve runs opencode's providers, and nothing else falls back to
+# it: a local or Anthropic turn whose omp is down is an error, not an opencode
+# turn. One cloud model and one local model is what the portal's two engines
+# can hold, so two cloud entries are refused here rather than half-working.
+PROGRAMMER_CLOUD_PROVIDERS = ("opencode-go", "opencode", "anthropic")
+# An Anthropic model is the one cloud shape omp runs without a provider block,
+# and omp-serve takes it per turn; the entry check and omp_cloud_model share
+# this so a name that passes one cannot be dropped by the other.
+ANTHROPIC_MODEL_RE = re.compile(r"anthropic/[A-Za-z0-9._-]{1,64}")
+PROGRAMMER_ENTRY_RE = re.compile(r"(opencode-go|opencode)/[A-Za-z0-9._:/@-]{1,120}|"
+                                 + ANTHROPIC_MODEL_RE.pattern)
+
+
+def programmer_models(cfg: dict) -> dict:
+    """`cloud.opencode.primary` and `.secondary`, checked; {} when neither is set
+    (the older `model` + `fallback.first` pair is then what applies).
+
+    -> {"primary", "secondary", "cloud": the cloud entry or "", "local": bool,
+        "first": primary is local}
+    """
+    conf = (cfg.get("cloud") or {}).get("opencode") or {}
+    primary = str(conf.get("primary") or "").strip()
+    secondary = str(conf.get("secondary") or "").strip()
+    if secondary.lower() in ("none", "off"):
+        secondary = ""
+    if not primary and not secondary:
+        return {}
+    for name, value in (("primary", primary), ("secondary", secondary)):
+        if value and value != "local" and not PROGRAMMER_ENTRY_RE.fullmatch(value):
+            raise SystemExit(
+                f"cloud.opencode.{name} is {value!r}: `local`, or <provider>/<model> with the "
+                f"provider one of {', '.join(PROGRAMMER_CLOUD_PROVIDERS)}")
+    if not primary:
+        raise SystemExit("cloud.opencode.secondary is set without a primary")
+    entries = [e for e in (primary, secondary) if e]
+    if len(entries) == 2 and entries[0] == entries[1]:
+        raise SystemExit("cloud.opencode.primary and .secondary are the same model")
+    clouds = [e for e in entries if e != "local"]
+    if len(clouds) > 1:
+        raise SystemExit("cloud.opencode.primary and .secondary are both cloud models: the "
+                         "Programmer runs one cloud model and the house's own model, in either "
+                         "order")
+    local = "local" in entries
+    fb = conf.get("fallback")
+    if (local or any(c.startswith("anthropic/") for c in clouds)) and not (isinstance(fb, dict) and fb.get("model")):
+        raise SystemExit("cloud.opencode.primary/secondary need cloud.opencode.fallback.model: "
+                         "the local model's settings, which omp-serve is also built from")
+    return {"primary": primary, "secondary": secondary, "cloud": clouds[0] if clouds else "",
+            "local": local, "first": primary == "local"}
+
+
+def omp_cloud_model(cfg: dict) -> str:
+    """The Programmer's cloud model when it runs on omp, else "".
+
+    Go was cancelled on 2026-12-10 and the Programmer moved to Anthropic; with
+    the harness set to omp, its cloud turns run there too (omp-serve takes the
+    model per turn). Only Anthropic's own: omp knows it without a provider
+    block, so `anthropic/<model>` is the one shape that needs nothing else
+    rendered. Any other model stays on opencode.
+    """
+    fb = opencode_fallback(cfg)
+    model = opencode_model(cfg)
+    if fb and fb.get("harness") == "omp" and ANTHROPIC_MODEL_RE.fullmatch(model):
+        return model
+    return ""
+
+
+def programmer_omp_only(cfg: dict) -> bool:
+    """True when `primary`/`secondary` are set: opencode serve then runs
+    opencode's own providers and nothing else, so a turn that belongs on omp is
+    never quietly handed to it when omp-serve is down."""
+    return bool(programmer_models(cfg))
+
+
 def opencode_model(cfg: dict) -> str:
     """Which model opencode should answer the Programmer with, or "".
 
@@ -1321,6 +1416,9 @@ def opencode_model(cfg: dict) -> str:
     What the Programmer reads is this house's code, so a household that cares
     about that names one here rather than leaving it.
     """
+    pm = programmer_models(cfg)
+    if pm:
+        return pm["cloud"]
     conf = (cfg.get("cloud") or {}).get("opencode") or {}
     return str(conf.get("model") or "").strip()
 
@@ -1353,6 +1451,18 @@ OPENCODE_FALLBACK_LAN_MODES = ("off", "reserved", "demand")
 OPENCODE_FALLBACK_ENGINES = ("llamacpp", "strata")
 OPENCODE_STRATA_FILES = (".gguf", ".strata")
 STRATA_IMAGE = "ghcr.io/niko1221/strata:0.2.24-cuda13"
+# `cloud.opencode.fallback.strata` picks one of the measured pins: 0.2.24 for
+# the Coder, 0.2.28 for Qwen4 (the house bench, 26/28 on 2026-12-07). `kv` and
+# `strata_set` are the engine settings that bench ran with (int8 KV for a 256k
+# window on 12 GB, the prompt-cache spacing in EVERYDAY_LOCAL_STRATA_SET).
+# 0.2.29 (2026-12-08) is the first that knows ISTA-DASLab's GSQ-RCO builds of
+# Qwen4 (build `GSQ-RCO-IQ3_XXS`, its Q8_0 table as shard 2). Not on the house
+# bench yet: it is here so the Programmer can run them, and nothing else moves.
+OPENCODE_STRATA_DRAFTING = ("", "auto", "mtp", "dflash2", "off")
+OPENCODE_STRATA_IMAGES = {"0.2.24": STRATA_IMAGE,
+                          "0.2.28": "ghcr.io/niko1221/strata:0.2.28-cuda13",
+                          "0.2.29": "ghcr.io/niko1221/strata:0.2.29-cuda13"}
+OPENCODE_STRATA_KV = ("", "int8")
 # The env var opencode reads the local model's key from ({env:...} in its
 # config), so the config itself stays free of credentials.
 OPENCODE_FALLBACK_KEY_ENV = "PROGRAMMER_LOCAL_API_KEY"
@@ -1366,6 +1476,11 @@ OMP_SERVE_PORT_BASE = 4196
 # what opencode is given: omp's `--model home/<id>` splits on the slash. The
 # server serves one model and does not check the name.
 OMP_MODEL_ID = "programmer-local"
+# The levels Qwen4's chat template takes (it errors on any other word), and
+# the request fields Strata reads beside them.
+OMP_THINKING_LEVELS = ("off", "low", "high", "xhigh")
+OMP_SAMPLING_KEYS = ("presence_penalty", "reasoning_budget_tokens", "temperature",
+                     "top_p", "top_k", "min_p")
 _FALLBACK_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}(:[A-Za-z0-9._-]{1,63})?"
                                 r"|/var/lib/home-stack/models/[\w./-]{1,300}\.(gguf|strata)")
 
@@ -1391,11 +1506,17 @@ def opencode_fallback(cfg: dict) -> dict:
         context = int(conf.get("context", 65536))
     except (TypeError, ValueError):
         raise SystemExit("cloud.opencode.fallback.gpu and .context are numbers")
-    if not 0 <= gpu <= 15 or not 4096 <= context <= 262144:
-        raise SystemExit("cloud.opencode.fallback: gpu 0-15, context 4096-262144")
+    if not 0 <= gpu <= 15 or not 4096 <= context <= 393216:
+        raise SystemExit("cloud.opencode.fallback: gpu 0-15, context 4096-393216")
     first = conf.get("first", False)
     if not isinstance(first, bool):
         raise SystemExit("cloud.opencode.fallback.first is true or false")
+    pm = programmer_models(cfg)
+    if pm:
+        first = pm["first"]
+    keep_loaded = conf.get("keep_loaded", False)
+    if not isinstance(keep_loaded, bool):
+        raise SystemExit("cloud.opencode.fallback.keep_loaded is true or false")
     lan = conf.get("lan", "off")
     # true/false are the setting's first shape (true was "while reserved").
     lan = {True: "reserved", False: "off"}.get(lan, lan) if isinstance(lan, bool) else lan
@@ -1414,7 +1535,32 @@ def opencode_fallback(cfg: dict) -> dict:
         # `.strata` pack's tokenizer and config sit beside it).
         raise SystemExit("cloud.opencode.fallback: Strata serves a .gguf or .strata "
                          "file under /var/lib/home-stack/models, not an Ollama name")
+    strata = str(conf.get("strata") or "0.2.24").strip()
+    if strata not in OPENCODE_STRATA_IMAGES:
+        raise SystemExit(f"cloud.opencode.fallback.strata is {strata!r}: "
+                         + " or ".join(OPENCODE_STRATA_IMAGES))
+    kv = str(conf.get("kv") or "").strip()
+    if kv not in OPENCODE_STRATA_KV:
+        raise SystemExit("cloud.opencode.fallback.kv is int8 or unset (the engine's default)")
+    strata_set = str(conf.get("strata_set") or "").strip()
+    if strata_set and not re.fullmatch(r"([A-Za-z0-9_.-]{1,48}=[A-Za-z0-9_.,:-]{1,48} ?){1,12}", strata_set):
+        raise SystemExit(f"cloud.opencode.fallback.strata_set is {strata_set!r}: name=value pairs")
+    # Which drafter guesses ahead: Strata's own default when unset (the MTP
+    # layer on Qwen4), or dflash2 (a 0.8 GB drafter fetched once), mtp, off.
+    drafting = str(conf.get("drafting") or "").strip()
+    if drafting not in OPENCODE_STRATA_DRAFTING:
+        raise SystemExit("cloud.opencode.fallback.drafting is " + ", ".join(OPENCODE_STRATA_DRAFTING[1:])
+                         + " or unset (Strata's default)")
+    # Which model the files are, for a build Strata cannot tell from the folder
+    # alone (Qwen4's GGUF: family qwen4-35b-a3b, build UD-Q4_K_XL).
+    family = str(conf.get("family") or "").strip()
+    build = str(conf.get("build") or "").strip()
+    for key, value in (("family", family), ("build", build)):
+        if value and not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value):
+            raise SystemExit(f"cloud.opencode.fallback.{key} is {value!r}: a name")
     harness = str(conf.get("harness") or "opencode").strip()
+    if pm:
+        harness = "omp"          # primary/secondary: local and Anthropic both run on omp
     if harness not in OPENCODE_FALLBACK_HARNESSES:
         raise SystemExit(f"cloud.opencode.fallback.harness is {harness!r}: "
                          + " or ".join(OPENCODE_FALLBACK_HARNESSES))
@@ -1427,9 +1573,32 @@ def opencode_fallback(cfg: dict) -> dict:
         raise SystemExit("cloud.opencode.fallback.omp_compact_at is a number")
     if not 2048 <= omp_compact < context:
         raise SystemExit("cloud.opencode.fallback.omp_compact_at is below the context")
+    # How hard an omp turn thinks, and what each request adds to the model's
+    # own sampling. Off by default: the Programmer ran without thinking from
+    # 2026-11-28. A household that turns it on wants the loop guards beside it
+    # (docs/opencode-programmer.md, "Thinking on omp"): long thinking on a
+    # low-bit Qwen4 can repeat one line for thousands of tokens.
+    omp_thinking = str(conf.get("omp_thinking") or "off").strip()
+    if omp_thinking not in OMP_THINKING_LEVELS:
+        raise SystemExit("cloud.opencode.fallback.omp_thinking is one of "
+                         + ", ".join(OMP_THINKING_LEVELS))
+    omp_sampling = conf.get("omp_sampling") or {}
+    if not isinstance(omp_sampling, dict):
+        raise SystemExit("cloud.opencode.fallback.omp_sampling is a map")
+    for key, value in omp_sampling.items():
+        if key not in OMP_SAMPLING_KEYS:
+            raise SystemExit(f"cloud.opencode.fallback.omp_sampling.{key} is not one of "
+                             + ", ".join(OMP_SAMPLING_KEYS))
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0 \
+                or (key == "reasoning_budget_tokens" and value != int(value)):
+            raise SystemExit(f"cloud.opencode.fallback.omp_sampling.{key} is a number >= 0"
+                             + (" (whole tokens)" if key == "reasoning_budget_tokens" else ""))
     return {"model": model, "gpu": gpu, "context": context, "first": first,
-            "engine": engine, "lan": lan, "harness": harness, "omp_bin": omp_bin,
-            "omp_compact_at": omp_compact,
+            "keep_loaded": keep_loaded, "engine": engine,
+            "strata": strata, "kv": kv, "strata_set": strata_set,
+            "drafting": drafting, "family": family, "build": build, "lan": lan, "harness": harness, "omp_bin": omp_bin,
+            "omp_compact_at": omp_compact, "omp_thinking": omp_thinking,
+            "omp_sampling": dict(omp_sampling),
             "provider": OPENCODE_FALLBACK_PROVIDER, "port": OPENCODE_FALLBACK_PORT,
             "backend": OPENCODE_FALLBACK_BACKEND, "lan_port": OPENCODE_FALLBACK_LAN_PORT}
 
@@ -1485,7 +1654,7 @@ def everyday_local(cfg: dict) -> dict:
     except (TypeError, ValueError):
         raise SystemExit("cloud.everyday_local.gpu, .context and .parallel are numbers")
     if not 0 <= gpu <= 15 or not 4096 <= context <= 262144 or not 1 <= parallel <= 8:
-        raise SystemExit("cloud.everyday_local: gpu 0-15, context 4096-262144, parallel 1-8")
+        raise SystemExit("cloud.everyday_local: gpu 0-15, context 4096-393216, parallel 1-8")
     roles = conf.get("roles", ["everyday", "planner"])
     if not isinstance(roles, list) or not roles or any(r not in EVERYDAY_LOCAL_ROLES for r in roles):
         raise SystemExit("cloud.everyday_local.roles is a list of " + ", ".join(EVERYDAY_LOCAL_ROLES))
@@ -1604,7 +1773,8 @@ PROGRAMMER_LOCAL_UNITS = ("programmer-local.socket", "programmer-local-proxy.ser
                           "programmer-local-hold-sync.service",
                           "programmer-local-lan-use.service",
                           "programmer-local-lan-revive.service",
-                          "programmer-local-lan-revive.timer")
+                          "programmer-local-lan-revive.timer",
+                          "programmer-local-keep.service", "programmer-local-warm.service")
 # What answers the LAN on demand: checks the key before anything is started.
 PROGRAMMER_LOCAL_LAN_GATE = "programmer-local-lan-gate.py"
 # Rendered from `lan` (render_programmer_local_units), with the .path beside them.
@@ -1683,6 +1853,59 @@ def render_programmer_local_units(fallback: dict, hold_file: str) -> dict[str, s
             f"ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:{fallback['backend']}",
             ""]),
     }
+
+
+def programmer_local_warm_env(cfgroot: str, fallback: dict, studio: str, shared: str) -> str:
+    """everyday-local.py's settings for keeping the Programmer's model loaded
+    while the card is free: it drives programmer-local-keep.service, and the
+    Programmer's own reservation is not somebody else wanting the card."""
+    return "\n".join([
+        "# Written by ./home-stack deploy from cloud.opencode.fallback.keep_loaded.",
+        "UNIT=programmer-local-keep.service",
+        "MODEL_UNIT=programmer-local.service",
+        "IGNORE_HOLDERS=Programmer",
+        f"GPU={fallback['gpu']}",
+        "TENANT_USER=programmer",
+        "TENANT_NAME=Programmer (kept loaded)",
+        f"STUDIO_URL={studio}",
+        f"STUDIO_SECRET={derive_studio_secret(shared) if studio else ''}",
+        f"STATE_FILE={cfgroot}/home-stack/programmer-local-warm.state.json",
+    ]) + "\n"
+
+
+def _write_programmer_local_warm(target, cfgroot: str, fallback: dict, studio: str,
+                                 shared: str, out) -> None:
+    """`keep_loaded`: the loop that keeps the model up while the card is free.
+    Off, the loop is stopped and the model goes back to loading on demand
+    (the keep unit goes with the loop, and a turn in progress keeps the model
+    until it is done). Without a Studio there is nobody to ask whether the
+    card is free, so nothing is kept loaded."""
+    if not fallback.get("keep_loaded") or not studio:
+        target.run("systemctl --user disable --now programmer-local-warm.service >/dev/null 2>&1; "
+                   "systemctl --user stop programmer-local-keep.service >/dev/null 2>&1; true",
+                   check=False)
+        if fallback.get("keep_loaded"):
+            out.warn("cloud.opencode.fallback.keep_loaded needs the Studio to say when the card "
+                     "is free; with no Studio the model loads on demand")
+        return
+    env_text = programmer_local_warm_env(cfgroot, fallback, studio, shared)
+    dest_env = f"{cfgroot}/home-stack/programmer-local-warm.env"
+    dest_py = f"{cfgroot}/home-stack/everyday-local.py"
+    before = "".join(getattr(target.run(f"cat {shlex.quote(f)} 2>/dev/null", check=False, capture=True),
+                             "stdout", "") or "" for f in (dest_env, dest_py))
+    _push_text(target, env_text, dest_env)
+    target.run(f"chmod 600 {shlex.quote(dest_env)}")
+    target.push_file(ROOT / "deploy/host/everyday-local.py", dest_py)
+    after = env_text + (ROOT / "deploy/host/everyday-local.py").read_text(encoding="utf-8")
+    verb = "restart" if before != after else "start"
+    r = target.run("systemctl --user daemon-reload; "
+                   "systemctl --user enable programmer-local-warm.service >/dev/null 2>&1; "
+                   f"systemctl --user {verb} programmer-local-warm.service", check=False)
+    if getattr(r, "returncode", 1) == 0:
+        out.ok(f"the Programmer's {Path(fallback['model']).name} stays loaded on card "
+               f"{fallback['gpu']} while nobody else wants the card")
+    else:
+        out.warn("programmer-local-warm.service did not start; the model loads on demand")
 
 
 def programmer_local_lan_command(mode: str, changed: bool = True) -> str:
@@ -1799,6 +2022,12 @@ def write_omp_serve(target, cfg: dict, cfgroot: str, root: str, members: list,
     persona = build_omp_persona(apply_household_language(
         persona_src.read_text(encoding="utf-8"), cfg))
     password = derive_omp_password(shared)
+    cloud_model = omp_cloud_model(cfg)
+    anthropic_key = (secrets.get("ANTHROPIC_API_KEY") or "").strip()
+    if cloud_model and not anthropic_key:
+        out.warn("the Programmer's model is on Anthropic but ANTHROPIC_API_KEY is empty; "
+                 "its cloud turns stay on opencode")
+        cloud_model = ""
     started, unchanged, failed = [], [], []
     for index, member in enumerate(members):
         agent = f"{root}/{member}/omp"
@@ -1820,6 +2049,9 @@ def write_omp_serve(target, cfg: dict, cfgroot: str, root: str, members: list,
             f"OMP_SERVE_PASSWORD={password}\n"
             f"OMP_BIN={omp_bin.replace('~', home, 1) if omp_bin.startswith('~') else omp_bin}\n"
             f"OMP_MODEL={fallback['provider']}/{OMP_MODEL_ID}\n"
+            + (f"OMP_EXTRA_MODELS={cloud_model}\nOMP_PASS_ENV=ANTHROPIC_API_KEY\n"
+               f"ANTHROPIC_API_KEY={anthropic_key}\n" if cloud_model and anthropic_key else "") +
+            f"OMP_THINKING={fallback.get('omp_thinking') or 'off'}\n"
             f"OMP_SERVE_CWD={workspace}/{member}\n"
             f"OMP_PERSONA={agent}/persona.md\n"
             f"OMP_GUARD={hs}/omp/guard.ts\n"
@@ -1869,7 +2101,8 @@ def write_programmer_local(target, cfg: dict, cfgroot: str, fallback: dict,
         # `systemctl disable` fails the whole call on a unit file that does
         # not exist (one a deploy never wrote), and `--now` then stops none
         # of them -- the socket would stay up.
-        target.run("for u in programmer-local.socket "
+        target.run("for u in programmer-local-warm.service programmer-local-keep.service "
+                   "programmer-local.socket "
                    "programmer-local-hold.path programmer-local-hold.service "
                    "programmer-local-lan.socket programmer-local-lan-proxy.service "
                    "programmer-local-lan-use.service programmer-local-lan-revive.timer "
@@ -1901,7 +2134,12 @@ def write_programmer_local(target, cfg: dict, cfgroot: str, fallback: dict,
         f"CONTEXT={fallback['context']}",
         f"BACKEND_PORT={fallback['backend']}",
         f"LLAMA_BIN={build / 'bin'}",
-        f"STRATA_IMAGE={STRATA_IMAGE}",
+        f"STRATA_IMAGE={OPENCODE_STRATA_IMAGES[fallback.get('strata') or '0.2.24']}",
+        f"KV={fallback.get('kv') or ''}",
+        f"FAMILY={fallback.get('family') or ''}",
+        f"BUILD={fallback.get('build') or ''}",
+        f"STRATA_SET={fallback.get('strata_set') or ''}",
+        f"DRAFTING={fallback.get('drafting') or ''}",
         f"API_KEY={derive_programmer_local_key(shared)}",
         f"HOLD_FILE={hold_file}",
         # The Studio owns the card this borrows; empty when there is no Studio.
@@ -1950,6 +2188,7 @@ def write_programmer_local(target, cfg: dict, cfgroot: str, fallback: dict,
     if not lan_ok:
         out.warn(f"programmer-local-lan.socket did not start; nothing answers on "
                  f":{fallback['lan_port']} until it does")
+    _write_programmer_local_warm(target, cfgroot, fallback, studio, shared, out)
     enabled = target.run("systemctl --user enable --now programmer-local.socket", check=False)
     if getattr(enabled, "returncode", 1) == 0:
         out.ok(f"the Programmer falls back to {fallback['model']} on card {fallback['gpu']} "
@@ -1973,6 +2212,7 @@ def enabled_providers(cfg: dict, secrets: dict, endpoints: dict) -> set[str]:
     for provider, key in (("openrouter", "OPENROUTER_API_KEY"),
                           ("together_ai", "TOGETHER_API_KEY"),
                           ("openai", "OPENAI_API_KEY"),
+                          ("anthropic", "ANTHROPIC_API_KEY"),
                           ("nanogpt", "NANOGPT_API_KEY")):
         if secrets.get(key, ""):
             on.add(provider)
@@ -2445,6 +2685,9 @@ def derive(cfg: dict, secrets: dict) -> dict:
                                      if opencode_servers(cfg) and opencode_fallback(cfg)
                                      else ""),
         "omp_servers": ",".join(f"{m}={u}" for m, u in sorted(omp_servers(cfg).items())),
+        # Set when the Programmer's cloud turns run on omp too (see omp_cloud_model).
+        "programmer_cloud_omp_model": omp_cloud_model(cfg) if omp_servers(cfg) else "",
+        "programmer_omp_only": "1" if programmer_omp_only(cfg) else "",
         # The bare name of `assistant.models.vision`, for consumers that talk
         # to Ollama directly rather than through nanobot. `split_model` strips
         # the `ollama:` prefix; the provider is not carried because the only
@@ -4276,6 +4519,18 @@ def build_omp_models(fallback: dict) -> str:
                     "contextWindow": fallback["context"], "maxTokens": 16384,
                     "reasoning": True}],
     }}}
+    provider = conf["providers"][fallback["provider"]]
+    thinking = fallback.get("omp_thinking") or "off"
+    if thinking != "off":
+        # The level itself, in the template's kwargs (chat_template_kwargs.
+        # reasoning_effort) -- the word omp's --thinking carries. Only when
+        # on: the off path above is the measured one and stays as it was.
+        provider["compat"]["qwenTemplateReasoningEffort"] = True
+        provider["models"][0]["thinking"] = {
+            "mode": "effort", "efforts": [x for x in OMP_THINKING_LEVELS if x != "off"],
+            "defaultLevel": thinking}
+    if fallback.get("omp_sampling"):
+        provider["compat"]["extraBody"] = dict(fallback["omp_sampling"])
     return json.dumps(conf, indent=2) + "\n"     # JSON is YAML
 
 
@@ -5294,6 +5549,13 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
     for role in sorted(profiles):
         if role in models:
             name, provider = split(models[role])
+            if role == "private" and not is_local_provider(provider):
+                # The private chat's promise is that only this machine answers
+                # (docs/private-space.md). A hosted model here would break it
+                # silently, so the deploy refuses rather than writing it.
+                raise SystemExit(f"assistant.models.private is {models[role]!r}, which is not a "
+                    "model on this machine. It must be an `ollama:` or "
+                    "`ollama-<id>:` model.")
             profiles[role] = name
             providers[role] = provider
 

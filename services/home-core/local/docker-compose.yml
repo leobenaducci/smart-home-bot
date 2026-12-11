@@ -195,6 +195,8 @@ services:
       # The local model's turns on omp rather than opencode (`omp`), each
       # member's omp-serve on loopback, and its derived password.
       - PROGRAMMER_LOCAL_HARNESS=${PROGRAMMER_LOCAL_HARNESS:-}
+      - PROGRAMMER_CLOUD_OMP_MODEL=${PROGRAMMER_CLOUD_OMP_MODEL:-}
+      - PROGRAMMER_OMP_ONLY=${PROGRAMMER_OMP_ONLY:-}
       - OMP_SERVERS=${OMP_SERVERS:-}
       - OMP_PASSWORD=${OMP_PASSWORD:-}
       - OPENCODE_WORKSPACE_ROOT=${OPENCODE_WORKSPACE_ROOT:-}

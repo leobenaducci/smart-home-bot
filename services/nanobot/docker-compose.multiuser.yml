@@ -69,6 +69,7 @@ x-common-config: &common-config
     - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
     - NANOGPT_API_KEY=${NANOGPT_API_KEY:-}
     - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+    - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
     - TOGETHER_API_KEY=${TOGETHER_API_KEY:-}
     - HOMEASSISTANT_TOKEN=${HOMEASSISTANT_TOKEN:-}
     # The one private range the SSRF check treats as this house. Empty means

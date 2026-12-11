@@ -133,6 +133,8 @@ services:
           # each member's omp-serve when it is omp (docs/opencode-programmer.md).
           PROGRAMMER_LOCAL_HARNESS: "{derived.programmer_local_harness}"
           OMP_SERVERS: "{derived.omp_servers}"
+          PROGRAMMER_CLOUD_OMP_MODEL: "{derived.programmer_cloud_omp_model}"
+          PROGRAMMER_OMP_ONLY: "{derived.programmer_omp_only}"
           # The host side of the dashboard mount, and the same path
           # `portal_dashboard:` above writes. The compose file carried a
           # default for it and nothing exported it, so the two agreed only on
@@ -252,8 +254,12 @@ services:
           # already in the backup inventory and already covered by
           # guard_state_paths(); a second declaration would be one more thing
           # to keep in docs/backups.md for no gain.
+          # `skip_dirs: [private]`: the private chat writes nothing here
+          # (docs/private-space.md); if a folder by that name ever appears it
+          # is a bug, and the backup is the second lock that keeps it out.
           - { path: "{paths.state}/home-core/history", mount: /app/history,
-              env: HOMECORE_HISTORY_DIR, renamed_from: "{paths.state}/home-web/history" }
+              env: HOMECORE_HISTORY_DIR, renamed_from: "{paths.state}/home-web/history",
+              skip_dirs: [private] }
           - { path: "{paths.state}/home-core/certs", mount: /certs,
               env: HOMECORE_CERTS_DIR, renamed_from: "{paths.state}/home-web/certs" }
           # The shared user store: written by the entry page, read here.
@@ -928,7 +934,7 @@ services:
                  # `--check-contract` exists for. Empty is fine for an
                  # endpoint that answers whoever asks.
                  IMAGE_API_KEY,
-                 OPENROUTER_API_KEY, OPENAI_API_KEY, NANOGPT_API_KEY]
+                 OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, NANOGPT_API_KEY]
       per_member: ["NANOBOT_API_SECRET_{M}", "HOMECORE_PROXY_TOKEN_{M}",
                    "PAPERLESS_API_TOKEN_{M}"]
 
@@ -1127,7 +1133,7 @@ services:
       # exporting it.
       optional: [HOMEASSISTANT_TOKEN, VOICE_GATEWAY_TOKEN, NTFY_CREDENTIALS,
                  TOGETHER_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY,
-                 IMAGE_API_KEY, NANOGPT_API_KEY]
+                 ANTHROPIC_API_KEY, IMAGE_API_KEY, NANOGPT_API_KEY]
       # Deliberately no per_member block. `docker compose up` re-interpolates
       # the whole environment, so anything absent here is blank in the
       # container, which for this service is the point.

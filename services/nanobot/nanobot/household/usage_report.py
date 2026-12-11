@@ -112,6 +112,10 @@ def report_usage(session_key: str | None, model: str | None,
     span (a plan step) passes its own `latency_ms` and leaves the span's
     counters to the turn's own report.
     """
+    from nanobot.household.private import usage_key as _private_usage_key
+
+    # A private turn is recorded as the scope alone (household.private).
+    session_key = _private_usage_key(session_key)
     if not usage:
         return
     base, user, token = _homeweb()

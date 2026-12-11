@@ -42,6 +42,18 @@ PRESET_ATTR = "household_preset_runtime"
 # Set by a caller (the morning greeting) for a turn that answers here and now:
 # no routing, no delegation, no plan steps handed out (fork `inline=True`).
 INLINE_ATTR = "household_inline"
+
+
+def _scheduled(msg: Any) -> bool:
+    """A turn a cron job started. Its text was settled when it was scheduled
+    ("send X, then say Y"), so it runs in one turn with every tool rather than
+    as a plan: the 06:05 wake-up was planned in two steps, its first step said
+    "call exec" -- which a plan step never has -- and the local model read
+    files until its budget ran out; the message went out 72 s late (nightly
+    review #49). It is still routed, so it runs on the model its words call for."""
+    from nanobot.cron.session_turns import is_cron_turn
+
+    return is_cron_turn(getattr(msg, "metadata", None))
 NOTE_ATTR = "household_turn_note"
 FAST_ATTR = "household_fast_act"  # (task or None, text, label, started) for the shadow log
 BILL_ATTR = "household_bill_delegated"
@@ -172,6 +184,7 @@ class HouseholdAgentLoop(AgentLoop):
                 ctx.runtime = runtime
             self._fast_act_start(ctx, route)
             if (route is not None and route.label == "long" and self._plain_turn(ctx)
+                    and not _scheduled(ctx.msg)
                     and RUNTIME.config.agents.defaults.routing.mode == "active"):
                 ctx.attributes[NOTE_ATTR] = household_plan.MODE_NOTE  # A4: plan it
         await super()._build_turn(ctx)

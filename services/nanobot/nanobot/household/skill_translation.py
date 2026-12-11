@@ -28,6 +28,7 @@ from typing import Any
 
 from loguru import logger
 
+from nanobot.agent.tools.exec_session import MAX_YIELD_MS
 from nanobot.household.profiling import note_event
 from nanobot.household.skill_invocation import echoed_skill_invocation as _echoed_skill_invocation
 from nanobot.household.skill_invocation import register_skill_translation
@@ -217,6 +218,19 @@ async def maybe_translate_skill_calls(
                 changed = True
                 continue
 
+        # household: a private turn does not run skills that write or send
+        # something outside the conversation (household.private).
+        from nanobot.household.private import skill_refusal as _private_refusal
+
+        private_no = _private_refusal(
+            _resolve_skill_name(str(invocation.get("skill") or ""), skill_paths)
+            or os.path.basename(os.path.dirname(path)))
+        if private_no:
+            note_event("refused:private")
+            _refuse(new_tool_calls, i, tc, private_no, refusals)
+            changed = True
+            continue
+
         # The skill's directory is its name whatever the model called it.
         unasked = not_asked_for(
             _resolve_skill_name(str(invocation.get("skill") or ""), skill_paths)
@@ -318,7 +332,15 @@ async def maybe_translate_skill_calls(
         register_skill_translation(exec_cmd)
         skills_by_index[i] = skill_name
         invocations_by_index[i] = {k: v for k, v in invocation.items() if k != "skill"}
-        new_tool_calls[i] = ToolCallRequest(id=tc.id, name="exec", arguments={"command": exec_cmd})
+        # Wait for it to finish: exec's default is to hand back a session
+        # after one second, and a skill that makes network calls (the
+        # weather) outlasts that -- the model got "Process running", saw no
+        # forecast and called the skill again (nightly review, #51). exec
+        # returns as soon as the process exits, so a quick skill is no slower.
+        new_tool_calls[i] = ToolCallRequest(
+            id=tc.id, name="exec",
+            arguments={"command": exec_cmd, "yield_time_ms": MAX_YIELD_MS},
+        )
         changed = True
         logger.info("Skill translation: {} → python exec (via {})", skill_name, tc.name)
 

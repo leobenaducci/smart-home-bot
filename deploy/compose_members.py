@@ -147,6 +147,7 @@ def member_env(cfg: dict, mid: str, index: int) -> list[str]:
         "OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}",
         "NANOGPT_API_KEY=${NANOGPT_API_KEY:-}",
         "OPENAI_API_KEY=${OPENAI_API_KEY:-}",
+        "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}",
         "TOGETHER_API_KEY=${TOGETHER_API_KEY:-}",
         # The two image slots, chosen on the admin page's Models tab and
         # exported by `image_model_env()`. All four are passed even when the

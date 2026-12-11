@@ -63,7 +63,7 @@
       <div class="field">
         <label for="code-local-context">{{ t('admin.codebench.context') }}</label>
         <select id="code-local-context" name="code_local_context">
-          {% for c in [32768, 65536, 131072, 262144] %}<option value="{{ c }}" {% if c == code_local.context %}selected{% endif %}>{{ c // 1024 }}k</option>{% endfor %}
+          {% for c in [32768, 65536, 131072, 262144, 393216] %}<option value="{{ c }}" {% if c == code_local.context %}selected{% endif %}>{{ c // 1024 }}k</option>{% endfor %}
         </select>
       </div>
     </div>
@@ -77,8 +77,24 @@
         <p class="help">{{ t('admin.models.code_local_engine_help') }}</p>
       </div>
     </div>
-    <label class="check-row"><input type="checkbox" name="code_local_first" value="1" {% if code_local.first %}checked{% endif %}>
-      {{ t('admin.codebench.programmer_first_label') }}</label>
+    <div class="fields">
+      <div class="field">
+        <label for="code-primary">{{ t('admin.models.code_primary') }}</label>
+        <select id="code-primary" name="programmer_primary">
+          <option value="cloud" {% if code_local.order.primary == 'cloud' %}selected{% endif %}>{{ t('admin.models.code_kind_cloud') }}</option>
+          <option value="local" {% if code_local.order.primary == 'local' %}selected{% endif %}>{{ t('admin.models.code_kind_local') }}</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="code-secondary">{{ t('admin.models.code_secondary') }}</label>
+        <select id="code-secondary" name="programmer_secondary">
+          <option value="none" {% if code_local.order.secondary == 'none' %}selected{% endif %}>{{ t('admin.models.code_kind_none') }}</option>
+          <option value="cloud" {% if code_local.order.secondary == 'cloud' %}selected{% endif %}>{{ t('admin.models.code_kind_cloud') }}</option>
+          <option value="local" {% if code_local.order.secondary == 'local' %}selected{% endif %}>{{ t('admin.models.code_kind_local') }}</option>
+        </select>
+      </div>
+    </div>
+    <p class="help">{{ t('admin.models.code_order_help') }}</p>
     <div class="fields">
       <div class="field">
         <label for="code-local-lan">{{ t('admin.models.code_local_lan') }}</label>

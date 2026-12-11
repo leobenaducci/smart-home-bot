@@ -275,6 +275,68 @@ other = A._turn_new("999000222", "homeweb:999000222:2026-09-02:dev", "2026-09-02
 check("a member without an omp-serve of their own is never sent to somebody else's",
       A._omp_url("999000222") == "", A._omp_url("999000222"))
 
+print("with the cloud model on omp too (Go cancelled, 2026-12-10)")
+A.PROGRAMMER_CLOUD_OMP_MODEL = "anthropic/claude-haiku-5-5"
+cloud = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:cloud", "2026-09-02", None, "programmer")
+cloud["force_engine"] = "go"
+t, (err, retry), fake = run(GOOD, turn=cloud)
+sent = fake.to("/v1/turn")
+check("a cloud-engine turn runs on omp, with that model named", t["engine"] == "go"
+      and t["harness"] == "omp" and sent and sent[0]["json"].get("model") == "anthropic/claude-haiku-5-5",
+      (t.get("engine"), t.get("harness"), sent))
+check("under the conversation's plain key, not the local engine's",
+      sent and not sent[0]["json"]["key"].startswith(A.OPENCODE_LOCAL_PREFIX), sent)
+check("and it is not announced as the local model", not [e for e in emitted if "hint" in e], emitted)
+check("no opencode session was made for it",
+      not [u for _, u, _ in fake.calls if u.startswith("http://127.0.0.1:4096")],
+      [u for _, u, _ in fake.calls])
+t, (err, retry), fake = run(GOOD)
+sent = fake.to("/v1/turn")
+check("the local turn is unchanged: no model field", sent and "model" not in sent[0]["json"], sent)
+cloud = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:cloud2", "2026-09-02", None, "programmer")
+cloud["force_engine"] = "go"
+t, (err, retry), fake = run([{"type": "end", "status": "error", "message": "the tool crashed"}], turn=cloud)
+check("a cloud failure that is not the provider being out is shown as the error it is",
+      err and "tool crashed" in err and "local" not in err.lower() and retry is False
+      and not A._go_is_out(), (err, retry))
+cloud = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:cloud3", "2026-09-02", None, "programmer")
+cloud["force_engine"] = "go"
+t, (err, retry), fake = run([{"type": "end", "status": "error",
+                              "message": "Your credit balance is too low to access the Anthropic API."}],
+                            turn=cloud)
+check("the cloud model's credit running out hands the turn to the local model",
+      retry is True and "local model takes the turn" in (err or "") and A._go_is_out(), (err, retry))
+check("for a while, with the wait said in words", A._go_out["reset"] == "an hour", A._go_out)
+t2 = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:cloud3", "2026-09-02", None, "programmer")
+check("and the next attempt is the local engine", A._opencode_engine(t2, "go on") == "local")
+A._go_out.update(until=0.0, reset="")
+cloud = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:cloud5", "2026-09-02", None, "programmer")
+cloud["force_engine"] = "go"
+t, (err, retry), fake = run([{"type": "text", "delta": "Looking at the"},
+                             {"type": "end", "status": "error",
+                              "message": "Your credit balance is too low to access the Anthropic API."}],
+                            turn=cloud)
+check("out of credit after it said something: still handed over, by name, set apart",
+      retry is True and t.get("escalate") is True and t["text"].endswith("\n\n---\n\n"),
+      (err, retry, t.get("escalate"), t["text"][-30:]))
+A._go_out.update(until=0.0, reset="")
+cloud = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:cloud6", "2026-09-02", None, "programmer")
+cloud["force_engine"] = "go"
+t, (err, retry), fake = run(GOOD, turn=cloud, turn_status=401)
+check("omp-serve refusing us (401) is an error, not the cloud being out",
+      retry is False and not A._go_is_out() and "401" in (err or ""), (err, retry))
+A._go_out.update(until=0.0, reset="")
+A.PROGRAMMER_OMP_ONLY = True
+cloud = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:cloud4", "2026-09-02", None, "programmer")
+cloud["force_engine"] = "go"
+t, (err, retry), fake = run(GOOD, turn=cloud, health=False)
+check("omp down in omp-only mode: an error, not an opencode turn", retry is False
+      and "omp" in (err or "").lower() and not [u for _, u, _ in fake.calls
+                                                 if u.startswith("http://127.0.0.1:4096")],
+      (err, [u for _, u, _ in fake.calls]))
+A.PROGRAMMER_OMP_ONLY = False
+A.PROGRAMMER_CLOUD_OMP_MODEL = ""
+
 shutil.rmtree(tmp, ignore_errors=True)
 print()
 if failures:
