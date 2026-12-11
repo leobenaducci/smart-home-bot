@@ -380,40 +380,6 @@ function peopleMarkers() {
 
 function isOn(d) { return ON_STATES.includes((d.primary_state || {}).state); }
 
-// A device that dropped off its network is drawn, not just dimmed: a black
-// outline of what it is with a slash through it, the one marker on the plan
-// with no colour and no emoji, so "gone" cannot be read as "off". 24x24, one
-// stroke, `currentColor`, so it follows the page's own foreground in light and
-// dark. The slash has a halo in the marker's background colour that cuts the
-// outline where they cross.
-const GLYPHS = {
-  light: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z',
-  switch: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4',
-  plug: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4',
-  fan: 'M12 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM12 10.5C12 5 16 4 17 6.5c1 2.5-3 4-5 4M13.5 12c5.5 0 6.5 4 4 5-2.5 1-4-3-4-5M12 13.5c0 5.5-4 6.5-5 4-1-2.5 3-4 5-4M10.5 12C5 12 4 8 6.5 7c2.5-1 4 3 4 5',
-  cover: 'M5 3h14v18H5zM12 3v18M5 12h14',
-  climate: 'M10 14.5V5a2 2 0 0 1 4 0v9.5a4 4 0 1 1-4 0z',
-  lock: 'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3',
-  media: 'M3 5h18v12H3zM8 21h8M12 17v4',
-  vacuum: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
-  sensor: 'M6 3h12v18H6zM9 7h6M9 11h6',
-  binary_sensor: 'M6 3h10v18H6zM16 3l3 2v16h-3M13 12h.01',
-  button: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
-  camera: 'M3 7h12v10H3zM15 11l6-3v8l-6-3',
-  repeater: 'M5 10a10 10 0 0 1 14 0M8 13a6 6 0 0 1 8 0M11 16a2 2 0 0 1 2 0M12 19h.01',
-  other: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01',
-};
-
-function missingGlyph(d) {
-  const svg = el('svg', { viewBox: '0 0 24 24', width: 24, height: 24, fill: 'none',
-    'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' });
-  svg.setAttribute('class', 'missing-glyph');
-  svg.append(el('path', { d: GLYPHS[d.kind] || GLYPHS.other, stroke: 'currentColor', 'stroke-width': 1.6 }));
-  svg.append(el('path', { d: 'M4 4L20 20', class: 'halo', 'stroke-width': 4.5 }));
-  svg.append(el('path', { d: 'M4 4L20 20', stroke: 'currentColor', 'stroke-width': 1.8 }));
-  return svg;
-}
-
 function marker(d) {
   const b = document.createElement('button');
   b.className = 'marker' + (isOn(d) ? ' on' : '') + (d.missing ? ' missing' : '') +

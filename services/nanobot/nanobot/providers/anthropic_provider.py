@@ -50,7 +50,15 @@ _ADAPTIVE_ONLY_MIN_VERSIONS = {
 _THINKING_DISABLE_MIN_VERSIONS = {
     "opus": (5, 0),
     "sonnet": (5, 0),
+    # Haiku 5.x thinks by default (adaptive) and accepts `disabled` at effort
+    # high or below: measured 2026-12-11 on claude-haiku-5-5, no 400.
+    "haiku": (5, 0),
 }
+# Where `disabled` itself is refused with a 400: Opus 5.5 cannot turn thinking
+# off at all (the nearest is effort low), and Sonnet 5.5 spells "off" as
+# `between_tools`.
+_THINKING_NO_DISABLE_MIN_VERSIONS = {"opus": (5, 5)}
+_THINKING_BETWEEN_TOOLS_MIN_VERSIONS = {"sonnet": (5, 5)}
 _SAMPLING_DEPRECATED_MODELS = {"claude-mythos-preview"}
 
 
@@ -623,7 +631,12 @@ class AnthropicProvider(LLMProvider):
         ):
             # These models think by default, so omission would not honor an
             # explicit request to disable thinking.
-            kwargs["thinking"] = {"type": "disabled"}
+            if _model_version_at_least(model_name, _THINKING_NO_DISABLE_MIN_VERSIONS):
+                kwargs["output_config"] = {"effort": "low"}
+            elif _model_version_at_least(model_name, _THINKING_BETWEEN_TOOLS_MIN_VERSIONS):
+                kwargs["thinking"] = {"type": "between_tools"}
+            else:
+                kwargs["thinking"] = {"type": "disabled"}
         elif reasoning_effort_lower == "adaptive":
             # Adaptive thinking: model decides when and how much to think
             # Also auto-enables interleaved thinking between tool calls.

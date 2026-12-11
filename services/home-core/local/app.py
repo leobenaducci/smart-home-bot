@@ -9619,6 +9619,20 @@ def _oc2_collect(base, session_id, text, timeout):
     return ''.join(out).strip(), 'opencode stopped answering part way through'
 
 
+def _programmer_on_omp(local):
+    """Whether a Programmer turn whose engine gave *local* (the local model,
+    or None for the cloud) belongs on omp rather than opencode."""
+    return bool(local or PROGRAMMER_CLOUD_OMP_MODEL)
+
+
+def _programmer_omp_bound(turn, msg_content=''):
+    """Whether this turn will run on this member's omp-serve: the same choice
+    `_turn_attempt_opencode` makes, asked before it, so the two cannot drift."""
+    engine = _opencode_engine(turn, msg_content)
+    local = _opencode_local_model() if engine == 'local' else None
+    return _programmer_on_omp(local) and bool(_omp_url(turn['user']))
+
+
 def _omp_url(username):
     """This person's own omp-serve, or '' -- their own for the reason
     `_opencode_url` is: it holds their MCP token and nobody else's."""
@@ -9897,14 +9911,15 @@ def _turn_attempt_opencode(turn, msg_content):
         turn['oc_key'] = (OPENCODE_LOCAL_PREFIX if local else '') + turn['chat_id']
         # The local model's turn on omp, when this member has one up; opencode
         # otherwise, as before. Go is always opencode.
-        on_omp = bool(local or PROGRAMMER_CLOUD_OMP_MODEL)
+        on_omp = _programmer_on_omp(local)
         omp_base = _omp_url(username) if on_omp else ''
         cloud_omp = PROGRAMMER_CLOUD_OMP_MODEL if (omp_base and not local) else ''
-        if omp_base and not _omp_up(omp_base):
+        omp_up = bool(omp_base) and _omp_up(omp_base)
+        if omp_base and not omp_up:
             app.logger.warning('omp: %s is not answering', omp_base)
             if not PROGRAMMER_OMP_ONLY:
                 omp_base = cloud_omp = ''
-        if on_omp and PROGRAMMER_OMP_ONLY and not (omp_base and _omp_up(omp_base)):
+        if on_omp and PROGRAMMER_OMP_ONLY and not omp_up:
             # No quiet detour through opencode: this turn belongs on omp.
             return t_for(username, 'programmer.omp_down'), False
         turn['harness'] = 'omp' if omp_base else 'opencode'
@@ -10366,7 +10381,11 @@ def _turn_attempt(turn, api, nanobot_id, msg_content, powerful, profile):
     # Asked once: `_opencode_url` reads users.json through `find_user`, and
     # `_opencode_on` asks the same question a second time otherwise.
     base = _opencode_url(username) if _opencode_on(turn.get('space')) else ''
-    if base and _opencode_ready(base, _opencode_directory(username)):
+    # A turn that belongs on omp, with no detour allowed, does not wait on
+    # opencode serve: it never talks to it, and opencode being down used to
+    # hand it quietly to nanobot instead (review 2026-12-11).
+    if base and ((PROGRAMMER_OMP_ONLY and _programmer_omp_bound(turn, msg_content))
+                 or _opencode_ready(base, _opencode_directory(username))):
         # Recorded on the turn, not re-decided at cancel time. `_opencode_ready`
         # is cached and can flip between a turn starting and somebody pressing
         # Stop -- and a cancel that asks again could abort an opencode session

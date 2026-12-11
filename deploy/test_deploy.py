@@ -19,6 +19,7 @@ import json as _json
 import os as _os
 import tempfile as _tf
 import json
+import types
 import importlib.util
 import os
 import pathlib
@@ -5425,6 +5426,40 @@ try:
 except (SystemExit, D.DeployError):
     _ok = True
 check("  refused: an arm on a provider this assistant does not declare", _ok)
+
+print("\na serve unit nobody runs any more is stopped, and only that one")
+
+
+class _UnitTarget:
+    def __init__(self, listing):
+        self.listing, self.cmds = listing, []
+
+    def run(self, cmd, capture=False, check=True):
+        self.cmds.append(cmd)
+        return types.SimpleNamespace(stdout=self.listing if "list-units" in cmd else "",
+                                     returncode=0)
+
+
+_ut = _UnitTarget("omp-serve@user1.service loaded active running omp-serve user1\n"
+                  "omp-serve@user3.service loaded active running omp-serve user3\n"
+                  "/home/x/.config/systemd/user/default.target.wants/:\n"
+                  "omp-serve@user4.service opencode-serve@user1.service omp-serve@.service\n"
+                  "omp-serve@bad;rm.service omp-serve-old@user9.service\n")
+_gone = D.retire_serve_units(_ut, "omp-serve", ["user1"], "/home/x/.config", _Out(),
+                             env_file="home-stack/omp-serve-{m}.env")
+check("  the units of members no longer here are retired, and nothing else",
+      _gone == ["user3", "user4"], _gone)
+check("  each is disabled and stopped, and its env file (the key) removed",
+      "systemctl --user disable --now omp-serve@user3" in _ut.cmds
+      and "rm -f /home/x/.config/home-stack/omp-serve-user4.env" in _ut.cmds
+      and not any("user1" in c and "disable" in c for c in _ut.cmds), _ut.cmds)
+_ut = _UnitTarget("omp-serve@user1.service omp-serve@user2.service")
+check("  the harness off omp retires every omp-serve",
+      D.retire_serve_units(_ut, "omp-serve", [], "/c", _Out()) == ["user1", "user2"])
+_ut = _UnitTarget("")
+check("  nothing listed, nothing done",
+      D.retire_serve_units(_ut, "opencode-serve", ["user1"], "/c", _Out()) == []
+      and not any("disable" in c for c in _ut.cmds))
 
 if failures:
     print(f"{len(failures)} FAILED: " + ", ".join(failures))

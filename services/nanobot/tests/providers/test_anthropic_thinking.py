@@ -198,3 +198,21 @@ def test_reasoning_effort_string_none_does_not_enable_thinking() -> None:
     kw = _build(_make_provider(), "none")
     assert "thinking" not in kw
     assert kw["temperature"] == 0.7
+
+
+def test_haiku_5_5_none_disables_default_thinking() -> None:
+    kw = _build(_make_provider("claude-haiku-5-5"), "none")
+    assert kw["thinking"] == {"type": "disabled"}
+
+
+def test_opus_5_5_none_lowers_effort_instead_of_disabling() -> None:
+    # `disabled` is a 400 on Opus 5.5 at every effort level.
+    kw = _build(_make_provider("claude-opus-5-5"), "none")
+    assert "thinking" not in kw
+    assert kw["output_config"] == {"effort": "low"}
+
+
+def test_sonnet_5_5_none_uses_between_tools() -> None:
+    # `disabled` is a 400 on Sonnet 5.5; `between_tools` takes no other field.
+    kw = _build(_make_provider("claude-sonnet-5-5"), "none")
+    assert kw["thinking"] == {"type": "between_tools"}

@@ -1654,7 +1654,7 @@ def everyday_local(cfg: dict) -> dict:
     except (TypeError, ValueError):
         raise SystemExit("cloud.everyday_local.gpu, .context and .parallel are numbers")
     if not 0 <= gpu <= 15 or not 4096 <= context <= 262144 or not 1 <= parallel <= 8:
-        raise SystemExit("cloud.everyday_local: gpu 0-15, context 4096-393216, parallel 1-8")
+        raise SystemExit("cloud.everyday_local: gpu 0-15, context 4096-262144, parallel 1-8")
     roles = conf.get("roles", ["everyday", "planner"])
     if not isinstance(roles, list) or not roles or any(r not in EVERYDAY_LOCAL_ROLES for r in roles):
         raise SystemExit("cloud.everyday_local.roles is a list of " + ", ".join(EVERYDAY_LOCAL_ROLES))
@@ -1972,6 +1972,44 @@ def _close_programmer_local_lan(target, cfg: dict, fallback: dict, user_units: s
 
 
 OMP_MIN_VERSION = (18, 12)
+
+
+SERVE_INSTANCE_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def serve_instances(listing: str, prefix: str) -> set:
+    """The instance names of `<prefix>@<name>.service` in a systemctl listing
+    or a directory of unit links, matched exactly -- a loose parse here stops
+    somebody's working server."""
+    found = set()
+    for token in (listing or "").split():
+        token = token.rsplit("/", 1)[-1]
+        if token.startswith(prefix + "@") and token.endswith(".service"):
+            name = token[len(prefix) + 1:-len(".service")]
+            if SERVE_INSTANCE_RE.fullmatch(name):
+                found.add(name)
+    return found
+
+
+def retire_serve_units(target, prefix: str, keep: list, cfgroot: str, out,
+                       env_file: str = "") -> list:
+    """Stop and disable every `<prefix>@<member>` not in *keep*; with
+    *env_file* (`{m}` for the member, under *cfgroot*), delete its env file too,
+    which for omp-serve holds the Anthropic key. Returns who was retired."""
+    listing = target.run(
+        f"systemctl --user list-units --all --plain --no-legend {shlex.quote(prefix + '@*')} "
+        f"2>/dev/null; ls {shlex.quote(cfgroot)}/systemd/user/*.wants/ 2>/dev/null || true",
+        capture=True, check=False)
+    gone = sorted(serve_instances(getattr(listing, "stdout", "") or "", prefix) - set(keep))
+    for member in gone:
+        target.run(f"systemctl --user disable --now {shlex.quote(f'{prefix}@{member}')}",
+                   check=False)
+        if env_file:
+            target.run(f"rm -f {shlex.quote(cfgroot + '/' + env_file.format(m=member))}",
+                       check=False)
+    if gone:
+        out.ok(f"{prefix} stopped for {', '.join(gone)}: no longer theirs to run")
+    return gone
 
 
 def write_omp_serve(target, cfg: dict, cfgroot: str, root: str, members: list,
@@ -8061,6 +8099,14 @@ def deploy_service(name: str, spec: dict, cfg: dict, secrets: dict,
             if fallback.get("harness") == "omp":
                 write_omp_serve(target, cfg, cfgroot, root, members_here, env, secrets,
                                 fallback, gen, out)
+            # Whoever is no longer here (a Programmer switched off, a member
+            # removed, the harness moved off omp) has their unit stopped. Ports
+            # are positional, so a unit left running holds the next member's
+            # port and answers for them with its own MCP token and workspace.
+            retire_serve_units(target, "opencode-serve", members_here, cfgroot, out)
+            retire_serve_units(target, "omp-serve",
+                               members_here if fallback.get("harness") == "omp" else [],
+                               cfgroot, out, env_file="home-stack/omp-serve-{m}.env")
 
             if started:
                 out.ok(f"opencode config and {len(agents)} agent(s) written for "

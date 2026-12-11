@@ -330,6 +330,30 @@ check("omp down in omp-only mode: an error, not an opencode turn", retry is Fals
       and "omp" in (err or "").lower() and not [u for _, u, _ in fake.calls
                                                  if u.startswith("http://127.0.0.1:4096")],
       (err, [u for _, u, _ in fake.calls]))
+
+print("\nopencode serve down does not send an omp turn to nanobot")
+_saved_ready, _saved_attempt_oc = A._opencode_ready, A._turn_attempt_opencode
+_ready_asked, _went = [], []
+A._opencode_ready = lambda *a, **k: (_ready_asked.append(a) or False)
+A._turn_attempt_opencode = lambda t, m: (_went.append(t["chat_id"]) or (None, False))
+A.requests = Fake(GOOD)
+cloud5 = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:cloud5", "2026-09-02", None, "programmer")
+cloud5["force_engine"] = "go"
+r = A._turn_attempt(cloud5, "http://nanobot.invalid", "user1", "hola", True, "programmer")
+check("an omp-bound turn goes to the Programmer without asking opencode",
+      _went == [cloud5["chat_id"]] and _ready_asked == [] and cloud5["backend"] == "opencode",
+      (_went, _ready_asked, cloud5.get("backend")))
+A.PROGRAMMER_OMP_ONLY = False
+_went.clear()
+cloud6 = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:cloud6", "2026-09-02", None, "programmer")
+cloud6["force_engine"] = "go"
+try:
+    A._turn_attempt(cloud6, "http://nanobot.invalid", "user1", "hola", True, "programmer")
+except Exception:
+    pass
+check("without omp-only, opencode's readiness is still asked (it may take the turn)",
+      len(_ready_asked) == 1, _ready_asked)
+A._opencode_ready, A._turn_attempt_opencode = _saved_ready, _saved_attempt_oc
 A.PROGRAMMER_OMP_ONLY = False
 A.PROGRAMMER_CLOUD_OMP_MODEL = ""
 
