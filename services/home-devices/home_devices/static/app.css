@@ -213,3 +213,8 @@ button.tile { cursor:pointer; }
 :root[data-theme=dark] .tile.on, :root[data-theme=dark] .marker.on, :root[data-theme=dark] button.power.on { filter:brightness(.9); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) .tile.on, :root:not([data-theme=light]) .marker.on,
   :root:not([data-theme=light]) button.power.on { filter:brightness(.9); } }
+
+/* Inside the app's Casa screen (?embed=1): Casa has the header and the switch
+   between rooms and plan, so the page keeps only what is under them. */
+:root[data-embed] header, :root[data-embed] .page-tabs { display:none; }
+:root[data-embed] #plan-stage { height:calc(100vh - 140px); }

@@ -7,9 +7,18 @@
   const KEY = 'devices-theme';
   const ORDER = ['auto', 'dark', 'light'];
   const GLYPH = { auto: '◐', dark: '☾', light: '☀' };
-  const fromUrl = new URLSearchParams(location.search).get('theme');
-  if (ORDER.includes(fromUrl)) try { localStorage.setItem(KEY, fromUrl); } catch (e) {}
-  const read = () => { try { return localStorage.getItem(KEY) || 'auto'; } catch (e) { return 'auto'; } };
+  const params = new URLSearchParams(location.search);
+  const fromUrl = params.get('theme');
+  // `?embed=1`: the page inside another screen (the app's Casa), which has
+  // its own header and its own way between rooms and plan. Its theme is that
+  // screen's and is not kept: the same storage serves the page in Alfred.
+  const embedded = params.get('embed') === '1';
+  if (embedded) document.documentElement.dataset.embed = '1';
+  if (ORDER.includes(fromUrl) && !embedded) try { localStorage.setItem(KEY, fromUrl); } catch (e) {}
+  const read = () => {
+    if (embedded && ORDER.includes(fromUrl)) return fromUrl;
+    try { return localStorage.getItem(KEY) || 'auto'; } catch (e) { return 'auto'; }
+  };
   const apply = mode => {
     if (mode === 'auto') delete document.documentElement.dataset.theme;
     else document.documentElement.dataset.theme = mode;
