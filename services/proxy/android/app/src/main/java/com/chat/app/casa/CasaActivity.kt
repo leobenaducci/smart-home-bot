@@ -15,6 +15,10 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -112,14 +116,80 @@ class CasaActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(12), dp(12), dp(24))
         }
-        root.addView(ScrollView(this).apply { isFillViewport = true; addView(body) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        // Rooms or plan. The plan is the Devices page's own map, embedded:
+        // drawing, editing and dragging live there, and a second copy of
+        // them here would be one to drift.
+        tabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(bg)
+            setPadding(dp(12), dp(10), dp(12), 0)
+        }
+        root.addView(tabs)
+        rooms = ScrollView(this).apply { isFillViewport = true; addView(body) }
+        val stage = FrameLayout(this)
+        stage.addView(rooms, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT))
+        planHost = stage
+        root.addView(stage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
+        showPlan(getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("plan", false))
 
         readCache()
         status.text = t("devices.casa_loading")
         render()
-        io.execute { if (CasaText.refresh(applicationContext)) main.post { render() } }
+        io.execute { if (CasaText.refresh(applicationContext)) main.post { render(); paintTabs() } }
+    }
+
+    private lateinit var tabs: LinearLayout
+    private lateinit var rooms: ScrollView
+    private lateinit var planHost: FrameLayout
+    private var plan: WebView? = null
+    private var planShown = false
+
+    private fun paintTabs() {
+        tabs.removeAllViews()
+        for ((label, isPlan) in listOf(t("devices.tab_rooms") to false, t("devices.tab_map") to true)) {
+            val on = isPlan == planShown
+            tabs.addView(TextView(this).apply {
+                text = label; textSize = 14f; gravity = Gravity.CENTER
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(if (on) bg else ink)
+                background = if (on) round(ink, 18) else round(Color.TRANSPARENT, 18, line)
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+                setOnClickListener { if (!on) showPlan(isPlan) }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) })
+        }
+    }
+
+    private fun showPlan(show: Boolean) {
+        planShown = show
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("plan", show).apply()
+        if (show && plan == null) {
+            plan = WebView(this).apply {
+                setBackgroundColor(bg)
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                val home = android.net.Uri.parse(CasaApi.url("/")).host
+                webViewClient = object : WebViewClient() {
+                    // The plan stays the plan: nothing in it navigates away.
+                    override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) =
+                        r.url.host != home
+                }
+                loadUrl(CasaApi.url("/?embed=1&theme=${if (dark) "dark" else "light"}#map"))
+            }
+            planHost.addView(plan, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        plan?.visibility = if (show) View.VISIBLE else View.GONE
+        rooms.visibility = if (show) View.GONE else View.VISIBLE
+        paintTabs()
+        if (!show && ::body.isInitialized) load(force = true)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (planShown) showPlan(false) else super.onBackPressed()
     }
 
     override fun onResume() {
@@ -136,6 +206,7 @@ class CasaActivity : Activity() {
     }
 
     override fun onDestroy() {
+        plan?.destroy()
         super.onDestroy()
         io.shutdownNow()
     }
@@ -144,7 +215,7 @@ class CasaActivity : Activity() {
     private val tick = object : Runnable {
         override fun run() {
             if (!visible) return
-            if (busy.isEmpty()) load(force = false)
+            if (busy.isEmpty() && !planShown) load(force = false)
             main.postDelayed(this, POLL_MS)
         }
     }

@@ -12,6 +12,8 @@ import org.json.JSONObject
 object CasaText {
     private val EN = mapOf(
         "devices.title" to "The House",
+        "devices.tab_rooms" to "Rooms",
+        "devices.tab_map" to "Map",
         "devices.rooms_none" to "No room",
         "devices.rooms_empty" to "No device has a room yet. Give one a room in the list, or drop it on the plan.",
         "devices.room_on" to "All on",

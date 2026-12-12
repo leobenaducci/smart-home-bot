@@ -198,6 +198,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- The home-screen widget: one row of the app's doors. -->
+        <receiver
+            android:name=".widget.AlfredWidget"
+            android:label="${assistantName}"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/alfred_widget_info" />
+        </receiver>
         <!-- "Posponer 5 min" on a family message alert. -->
         <receiver
             android:name=".family.FamilyAlert$ActionReceiver"
