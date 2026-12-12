@@ -380,6 +380,15 @@ function peopleMarkers() {
 
 function isOn(d) { return ON_STATES.includes((d.primary_state || {}).state); }
 
+// "24° · 55%": the room's temperature and humidity, as the device reports
+// them (web.py readings_of). Rounded: a plan is glanced at, not read.
+function readingText(d) {
+  const r = d.readings || {}, parts = [];
+  if (r.temperature) parts.push(`${Math.round(r.temperature.value)}°`);
+  if (r.humidity) parts.push(`${Math.round(r.humidity.value)}%`);
+  return parts.join(' · ');
+}
+
 function marker(d) {
   const b = document.createElement('button');
   b.className = 'marker' + (isOn(d) ? ' on' : '') + (d.missing ? ' missing' : '') +
@@ -390,6 +399,14 @@ function marker(d) {
   const label = document.createElement('span');
   label.className = 'label'; label.textContent = d.name;
   b.append(label);
+  const reading = readingText(d);
+  if (reading) {
+    // Always shown, unlike the name: the reading is why somebody looks.
+    const r = document.createElement('span');
+    r.className = 'reading'; r.textContent = reading;
+    b.append(r);
+    b.title += ` — ${reading}`;
+  }
   b.addEventListener('pointerdown', e => startDrag(e, d, b));
   return b;
 }

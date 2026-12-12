@@ -165,3 +165,30 @@ def test_live_states_report_what_can_light_up_and_never_switch_anything(tmp_path
             assert body["states"] == {"oficina-tomi": {"state": "on", "brightness": 128}}
             assert (await c.post("/api/states", headers=headers())).status == 405
     asyncio.run(go())
+
+
+def test_a_device_reports_the_rooms_temperature_and_humidity():
+    from home_devices.web import readings_of
+    # An A/C as SmartThings reports it: the climate entity's own attributes,
+    # and a sensor of each kind beside it.
+    ac = {
+        "climate.pieza_tomi_ac": {"state": "off", "attributes": {
+            "current_temperature": 23.4, "current_humidity": 51, "temperature": 24}},
+        "sensor.pieza_tomi_ac_temperature": {"state": "23.5", "attributes": {
+            "device_class": "temperature", "unit_of_measurement": "°C"}},
+        "sensor.pieza_tomi_ac_humidity": {"state": "52", "attributes": {
+            "device_class": "humidity", "unit_of_measurement": "%"}},
+        "sensor.pieza_tomi_ac_power": {"state": "120", "attributes": {"device_class": "power"}},
+    }
+    assert readings_of(ac) == {"temperature": {"value": 23.5, "unit": "°C"},
+                               "humidity": {"value": 52.0, "unit": "%"}}
+    # The climate entity alone is enough; the target setpoint is not the room.
+    only = {"climate.x": ac["climate.pieza_tomi_ac"]}
+    assert readings_of(only) == {"temperature": {"value": 23.4, "unit": "°C"},
+                                 "humidity": {"value": 51.0, "unit": "%"}}
+    # A sensor that is down falls back to the climate reading, not to nothing.
+    down = {**ac, "sensor.pieza_tomi_ac_humidity": {"state": "unavailable",
+            "attributes": {"device_class": "humidity"}}}
+    assert readings_of(down)["humidity"] == {"value": 51.0, "unit": "%"}
+    # A light measures nothing.
+    assert readings_of({"light.oficina_tomi": {"state": "on", "attributes": {"brightness": 200}}}) == {}

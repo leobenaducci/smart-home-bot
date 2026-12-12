@@ -70,6 +70,11 @@ select.merge { font:inherit; font-size:13px; max-width:11em; padding:3px 4px; bo
   font-size:11px; line-height:1.2; padding:1px 5px; border-radius:6px; background:var(--card); color:var(--fg);
   border:1px solid var(--line); display:none; pointer-events:none; }
 .marker:hover .label, .editing .marker .label { display:block; }
+/* A device's reading (temperature, humidity) sits above the marker, always
+   visible; the name keeps the space below for hover. */
+.marker .reading { position:absolute; bottom:36px; left:50%; transform:translateX(-50%); white-space:nowrap;
+  font-size:11px; line-height:1.2; padding:1px 5px; border-radius:6px; background:var(--card); color:var(--fg);
+  border:1px solid var(--line); pointer-events:none; font-variant-numeric:tabular-nums; }
 .editing .marker { cursor:move; }
 .marker.ghost { position:fixed; z-index:10; pointer-events:none; opacity:.85; }
 .fit { position:absolute; right:8px; bottom:8px; }

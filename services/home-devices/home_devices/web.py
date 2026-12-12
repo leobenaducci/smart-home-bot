@@ -64,6 +64,48 @@ def member_locales(raw: str) -> dict[str, str]:
     return out
 
 
+# What a device measures, for the plan: the room's temperature and humidity.
+# A sensor says what it measures in `device_class`; a climate entity (an A/C, a
+# thermostat) carries the room's reading as `current_temperature` and
+# `current_humidity`. A dedicated sensor wins over the climate attribute -- an
+# A/C's own sensor entity is the same probe, with its unit spelled out.
+READINGS = ("temperature", "humidity")
+
+
+def _number(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None             # "unavailable", "unknown", missing
+    return n if n == n else None
+
+
+def readings_of(states: dict) -> dict:
+    """{temperature: {value, unit}, humidity: {value, unit}}, only what is known."""
+    from_climate: dict = {}
+    from_sensor: dict = {}
+    for entity_id, st in states.items():
+        if not isinstance(st, dict):
+            continue
+        attrs = st.get("attributes") or {}
+        domain = str(entity_id).split(".", 1)[0]
+        if domain in ("climate", "humidifier"):
+            for kind, key, unit in (("temperature", "current_temperature", "°C"),
+                                    ("humidity", "current_humidity", "%")):
+                n = _number(attrs.get(key))
+                if n is not None:
+                    from_climate.setdefault(kind, {"value": n, "unit": unit})
+        elif domain == "sensor" and attrs.get("device_class") in READINGS:
+            n = _number(st.get("state"))
+            if n is not None:
+                kind = attrs["device_class"]
+                from_sensor.setdefault(kind, {"value": n, "unit": attrs.get("unit_of_measurement")
+                                               or ("°C" if kind == "temperature" else "%")})
+    return {**from_climate, **from_sensor}
+
+
 class App:
     def __init__(self, registry: Registry, ha: HomeAssistant | None, secret: str,
                  default_locale: str = "en", locales: dict | None = None, mcp_token: str = "",
@@ -112,6 +154,7 @@ class App:
             view["primary_state"] = states.get(primary[0]) if primary else next(iter(states.values()), None)
         view["via"] = preferred["backend"] if preferred else None
         view["actions"] = control.capabilities(view)
+        view["readings"] = readings_of(states)
         return view
 
     # --- pairing: a LAN bulb and the named light it is -------------------
