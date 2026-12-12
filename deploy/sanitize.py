@@ -160,37 +160,6 @@ RESIDUAL = list(_LOCAL.get("RESIDUAL", [])) + [
 ]
 
 
-def _rut_check_digit(body: str) -> str:
-    """The verifier for a Chilean RUT, which is what makes this checkable.
-
-    The enumerated form -- five literal numbers in a tracked file -- was there
-    because "ports, timestamps and DB ids are all 8-9 digit numbers too", and
-    that reasoning was sound. But a RUT carries its own checksum, so the shape
-    can be validated instead of the values listed: this catches every
-    member's id, including the ones this package was never told about, and
-    names none of them.
-    """
-    total, factor = 0, 2
-    for digit in reversed(body):
-        total += int(digit) * factor
-        factor = 2 if factor == 7 else factor + 1
-    rest = 11 - (total % 11)
-    return {11: "0", 10: "k"}.get(rest, str(rest))
-
-
-def looks_like_a_national_id(token: str) -> bool:
-    """An 8-9 digit run whose last character is its own valid check digit."""
-    token = token.lower()
-    if not (8 <= len(token) <= 9) or not token[:-1].isdigit():
-        return False
-    if not (token[-1].isdigit() or token[-1] == "k"):
-        return False
-    # 11111111-1 and friends: a repeated digit validates but is a placeholder.
-    if len(set(token[:-1])) == 1:
-        return False
-    return _rut_check_digit(token[:-1]) == token[-1]
-
-
 # Compiled once, for the same reason PEOPLE_PATTERNS is: cmd_check() runs every
 # one of these against every line of every candidate file -- ~235k lines here,
 # so a per-line re.search(str, ...) pays the pattern-cache lookup a few million
