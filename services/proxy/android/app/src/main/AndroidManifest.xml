@@ -214,6 +214,15 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/alfred_widget_info" />
         </receiver>
+        <!-- The widget's +: a reminder or an event from a sentence, a
+             dictation or a photo. A sheet over whatever was on screen, in a
+             task of its own so it never brings Alfred's along. -->
+        <activity
+            android:name=".widget.QuickAddActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="com.chat.app.quickadd"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <!-- "Posponer 5 min" on a family message alert. -->
         <receiver
             android:name=".family.FamilyAlert$ActionReceiver"

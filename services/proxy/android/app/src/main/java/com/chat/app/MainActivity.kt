@@ -1619,6 +1619,10 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         super.onPause()
+        // Leaving the chat is when a reminder made in it should reach the
+        // home-screen widget, not half an hour later.
+        val ctx = applicationContext
+        Thread { com.chat.app.widget.AlfredWidget.refresh(ctx) }.start()
         // The live meter listens only while the chat is in front; the page
         // asks again when it is visible.
         beaconWatch?.stop(); beaconWatch = null
