@@ -182,6 +182,22 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Casa: the house's lights and devices, a card a room and a tile a
+             device -- the everyday screen a lights app gives, on the house's
+             own device service. Its own launcher entry, like Familia Chat. -->
+        <activity
+            android:name=".casa.CasaActivity"
+            android:exported="true"
+            android:label="Casa"
+            android:icon="@mipmap/ic_casa"
+            android:roundIcon="@mipmap/ic_casa"
+            android:taskAffinity="com.chat.app.casa"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <!-- "Posponer 5 min" on a family message alert. -->
         <receiver
             android:name=".family.FamilyAlert$ActionReceiver"

@@ -9,4 +9,6 @@
     <color name="family_muted">#847E6E</color>
     <color name="family_line">#DDD5C3</color>
     <color name="family_card">#F7F3EA</color>
+    <!-- Casa, the devices screen: the lit bulb in its icon. -->
+    <color name="casa_accent">#F3C94A</color>
 </resources>
