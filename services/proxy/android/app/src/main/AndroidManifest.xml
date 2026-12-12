@@ -168,13 +168,17 @@
 
         <!-- The family chat, native and offline-first: its own launcher entry,
              with its own icon, so it can be opened when the chat page cannot
-             load and is not mistaken for a second copy of the app. -->
+             load and is not mistaken for a second copy of the app. Its own
+             task, as Casa has: sharing Alfred's put the chat under whatever
+             Alfred opened next, and Back from a page opened by the widget
+             landed in the family chat. -->
         <activity
             android:name=".family.FamilyActivity"
             android:exported="true"
             android:label="Familia Chat"
             android:icon="@mipmap/ic_family"
             android:roundIcon="@mipmap/ic_family"
+            android:taskAffinity="com.chat.app.family"
             android:windowSoftInputMode="adjustResize"
             android:launchMode="singleTop">
             <intent-filter>
