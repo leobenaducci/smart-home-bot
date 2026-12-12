@@ -262,6 +262,17 @@ def collect(state: Path, day: str, tz: timezone | None = None, sample: float = 0
                 # review flagged itself (2026-12-06, #43).
                 same = (lambda x, c=m.get("conv"): x.get("conv") == c)
                 ask = next((x for x in reversed(msgs[:i]) if x.get("role") == "user" and same(x)), None)
+                # What came just before the question in the same conversation:
+                # Alfred's previous answer, or a reminder posted unprompted. A
+                # turn read without it is a turn misread -- a chore reminder
+                # Alfred followed up looked unasked for, and a child teasing
+                # him five times in a row looked like five failures
+                # (2026-12-12).
+                k = next((j for j in range(i - 1, -1, -1) if msgs[j] is ask), None)
+                # A reminder or an alert is posted into the chat with no
+                # conversation of its own; the person sees it all the same.
+                before = next((x for x in reversed(msgs[:k])
+                               if same(x) or x.get("conv") is None), None) if k else None
                 start = int((ask or {}).get("ts", 0) / 1000) or ts - JOIN_AFTER_S
                 joined = [k for k, r in enumerate(mine) if k not in used and r.scope == scope
                           and start - JOIN_BEFORE_S <= r.ts <= ts + JOIN_AFTER_S]
@@ -274,6 +285,7 @@ def collect(state: Path, day: str, tz: timezone | None = None, sample: float = 0
                     elif ask and _similar(nxt.get("text") or "", ask.get("text") or "") >= 0.5:
                         followup = "rephrase"
                 ep = {"day": day, "login": login, "scope": scope, "ts": ts,
+                      "before": _clip((before or {}).get("text", "")),
                       "request": _clip((ask or {}).get("text", "")),
                       "answer": _clip(m.get("text", "")),
                       "next": _clip((nxt or {}).get("text", "")) if followup else "",
@@ -292,7 +304,7 @@ def collect(state: Path, day: str, tz: timezone | None = None, sample: float = 0
             turns.setdefault(r.turn_id or f"row{k}", []).append(r)
         for tid, rs in turns.items():
             ep = {"day": day, "login": login, "scope": rs[0].scope, "ts": rs[-1].ts,
-                  "request": "", "answer": "", "next": "", "followup": "",
+                  "before": "", "request": "", "answer": "", "next": "", "followup": "",
                   "interrupted": False, "feedback": None, "plan": False}
             _fold_rows(ep, rs, events)
             episodes.append(ep)

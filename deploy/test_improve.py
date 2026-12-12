@@ -162,6 +162,7 @@ def msg(role, text, t, **kw):
     msg("bot", "Son las 10.", T0 + 605),
     msg("user", "armá un plan de estudio largo", T0 + 1200),
     msg("bot", "Empiezo por…", T0 + 1260, interrupted=True),
+    msg("bot", "Hora de la loza", T0 + 1700, conv=None),
     msg("user", "cuánto cuesta el pasaje a Rosario", T0 + 1800),
     msg("bot", "No sé.", T0 + 1810),
     msg("user", "no, buscalo en la web", T0 + 1840),
@@ -228,6 +229,9 @@ check("a Stop is a signal", "stopped" in by["armá un plan de estudio largo"]["s
 check("«no, …» right after is a correction",
       by["cuánto cuesta el pasaje a Rosario"]["followup"] == "correction"
       and by["cuánto cuesta el pasaje a Rosario"]["next"] == "no, buscalo en la web")
+check("a turn carries what came just before it in its conversation",
+      by["cuánto cuesta el pasaje a Rosario"]["before"] == "Hora de la loza"
+      and by["prendé Oficina Tomi"]["before"] == "", by["cuánto cuesta el pasaje a Rosario"])
 check("a profession's turn joins its own scope, and a slow one says so",
       by["un afiche"]["scope"] == "dsg" and "slow" in by["un afiche"]["signals"], by.get("un afiche"))
 check("a failed turn nobody reads in the chat is kept from its usage alone",
@@ -1068,6 +1072,10 @@ _eps = [
      "request": "qué hora es", "answer": "no sé", "feedback": {"rating": "down", "note": "mal"}},
     {"id": "c3", "scope": "", "signals": [], "sampled": True, "request": "hola", "answer": "hola"},
 ]
+_t = RV._episode_text({"id": "x", "signals": ["correction"], "before": "Hora de la loza",
+                       "answer": "¿Cuál hiciste?\n\n:::ask\n- Loza\n:::"})
+check("the review sees the message before a turn, and an answer's line breaks",
+      "just before, in the chat: Hora de la loza" in _t and "¿Cuál hiciste? ⏎ :::ask ⏎ - Loza ⏎ :::" in _t, _t)
 _p = RV.build_prompt(_eps, "counts here")
 check("the prompt carries the flagged turns, worst first, and not the sampled one",
       _p.index("id b2") < _p.index("id a1") and "id c3" not in _p, _p[-400:])

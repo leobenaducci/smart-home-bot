@@ -57,14 +57,20 @@ calls tools (lights and devices, lists, reminders, search...).
 
 Below: a day of counts, then the turns that code flagged, worst first. Each turn
 has an id, its signals, how long it took, which tools it called in order, the
-runner's events, and the redacted request and answer. Signals:
+runner's events, the message just before it in the chat (Alfred's previous
+answer, or a reminder posted on its own), and the redacted request and answer.
+Line breaks in them are shown as ⏎. Signals:
 - slow_action / slow_chat: took longer than that kind of turn should (an action
   is one or two steps in one system; it should take a few seconds).
 - many_calls_action: called more tools than a one-system request needs.
 - stop:<reason>: the runner stopped it (repeated_tool_calls, max_iterations...).
 - event:<code>: the runner noticed something (parse = a tool call written as
   text, refused = a change refused, llm = an empty or failed model answer).
-- thumbs_down, stopped, correction, rephrase: the person was not happy.
+- thumbs_down, stopped: the person was not happy.
+- correction, rephrase: a guess by a pattern -- the next message began with
+  "no" or similar, or repeated the question. In casual conversation that is
+  often play or banter, not a complaint: count it only when the next message
+  shows the answer was wrong, and drop the turn otherwise.
 
 Group the turns into at most {max_issues} issues, most important first. An issue
 is one cause, not one turn: three slow light commands with the same detour are
@@ -97,7 +103,9 @@ def _worst_first(eps: list[dict]) -> list[dict]:
 
 def _episode_text(e: dict) -> str:
     def clip(t):
-        t = " ".join(str(t or "").split())
+        # Line breaks kept, visibly: an answer flattened to one line had its
+        # buttons block read as "broken" when it was on lines of its own.
+        t = " ⏎ ".join(" ".join(ln.split()) for ln in str(t or "").splitlines() if ln.strip())
         return t if len(t) <= TEXT_CLIP else t[:TEXT_CLIP] + " [...]"
     lat = f"{(e.get('latency_ms') or 0) / 1000:.1f}s" if e.get("latency_ms") else "?"
     lines = [f"- id {e['id']} | scope {e.get('scope') or 'chat'} | {lat} | "
@@ -106,6 +114,8 @@ def _episode_text(e: dict) -> str:
              f"  tools ({len(e.get('tools') or [])}): {', '.join(e.get('tools') or []) or 'none'}"]
     if e.get("events"):
         lines.append("  events: " + ", ".join(f"{k} x{v}" for k, v in e["events"].items()))
+    if e.get("before"):
+        lines.append(f"  just before, in the chat: {clip(e['before'])}")
     if e.get("request"):
         lines.append(f"  asked: {clip(e['request'])}")
     if e.get("answer"):
