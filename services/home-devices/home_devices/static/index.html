@@ -9,6 +9,7 @@
 <script src="static/app.js" defer></script>
 <script src="static/plan.js" defer></script>
 <script src="static/rooms.js" defer></script>
+<script src="static/roomlist.js" defer></script>
 <script src="static/locate.js" defer></script>
 <script src="static/find.js" defer></script>
 </head>
@@ -20,9 +21,14 @@
 </header>
 <nav class="tabs page-tabs" role="tablist">
   <button class="tab" role="tab" data-page="map" data-i18n="devices.tab_map">Map</button>
+  <button class="tab" role="tab" data-page="rooms" data-i18n="devices.tab_rooms">Rooms</button>
   <button class="tab" role="tab" data-page="list"><span data-i18n="devices.tab_list">Devices</span> <span id="tab-new" class="count"></span></button>
 </nav>
 <main>
+  <div id="page-rooms" class="page" hidden>
+    <div id="room-cards" class="room-cards"></div>
+    <p id="rooms-empty" class="hint" hidden data-i18n="devices.rooms_empty">No device has a room yet. Give one a room in the list, or drop it on the plan.</p>
+  </div>
   <div id="page-list" class="page" hidden>
   <section id="new-section" hidden>
     <h2><span data-i18n="devices.new_heading">New devices</span> <span id="new-count" class="count"></span></h2>

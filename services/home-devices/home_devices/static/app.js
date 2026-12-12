@@ -57,6 +57,10 @@ async function api(path, opts = {}) {
   return body;
 }
 
+// What counts as "on" for a device's main state, shared by the list and the
+// rooms view so the two never disagree about the same lamp.
+const ON = ['on', 'open', 'playing', 'heat', 'cool', 'auto', 'cleaning', 'heat_cool', 'dry', 'fan_only'];
+
 function stateText(d) {
   const first = d.primary_state || Object.values(d.states || {})[0];
   if (!first) return '';
@@ -96,7 +100,7 @@ function row(d) {
   };
   if (d.status === 'active' && (d.actions || []).includes('toggle')) {
     const st = (d.primary_state || {}).state;
-    const on = ['on', 'open', 'playing', 'heat', 'cool', 'auto', 'cleaning'].includes(st);
+    const on = ON.includes(st);
     const b = document.createElement('button');
     b.className = 'power' + (on ? ' on' : '');
     b.textContent = on ? t('devices.turn_off') : t('devices.turn_on');
@@ -198,16 +202,18 @@ function render() {
   document.getElementById('tab-new').textContent = groups.new.length ? `(${groups.new.length})` : '';
   document.getElementById('ignored-count').textContent = groups.ignored.length ? `(${groups.ignored.length})` : '';
   document.getElementById('empty').hidden = devices.length > 0;
+  if (window.roomsRender) window.roomsRender();
   if (window.planRender) window.planRender();
 }
 
 // Two pages: the map (plans, people, room calibration) and the device list.
 // Which one is open is remembered on this device, and the hash links to one.
 function showPage(name) {
-  if (!['map', 'list'].includes(name)) name = 'map';
+  if (!['map', 'rooms', 'list'].includes(name)) name = 'map';
   document.querySelectorAll('.page-tabs .tab').forEach(b => b.classList.toggle('current', b.dataset.page === name));
   document.getElementById('page-map').hidden = name !== 'map';
   document.getElementById('page-list').hidden = name !== 'list';
+  document.getElementById('page-rooms').hidden = name !== 'rooms';
   try { localStorage.setItem('devices.page', name); } catch { /* private mode */ }
   if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
   if (name === 'map' && window.planShown) window.planShown();   // it was laid out at zero size

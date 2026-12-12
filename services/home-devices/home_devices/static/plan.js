@@ -6,7 +6,7 @@
 //
 // Shares app.js's globals: devices, api, csrf, t, ICONS, render.
 const SVGNS = 'http://www.w3.org/2000/svg';
-const ON_STATES = ['on', 'open', 'playing', 'heat', 'cool', 'auto', 'cleaning'];
+const ON_STATES = ON;   // app.js: one list for the list, the rooms and the plan
 const plan = { list: [], doc: null, id: null, view: null, editing: false, dragging: false, picked: null };
 
 function store(key, value) {
