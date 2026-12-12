@@ -604,7 +604,8 @@ _ACTION_TO_SKILL: dict[str, str] = {
     "make_video": "studio", "studio_queue": "studio",
     # family-message (Alfred → another member's Alfred)
     "send_family_message": "family-message", "send_message_to": "family-message",
-    "ask_family": "family-message",
+    "ask_family": "family-message", "announce": "family-message",
+    "list_announcements": "family-message", "remove_announcement": "family-message",
     # notifications (other apps' notifications relayed from the phone)
     "reply_notification": "notifications", "list_notifications": "notifications",
     # file-share (continued)

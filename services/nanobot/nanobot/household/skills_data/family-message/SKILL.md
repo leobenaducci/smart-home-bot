@@ -1,6 +1,6 @@
 ---
 name: family-message
-description: "Invoke with JSON: {\"skill\":\"family-message\",\"action\":\"...\"}. Talk to ANOTHER household member's assistant. send_family_message(to, text, [path]) sends a message: it arrives in that person's chat and rings their phone — use it for \"tell X\", \"send this to X\", \"let X know\". ask_family(to, question) ASKS their assistant something and returns the answer without interrupting that person. Use it whenever the request is directed at somebody else in the house rather than at the person speaking."
+description: "Invoke with JSON: {\"skill\":\"family-message\",\"action\":\"...\"}. Talk to ANOTHER household member's assistant. send_family_message(to, text, [path]) sends a message: it arrives in that person's chat and rings their phone — use it for \"tell X\", \"send this to X\", \"let X know\". ask_family(to, question) ASKS their assistant something and returns the answer without interrupting that person. Use it whenever the request is directed at somebody else in the house rather than at the person speaking. announce(text, [when]) is a parent telling the WHOLE family something (\"announce\", \"tell everyone\", \"family reminder\", a family plan): it shows on everyone's widget, and with `when` rings the family again at that time."
 # `always: true`: the body below is in every prompt, so this description
 # carries triggers rather than the API -- the body and the skill's own code
 # already hold that. Measured 2026-09-10: every model that fumbled this
@@ -60,6 +60,29 @@ chat message, no notification. It is a query between Alfreds.
 - `"I don't know"` or `answered: false` is an answer. **Say so plainly** rather
   than filling the gap with what seems likely. Attribute what you do get:
   "according to Robin, ...".
+
+## announce (parents)
+
+For the whole family at once: "anuncia que el sábado comemos donde la abuela",
+"family reminder: the plumber comes Tuesday at 10". It is posted in the family
+group of the family chat (everyone's phone rings) and stays on every person's
+widget until it is over. Only a parent may; anyone else gets a refusal -- then
+offer to send it to the parents with `send_family_message` instead.
+
+`when` is the house's local time, `YYYY-MM-DD HH:MM`, or `YYYY-MM-DD` for a whole
+day: work it out from today's date. Give it whenever the message names a day or
+an hour -- at that time the family is reminded. Without one it shows for a
+week; `until` (`YYYY-MM-DD`) sets the last day instead.
+
+```json
+{"skill": "family-message", "action": "announce", "text": "Comemos donde la abuela", "when": "2026-12-14 13:30"}
+{"skill": "family-message", "action": "announce", "text": "Esta semana no se usa la secadora: está en reparación", "until": "2026-12-18"}
+{"skill": "family-message", "action": "list_announcements"}
+{"skill": "family-message", "action": "remove_announcement", "id": 12}
+```
+
+Not for one person: a message to one member is `send_family_message`, and a
+reminder for the speaker alone is a reminder of their own.
 
 ## Rules
 
