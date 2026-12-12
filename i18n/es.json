@@ -2459,5 +2459,12 @@
   "devices.casa_neutral": "Neutro",
   "devices.casa_cool": "Frío",
   "devices.casa_colour": "Color",
-  "devices.casa_hold_hint": "Toca para encender o apagar; mantén presionada una luz para atenuarla o cambiar su color."
+  "devices.casa_hold_hint": "Toca para encender o apagar; mantén presionada una luz para atenuarla o cambiar su color.",
+  "widget.dow_0": "lun",
+  "widget.dow_1": "mar",
+  "widget.dow_2": "mié",
+  "widget.dow_3": "jue",
+  "widget.dow_4": "vie",
+  "widget.dow_5": "sáb",
+  "widget.dow_6": "dom"
 }

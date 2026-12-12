@@ -40,6 +40,9 @@ with open(os.path.join(dst, "users.json"), "w", encoding="utf-8") as f:
 sys.path.insert(0, dst)
 import app as A  # noqa: E402
 
+A.init_tasks_db()
+A.init_family_chat_db()
+
 failures = []
 
 
@@ -80,16 +83,22 @@ print("the next reminders come from the person's own assistant")
 r = client.get('/chat/api/upcoming?limit=3', headers=H1)
 j = r.get_json()
 check("200 with the list", r.status_code == 200 and j['ok'] and j['reminders'][0]['id'] == 'a1', j)
+check("and the same in the merged list, as words and a time",
+      j['items'][0] == {'kind': 'reminder', 'text': 'Dentista Tomi', 'at_ms': 1797100000000,
+                        'recurring': False}, j['items'])
 check("asked at /v1/cron/upcoming with the limit",
       asked and asked[-1][0].endswith('/v1/cron/upcoming') and str(asked[-1][1]['limit']) == '3', asked)
 answers['resp'] = A.requests.RequestException('down')
 j = client.get('/chat/api/upcoming', headers=H1).get_json()
-check("an assistant that is down is an empty list, not an error", j == {'ok': False, 'reminders': []}, j)
+DOWN = {'ok': True, 'reminders_ok': False, 'reminders': [], 'items': []}
+check("an assistant that is down is an empty list, not an error", j == DOWN, j)
 answers['resp'] = _Resp(False, {})
 j = client.get('/chat/api/upcoming', headers=H1).get_json()
-check("one too old to list them likewise", j == {'ok': False, 'reminders': []}, j)
+check("one too old to list them likewise", j == DOWN, j)
 j = client.get('/chat/api/upcoming', headers=H2).get_json()
-check("a person with no assistant gets an empty list", j == {'ok': False, 'reminders': []}, j)
+check("a person with no assistant gets an empty list", j == DOWN, j)
+check("a job named like a file reads as words", A._reminder_text('despertar-juana-605') == 'Despertar juana'
+      and A._reminder_text('Llamar a Pili') == 'Llamar a Pili')
 check("signed out is refused", A.app.test_client().get('/chat/api/upcoming').status_code == 401)
 
 print("quick add: into the chat, to Alfred with the photo, an id to poll")

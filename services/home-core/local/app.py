@@ -3762,30 +3762,109 @@ QUICK_ADD_PROMPT = (
     "tool: an appointment or event becomes a reminder at a sensible time before it "
     "(say when you chose), a task becomes a reminder at the time they gave. If the "
     "date or time is missing or unreadable, ask for it in one short question "
-    "instead of guessing. Reply in one or two short sentences saying what you set "
-    "and when.\n\n{text}"
+    "instead of guessing.{family} Reply in one or two short sentences saying what "
+    "you set and when.\n\n{text}"
+)
+# Only a parent's quick add may become an announcement: the portal refuses
+# anyone else's, so offering it to a child would only end in a refusal.
+QUICK_ADD_FAMILY = (
+    " If it is meant for the whole family (\"for everyone\", \"announce\", \"tell "
+    "the family\", a family plan or a house rule), make it a family announcement "
+    "with the family-message skill's `announce` action instead -- with `when` if "
+    "it has a date or time, so the family is reminded then too."
 )
 
 
 @app.route('/chat/api/upcoming')
 @_geo_native_auth
 def chat_api_upcoming():
-    """The person's next reminders and events, for the widget. Read from their
-    own assistant, which owns them; an assistant that is down or too old to
-    list them answers an empty list and `ok: false`, never an error page."""
+    """What is coming for this person, for the widget, in one list (`items`):
+    their reminders and events, read from their own assistant, which owns
+    them; today's chores still to do, overdue ones included; and what the
+    parents announced to the family. `reminders` is the first of those alone,
+    the shape the first widget read. An assistant that is down or too old to
+    list them leaves its part out (`reminders_ok: false`), never an error page.
+    """
     username = session['user']
+    try:
+        limit = max(1, min(int(request.args.get('limit') or 8), 20))
+    except ValueError:
+        limit = 8
+    reminders = _upcoming_reminders(username, limit)
+    items = [{'kind': 'reminder', 'text': _reminder_text(r.get('name')), 'at_ms': r.get('next_run_at_ms'),
+              'recurring': bool(r.get('recurring'))} for r in (reminders or [])]
+    try:
+        items += _upcoming_tasks(username)
+    except Exception:                                              # noqa: BLE001
+        app.logger.exception('widget: chores for %s', username)
+    try:
+        items += [{'kind': 'announce', 'text': a['text'], 'by': a['by'], 'at_ms': a['at_ms'],
+                   'all_day': a['all_day'], 'created': a['created']} for a in announce_active()]
+    except Exception:                                              # noqa: BLE001
+        app.logger.exception('widget: announcements')
+    end_of_today = _announce_end_of_day_ms(int(time.time() * 1000))
+
+    def order(it):
+        if it.get('at_ms'):
+            return (1, it['at_ms'])
+        if it['kind'] == 'announce':                # no date: the newest on top
+            return (0, -(it.get('created') or 0))
+        return (1, end_of_today)                     # a chore with no hour: today, after the timed ones
+    items.sort(key=order)
+    return jsonify(ok=True, reminders_ok=reminders is not None, reminders=reminders or [],
+                   items=items[:limit])
+
+
+def _upcoming_reminders(username, limit):
+    """The person's reminders from their assistant, or None when it cannot say."""
     api, nanobot_id = _nanobot_for(username)
     if not api:
-        return jsonify(ok=False, reminders=[])
+        return None
     try:
         r = requests.get(f'{api}/cron/upcoming', headers=nanobot_auth_headers(nanobot_id),
-                         params={'limit': request.args.get('limit', 5)}, timeout=8)
-        items = (r.json() or {}).get('reminders', []) if r.ok else None
+                         params={'limit': limit}, timeout=8)
+        return (r.json() or {}).get('reminders', []) if r.ok else None
     except (requests.RequestException, ValueError):
-        items = None
-    if items is None:
-        return jsonify(ok=False, reminders=[])
-    return jsonify(ok=True, reminders=items)
+        return None
+
+
+def _reminder_text(name):
+    """A job's name as a person reads it. Alfred names some jobs like files
+    (`despertar-juana-605`): that one reads "Despertar juana" -- the time is the
+    widget's to show, not the name's."""
+    name = str(name or '').strip()
+    if name and ' ' not in name and re.search(r'[-_]', name):
+        words = [w for w in re.split(r'[-_]+', name) if w and not w.isdigit()]
+        name = ' '.join(words).capitalize() or name
+    return name[:80]
+
+
+def _upcoming_tasks(username):
+    """Today's chores still to do, overdue ones first-class: a chore waiting
+    for a parent's approval is done as far as its owner is concerned."""
+    today = _tasks_today()
+    _materialize_tasks(today)
+    iso = today.isoformat()
+    conn = _tasks_conn()
+    try:
+        rows = conn.execute('SELECT title, icon, time_start, due_date FROM tasks WHERE assignee = ? '
+                            "AND status = 'pending' AND due_date <= ? ORDER BY due_date, time_start, id",
+                            (username, iso)).fetchall()
+    finally:
+        conn.close()
+    out = []
+    for title, icon, start, due in rows:
+        at_ms = None
+        if due == iso and start:
+            try:
+                hh, mm = (int(x) for x in str(start).split(':')[:2])
+                at_ms = int(datetime.combine(today, datetime.min.time(), TASKS_TZ)
+                            .replace(hour=hh, minute=mm).timestamp() * 1000)
+            except (ValueError, TypeError):
+                at_ms = None
+        out.append({'kind': 'task', 'text': f"{icon or '✅'} {title}".strip(), 'at_ms': at_ms,
+                    'overdue': due < iso})
+    return out
 
 
 @app.route('/chat/api/quick-add', methods=['POST'])
@@ -3810,7 +3889,8 @@ def chat_api_quick_add():
     append_user_history(username, {'role': 'user', 'text': shown, 'conv': conv,
                                    'ts': conv if conv_fresh else int(time.time() * 1000)}, day)
     prompt = QUICK_ADD_PROMPT.format(text=text or '(no text: everything is in the photo)',
-                                     photo=' and the attached photo' if image else '')
+                                     photo=' and the attached photo' if image else '',
+                                     family=QUICK_ADD_FAMILY if _announce_parent(username) else '')
     reply_id = _voice_reply_open(username)
 
     def deliver():
@@ -24594,6 +24674,21 @@ def init_family_chat_db():
                 login TEXT PRIMARY KEY,
                 at INTEGER NOT NULL
             );
+            -- What a parent tells the whole family: "the plumber comes on
+            -- Tuesday", "dinner at grandma's at 8". Shown on everyone's
+            -- widget until it is over; one with a time is also a family
+            -- reminder, posted in the family group again when it is due.
+            CREATE TABLE IF NOT EXISTS fc_announcements (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                author TEXT NOT NULL,
+                text TEXT NOT NULL,
+                at_ms INTEGER,          -- when it happens; NULL when it has no time
+                all_day INTEGER NOT NULL DEFAULT 0,
+                until_ms INTEGER NOT NULL,
+                created INTEGER NOT NULL,
+                reminded INTEGER NOT NULL DEFAULT 0,
+                removed INTEGER NOT NULL DEFAULT 0
+            );
         ''')
         cols = {r[1] for r in conn.execute('PRAGMA table_info(fc_messages)')}
         for col in ('reply_name', 'reply_text'):
@@ -24839,16 +24934,27 @@ def family_chat_send():
         return jsonify(error=t('family_chat.no_thread')), 404
     if not text:
         return jsonify(error=t('family_chat.empty')), 400
-    urgent = bool(data.get('urgent'))
-    reply = _fc_reply(data)
-    client_id = str(data.get('client_id') or '')[:64] or None
+    msg_id, n, dup = _fc_deliver(me, thread, text, members, urgent=bool(data.get('urgent')),
+                                 reply=_fc_reply(data),
+                                 client_id=str(data.get('client_id') or '')[:64] or None,
+                                 sms_sent=bool(data.get('sms_sent')))
+    if dup:
+        return jsonify(ok=True, id=msg_id, duplicate=True)
+    return jsonify(ok=True, id=msg_id, recipients=n)
+
+
+def _fc_deliver(me, thread, text, members, urgent=False, reply=None, client_id=None, sms_sent=False):
+    """Store one message in *thread* from *me* and ring everyone else in it.
+    Returns (id, recipients, duplicate). The send route and the family
+    announcements both post through here, so an announcement is an ordinary
+    message in the family group, read, snoozed and seen like any other."""
     now = int(time.time())
     conn = _fc_conn()
     try:
         if client_id:
             dup = conn.execute('SELECT id FROM fc_messages WHERE client_id=?', (client_id,)).fetchone()
             if dup:
-                return jsonify(ok=True, id=dup[0], duplicate=True)
+                return dup[0], 0, True
         cur = conn.execute('INSERT INTO fc_messages (thread, sender, text, urgent, ts, client_id, '
                            'reply_name, reply_text) VALUES (?,?,?,?,?,?,?,?)',
                            (thread, me, text, int(urgent), now, client_id,
@@ -24857,7 +24963,7 @@ def family_chat_send():
         recipients = [r for r in members if r != me]
         # Sent by SMS already -- the sender's phone had no data and is syncing
         # it now -- so the SMS hand-off below must not text it a second time.
-        sms_done = now if data.get('sms_sent') else None
+        sms_done = now if sms_sent else None
         for r in recipients:
             conn.execute('INSERT INTO fc_receipts (msg_id, recipient, last_alert_at, alerts, '
                          'sms_requested_at) VALUES (?,?,?,1,?)', (msg_id, r, now, sms_done))
@@ -24876,7 +24982,7 @@ def family_chat_send():
             app.logger.exception('family chat: alert to %s failed', r)
     app.logger.info('family chat: %s sent %s to %s (%d recipient(s))%s',
                     me, msg_id, thread, len(recipients), ' URGENT' if urgent else '')
-    return jsonify(ok=True, id=msg_id, recipients=len(recipients))
+    return msg_id, len(recipients), False
 
 
 def _fc_mark(me, field, thread=None, ids=None, value=None):
@@ -25048,7 +25154,178 @@ def _family_chat_worker():
             _fc_tick()
         except Exception:                                          # noqa: BLE001
             app.logger.exception('family chat: worker pass failed')
+        try:
+            _announce_tick()
+        except Exception:                                          # noqa: BLE001
+            app.logger.exception('family announcements: worker pass failed')
         time.sleep(FC_TICK_S)
+
+
+# ---------------------------------------------------------------------------
+# Family announcements
+# ---------------------------------------------------------------------------
+# A parent says it once -- to Alfred, or through the widget's + -- and it is on
+# every phone's widget until it is over, and posted in the family group of the
+# family chat so it rings. One with a time is a family reminder as well: the
+# group hears it again when it is due. Parents only: `parents: true` on the
+# admin page, the same flag that puts somebody in the parents' group.
+ANNOUNCE_TEXT_MAX = 300
+ANNOUNCE_DEFAULT_DAYS = 7      # one with no date shows for a week
+ANNOUNCE_AFTER_MS = 3600_000   # a timed one stays up an hour past its time
+
+
+def _announce_parent(login):
+    return bool((_fc_people().get(login) or {}).get('parents'))
+
+
+def _announce_when(value):
+    """`YYYY-MM-DD HH:MM` (or with a T) or `YYYY-MM-DD`, in the house's time.
+    Returns (at_ms, all_day), (None, False) for nothing, or raises ValueError."""
+    value = str(value or '').strip().replace('T', ' ')
+    if not value:
+        return None, False
+    for fmt, all_day in (('%Y-%m-%d %H:%M', False), ('%Y-%m-%d %H:%M:%S', False), ('%Y-%m-%d', True)):
+        try:
+            dt = datetime.strptime(value, fmt).replace(tzinfo=TASKS_TZ)
+            return int(dt.timestamp() * 1000), all_day
+        except ValueError:
+            continue
+    raise ValueError(value)
+
+
+def _announce_end_of_day_ms(ms):
+    d = datetime.fromtimestamp(ms / 1000, TASKS_TZ).date()
+    return int(datetime.combine(d + timedelta(days=1), datetime.min.time(), TASKS_TZ).timestamp() * 1000) - 1
+
+
+def _announce_label(at_ms, all_day, for_login=None):
+    """"sáb 14/12 20:00" -- how the group message says when."""
+    dt = datetime.fromtimestamp(at_ms / 1000, TASKS_TZ)
+    day = t_for(for_login, f'widget.dow_{dt.weekday()}') if for_login else t(f'widget.dow_{dt.weekday()}')
+    s = f'{day} {dt.day}/{dt.month}'
+    return s if all_day else f'{s} {dt:%H:%M}'
+
+
+def _announce_family_thread(people=None):
+    g = _fc_groups(people=people).get('family')
+    return ('g:family', g['members']) if g else (None, [])
+
+
+def announce_create(author, text, when=None, until=None):
+    """Store one announcement and post it to the family group. Returns the row
+    as JSON, or raises ValueError with what the caller got wrong."""
+    text = ' '.join(str(text or '').split())[:ANNOUNCE_TEXT_MAX]
+    if not text:
+        raise ValueError('text is empty')
+    at_ms, all_day = _announce_when(when)
+    now_ms = int(time.time() * 1000)
+    if until:
+        until_ms = _announce_end_of_day_ms(_announce_when(until)[0])
+    elif at_ms is not None:
+        until_ms = _announce_end_of_day_ms(at_ms) if all_day else at_ms + ANNOUNCE_AFTER_MS
+    else:
+        until_ms = now_ms + ANNOUNCE_DEFAULT_DAYS * 86400_000
+    if until_ms <= now_ms:
+        raise ValueError('that is already over')
+    conn = _fc_conn()
+    try:
+        cur = conn.execute('INSERT INTO fc_announcements (author, text, at_ms, all_day, until_ms, created, '
+                           'reminded) VALUES (?,?,?,?,?,?,?)',
+                           (author, text, at_ms, int(all_day), until_ms, now_ms,
+                            # nothing to remind of: no time, or a whole day
+                            int(at_ms is None or all_day or at_ms <= now_ms)))
+        ann_id = cur.lastrowid
+    finally:
+        conn.close()
+    thread, members = _announce_family_thread()
+    if thread:
+        when_s = f' ({_announce_label(at_ms, all_day)})' if at_ms is not None else ''
+        try:
+            _fc_deliver(author, thread, f'📢 {text}{when_s}', members)
+        except Exception:                                          # noqa: BLE001
+            app.logger.exception('family announcements: posting %s failed', ann_id)
+    app.logger.info('family announcements: %s posted %s', author, ann_id)
+    return {'id': ann_id, 'text': text, 'at_ms': at_ms, 'all_day': all_day, 'until_ms': until_ms}
+
+
+def announce_active(now_ms=None):
+    """What is still up, newest first, with the author's name."""
+    now_ms = now_ms or int(time.time() * 1000)
+    conn = _fc_conn()
+    try:
+        rows = conn.execute('SELECT id, author, text, at_ms, all_day, until_ms, created FROM fc_announcements '
+                            'WHERE removed=0 AND until_ms > ? ORDER BY created DESC LIMIT 20',
+                            (now_ms,)).fetchall()
+    finally:
+        conn.close()
+    people = _fc_people()
+    return [{'id': r[0], 'author': r[1], 'by': (people.get(r[1]) or {}).get('name') or r[1],
+             'text': r[2], 'at_ms': r[3], 'all_day': bool(r[4]), 'until_ms': r[5], 'created': r[6]}
+            for r in rows]
+
+
+def _announce_tick():
+    """A family reminder whose time has come: said again in the family group."""
+    now_ms = int(time.time() * 1000)
+    conn = _fc_conn()
+    try:
+        due = conn.execute('SELECT id, author, text, at_ms FROM fc_announcements WHERE removed=0 AND reminded=0 '
+                           'AND at_ms IS NOT NULL AND at_ms <= ?', (now_ms,)).fetchall()
+        for row in due:
+            conn.execute('UPDATE fc_announcements SET reminded=1 WHERE id=?', (row[0],))
+    finally:
+        conn.close()
+    thread, members = _announce_family_thread()
+    for _id, author, text, at_ms in due:
+        # Late by more than the hour it stays up (the portal was down): it is
+        # over, and ringing everyone about it now would be wrong.
+        if thread and now_ms - at_ms < ANNOUNCE_AFTER_MS:
+            _fc_deliver(author, thread, f'🔔 {text}', members, urgent=False)
+
+
+@app.route('/chat/announce', methods=['POST'])
+@api_login_required
+def chat_announce():
+    """A parent's announcement or family reminder. Body: `text`, and optional
+    `when` (`YYYY-MM-DD HH:MM`, or a date for a whole day) and `until` (the last
+    day it shows). Alfred's family-message skill posts here as its person."""
+    me = session['user']
+    if not _announce_parent(me):
+        return jsonify(error='Only a parent can make a family announcement. Send it to the parents '
+                             'instead, or ask one of them.'), 403
+    data = request.get_json(silent=True) or {}
+    try:
+        row = announce_create(me, data.get('text'), data.get('when'), data.get('until'))
+    except ValueError as exc:
+        return jsonify(error=f'Not posted: {exc}. `when` is YYYY-MM-DD HH:MM or YYYY-MM-DD, '
+                             'in the house\'s time.'), 400
+    return jsonify(ok=True, **row)
+
+
+@app.route('/chat/announcements')
+@api_login_required
+def chat_announcements():
+    """Everything still up, for anyone in the house."""
+    return jsonify(announcements=announce_active())
+
+
+@app.route('/chat/announce/remove', methods=['POST'])
+@api_login_required
+def chat_announce_remove():
+    """Take one down (a parent): `id`."""
+    me = session['user']
+    if not _announce_parent(me):
+        return jsonify(error='Only a parent can take an announcement down.'), 403
+    try:
+        ann_id = int((request.get_json(silent=True) or {}).get('id'))
+    except (TypeError, ValueError):
+        return jsonify(error='id is a number from list_announcements'), 400
+    conn = _fc_conn()
+    try:
+        n = conn.execute('UPDATE fc_announcements SET removed=1 WHERE id=? AND removed=0', (ann_id,)).rowcount
+    finally:
+        conn.close()
+    return jsonify(ok=bool(n), removed=n)
 
 
 # ---------------------------------------------------------------------------

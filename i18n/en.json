@@ -2459,5 +2459,12 @@
   "devices.casa_neutral": "Neutral",
   "devices.casa_cool": "Cool",
   "devices.casa_colour": "Colour",
-  "devices.casa_hold_hint": "Tap to switch, hold a light to dim it or change its colour."
+  "devices.casa_hold_hint": "Tap to switch, hold a light to dim it or change its colour.",
+  "widget.dow_0": "Mon",
+  "widget.dow_1": "Tue",
+  "widget.dow_2": "Wed",
+  "widget.dow_3": "Thu",
+  "widget.dow_4": "Fri",
+  "widget.dow_5": "Sat",
+  "widget.dow_6": "Sun"
 }
