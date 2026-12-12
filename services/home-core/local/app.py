@@ -3748,6 +3748,82 @@ def chat_voice():
     return jsonify(ok=True, text=text, **({'reply_id': reply_id} if reply_id else {}))
 
 
+# --- the phone's widget ---------------------------------------------------
+#
+# The Alfred widget shows the next few reminders and events and has a button to
+# make one from a sentence, a dictation or a photo (an appointment e-mail, a
+# poster). Both are native-app paths, CSRF-exempt like /chat/voice: the widget
+# has no page and no browser token.
+
+QUICK_ADD_IMAGE_MAX = 8 * 1024 * 1024        # a data: URL, so about 6 MB of picture
+QUICK_ADD_PROMPT = (
+    "[Quick add, from the phone's home-screen widget] The person wants a reminder "
+    "or an event made from what follows{photo}. Make it now with your reminder "
+    "tool: an appointment or event becomes a reminder at a sensible time before it "
+    "(say when you chose), a task becomes a reminder at the time they gave. If the "
+    "date or time is missing or unreadable, ask for it in one short question "
+    "instead of guessing. Reply in one or two short sentences saying what you set "
+    "and when.\n\n{text}"
+)
+
+
+@app.route('/chat/api/upcoming')
+@_geo_native_auth
+def chat_api_upcoming():
+    """The person's next reminders and events, for the widget. Read from their
+    own assistant, which owns them; an assistant that is down or too old to
+    list them answers an empty list and `ok: false`, never an error page."""
+    username = session['user']
+    api, nanobot_id = _nanobot_for(username)
+    if not api:
+        return jsonify(ok=False, reminders=[])
+    try:
+        r = requests.get(f'{api}/cron/upcoming', headers=nanobot_auth_headers(nanobot_id),
+                         params={'limit': request.args.get('limit', 5)}, timeout=8)
+        items = (r.json() or {}).get('reminders', []) if r.ok else None
+    except (requests.RequestException, ValueError):
+        items = None
+    if items is None:
+        return jsonify(ok=False, reminders=[])
+    return jsonify(ok=True, reminders=items)
+
+
+@app.route('/chat/api/quick-add', methods=['POST'])
+@_geo_native_auth
+def chat_api_quick_add():
+    """A reminder or an event from the widget: `text` (typed or dictated on the
+    phone) and/or `image` (a data: URL). It goes into the person's chat as if
+    they had sent it -- the same conversation, so a reminder made here is bound
+    and delivered like any other -- and Alfred answers there. Answers at once
+    with a `reply_id` to poll at /chat/voice/reply, like the voice overlay."""
+    username = session['user']
+    data = request.get_json(silent=True) or {}
+    text = str(data.get('text') or '').strip()[:MAX_VOICE_TEXT_CHARS]
+    image = str(data.get('image') or '')
+    if image and (not image.startswith('data:image/') or len(image) > QUICK_ADD_IMAGE_MAX):
+        return jsonify(error='image must be a data:image URL under 8 MB'), 400
+    if not text and not image:
+        return jsonify(error='text or image'), 400
+    day = _tasks_today().isoformat()
+    conv, conv_fresh = _conv_resolve(username, day)
+    shown = ('📷 ' + text if text else '📷') if image else text
+    append_user_history(username, {'role': 'user', 'text': shown, 'conv': conv,
+                                   'ts': conv if conv_fresh else int(time.time() * 1000)}, day)
+    prompt = QUICK_ADD_PROMPT.format(text=text or '(no text: everything is in the photo)',
+                                     photo=' and the attached photo' if image else '')
+    reply_id = _voice_reply_open(username)
+
+    def deliver():
+        try:
+            reply = _alfred_notify(username, prompt, day, images=[image] if image else None)
+        except Exception:
+            reply = None
+        _voice_reply_settle(reply_id, reply)
+
+    threading.Thread(target=deliver, daemon=True).start()
+    return jsonify(ok=True, reply_id=reply_id)
+
+
 @app.route('/chat/voice/reply')
 @_geo_native_auth
 def chat_voice_reply():
@@ -13590,7 +13666,7 @@ def _with_reply_language(prompt, username):
 
 
 def _alfred_notify(username, prompt, day=None, persist=True, scope=None,
-                   timeout=90, profile=None):
+                   timeout=90, profile=None, images=None):
     """Ask the user's own Alfred (nanobot) to phrase and deliver a message.
 
     Sends `prompt` to the user's nanobot, appends Alfred's reply to the saved
@@ -13665,8 +13741,12 @@ def _alfred_notify(username, prompt, day=None, persist=True, scope=None,
             f"{nanobot_url(nanobot_id)}/chat/completions",
             headers=nanobot_auth_headers(nanobot_id),
             json={
-                'messages': [{'role': 'user',
-                              'content': _with_reply_language(prompt, username)}],
+                # `images` are data: URLs sent with the text, as the chat sends
+                # a photo: the assistant looks at them through its vision model.
+                'messages': [{'role': 'user', 'content': (
+                    [{'type': 'text', 'text': _with_reply_language(prompt, username)}]
+                    + [{'type': 'image_url', 'image_url': {'url': u}} for u in images]
+                ) if images else _with_reply_language(prompt, username)}],
                 'stream': False,
                 'session_id': chat_session,
                 'channel': 'websocket',
