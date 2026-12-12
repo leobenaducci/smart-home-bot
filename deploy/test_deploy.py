@@ -417,6 +417,15 @@ check("the tier in the manifest decides the group",
       "home-cameras" in {t["name"] for t in _wall["groups"]["basic"]}
       and "mqtt" in {t["name"] for t in _wall["groups"]["advanced"]},
       {g: [t["name"] for t in ts] for g, ts in _wall["groups"].items()})
+_tier = copy.deepcopy(CFG)
+_tier["services"]["home-cameras"]["tier"] = "advanced"
+_tier["services"]["nanobot"] = {**(_tier["services"].get("nanobot") or {}), "tier": "basic"}
+_tier_wall = json.loads(D.build_portal_dashboard(_tier))["groups"]
+check("a household may move a tile to the other row (services.<name>.tier)",
+      "home-cameras" in {t["name"] for t in _tier_wall["advanced"]}
+      and "home-cameras" not in {t["name"] for t in _tier_wall["basic"]})
+check("but not put one on the wall that the manifest gives no tile",
+      "nanobot" not in {t["name"] for g in _tier_wall.values() for t in g})
 check("`tier: none` means no tile: the assistants answer through the portal",
       "nanobot" not in _tiles, sorted(_tiles))
 # The portal reads this at the root of the house. Anything it cannot parse is
@@ -534,6 +543,11 @@ _mc = copy.deepcopy(CFG)
 _mc["services"][_sys_menu["name"]]["menu"] = "casa"
 check("services.<name>.menu puts it in that group",
       any(t["name"] == _sys_menu["name"] and t["menu"] == "casa"
+          for g in json.loads(D.build_portal_dashboard(_mc))["groups"].values()
+          for t in g))
+_mc["services"][_sys_menu["name"]]["menu"] = "advanced"
+check("and Advanced is one of the groups",
+      any(t["name"] == _sys_menu["name"] and t["menu"] == "advanced"
           for g in json.loads(D.build_portal_dashboard(_mc))["groups"].values()
           for t in g))
 _mc["services"][_sys_menu["name"]]["menu"] = "cassa"

@@ -1524,6 +1524,18 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
             {% endfor %}
           </div>
           </div>
+          {# Advanced: the services a person opens to change how the house
+             works rather than to use it -- Home Assistant is the first. Its
+             own group, so the everyday Casa list stays the things the family
+             reaches for, and absent entirely when nothing asked for it. #}
+          {% if ext_menu.advanced %}
+          <div class="app-sep"></div>
+          <button class="app-item group-btn" data-group="advanced-group" role="menuitem"
+                  aria-expanded="false" title="{{ t('nav.advanced_help') }}">🧰 {{ t('nav.advanced') }} <span class="group-caret">▸</span></button>
+          <div class="menu-group" id="advanced-group">
+            {{ ext_items(ext_menu.advanced) }}
+          </div>
+          {% endif %}
           <div class="app-sep"></div>
           <button class="app-item group-btn" data-group="ajustes-group" role="menuitem"
                   aria-expanded="false" title="{{ t('nav.settings_help') }}">⚙️ {{ t('nav.settings') }} <span class="group-caret">▸</span></button>

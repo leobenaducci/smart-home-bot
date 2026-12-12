@@ -4402,7 +4402,7 @@ def build_vps_caddyfile(cfg: dict) -> str:
     return "\n".join(lines)
 
 
-# The four groups the Alfred app's Apps menu is drawn in. A tile names one to
+# The five groups the Alfred app's Apps menu is drawn in. A tile names one to
 # appear there; naming none leaves it on the wall only, which is what every
 # tile did before this existed.
 #
@@ -4417,7 +4417,7 @@ def build_vps_caddyfile(cfg: dict) -> str:
 # served by this app. That is the existing rule in chat.html and a plugin
 # inherits it, so a plugin that gets itself proxied later changes its href and
 # nothing else.
-APP_MENU_GROUPS = ("panels", "professions", "casa", "settings")
+APP_MENU_GROUPS = ("panels", "professions", "casa", "advanced", "settings")
 
 
 def tile_menu(tile: dict, where: str) -> str:
@@ -4859,10 +4859,15 @@ def build_portal_dashboard(cfg: dict, plugins: list | None = None) -> str:
     groups = {"basic": [], "advanced": [], "extensions": []}
 
     for name, spec in all_services(manifest, cfg).items():
+        conf = services.get(name) or {}
         tier = spec.get("tier", "none")
+        # A household may move a service's tile between the two wall groups
+        # (`services.<name>.tier`), never onto or off the wall: a service the
+        # manifest gives no tile has no page to put there.
+        if tier in ("basic", "advanced") and conf.get("tier") in ("basic", "advanced"):
+            tier = conf["tier"]
         if tier not in ("basic", "advanced") or not enabled(name):
             continue
-        conf = services.get(name) or {}
         port_key = next((k for k in ("port", "web_port", "dashboard_port")
                          if isinstance(conf.get(k), int)), None)
         if not port_key:

@@ -4259,7 +4259,7 @@ CHAT_APP_LINKS = [
 # The groups the Apps menu draws, in the order the dropdown shows them. Named
 # here as well as in the deployer because this is the half that renders them:
 # a group the deployer allows and this does not is an entry that vanishes.
-CHAT_MENU_GROUPS = ('panels', 'professions', 'casa', 'settings')
+CHAT_MENU_GROUPS = ('panels', 'professions', 'casa', 'advanced', 'settings')
 
 
 def _extension_menu_links():
