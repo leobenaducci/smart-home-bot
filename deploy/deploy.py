@@ -3445,6 +3445,11 @@ def collect_env(spec: dict, unit: dict, secrets: dict, cfg: dict,
     required = list(declared.get("required", []))
     optional = list(declared.get("optional", []))
     per_member = expand_per_member(declared.get("per_member", []), members)
+    # Each person's own credentials a plugin declared (`member_secrets:`),
+    # exported under the same `_USER_<n>` names the members compose reads.
+    per_member += expand_per_member(
+        [f"{k}_{{M}}" for k in ((contributions or {}).get("member_secrets") or [])],
+        members)
 
     env: dict[str, str] = {}
     missing: list[str] = []
@@ -6738,7 +6743,10 @@ def migrate_compose_volumes(unit: dict, compose_files: list[str], legacy: str,
 #   2  `mounts:` -- a page the portal carries under its own origin (below)
 #   3  `contributes.<assistant>.mcp_servers:` -- an MCP server the assistants
 #      dial, present only while the plugin service behind it is switched on
-PLUGIN_CONTRACT = 3
+#   4  `contributes.nanobot.member_secrets:` -- a credential each person holds
+#      for themselves (their own key to a service the house already runs),
+#      filled in on that person's admin page; and a skill with only a `floor:`
+PLUGIN_CONTRACT = 4
 
 # A mount is one path segment, lower case: what a person sees in the address
 # bar, and what both the portal and the proxies route as a prefix.
@@ -6815,6 +6823,67 @@ def _check_mounts(doc: dict, spec_file: Path) -> None:
 # tool it offers (`mcp_<server>_<tool>`), so it is held to the same shape as a
 # skill name.
 MCP_SERVER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
+
+
+# A member secret is stored as `<NAME>_USER_<n>` and handed to that person's
+# assistant as `<NAME>`. The core's own per-member keys are held: a plugin that
+# declared one would be handed somebody's assistant API secret or proxy token.
+MEMBER_SECRET_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]{1,47}\Z")
+CORE_MEMBER_SECRETS = frozenset({
+    "NANOBOT_API_SECRET", "HOMECORE_PROXY_TOKEN", "PAPERLESS_API_TOKEN"})
+
+
+def _check_member_secrets(doc: dict, spec_file: Path) -> None:
+    """A plugin's `contributes.nanobot.member_secrets:`, refused when malformed.
+
+    Each person's own credential for a service the house already runs -- their
+    key to a photo library, say, which that service issues per account and this
+    stack cannot mint. Only the per-member assistants receive it: `nanobot-house`
+    signs in as nobody and sits in the shared rooms, so a person's credential
+    there is a person's library answering whoever is in the kitchen.
+    """
+    for target, block in ((doc.get("contributes") or {}).items()):
+        rows = (block or {}).get("member_secrets")
+        if rows is None:
+            continue
+        if doc.get("contract", 0) < 4:
+            raise DeployError(
+                f"{spec_file} contributes `member_secrets:`, which needs `contract: 4`")
+        if target != "nanobot":
+            raise DeployError(
+                f"{spec_file}: `member_secrets:` go to the per-member assistants "
+                f"(`nanobot`) only, not {target} -- one person's credential in a "
+                f"shared assistant answers for whoever is talking to it")
+        if not isinstance(rows, list):
+            raise DeployError(f"{spec_file}: `member_secrets:` must be a list")
+        for row in rows:
+            name = str((row or {}).get("name") or "") if isinstance(row, dict) else ""
+            if not MEMBER_SECRET_NAME_RE.fullmatch(name) or re.search(r"_USER_\d+\Z", name):
+                raise DeployError(
+                    f"{spec_file}: member secret name {name!r} must be UPPER_SNAKE "
+                    f"without a member suffix -- the deployer adds `_USER_<n>`")
+            if name in CORE_MEMBER_SECRETS:
+                raise DeployError(
+                    f"{spec_file}: {name} is a per-member key this package owns")
+
+
+def plugin_member_secrets(plugins: list[dict]) -> list[dict]:
+    """Every `member_secrets:` row the configured plugins declare, in order,
+    each as `{"name", "label", "help", "plugin"}`. Two plugins declaring one
+    name is an error: the second would read the first one's credential."""
+    out: dict[str, dict] = {}
+    for plugin in plugins:
+        block = ((plugin["doc"].get("contributes") or {}).get("nanobot") or {})
+        for row in (block.get("member_secrets") or []):
+            name = str(row["name"])
+            if name in out:
+                raise DeployError(
+                    f"two plugins declare the member secret {name}: "
+                    f"{out[name]['plugin']} and {plugin['name']}")
+            out[name] = {"name": name, "label": str(row.get("label") or name),
+                         "help": str(row.get("help") or ""),
+                         "plugin": plugin["name"]}
+    return list(out.values())
 
 
 def _check_mcp_servers(doc: dict, spec_file: Path) -> None:
@@ -6993,6 +7062,7 @@ def load_plugins(cfg: dict) -> list[dict]:
             )
         _check_mounts(doc, spec_file)
         _check_mcp_servers(doc, spec_file)
+        _check_member_secrets(doc, spec_file)
 
         name = str(doc.get("name") or directory.name)
         if name in seen:
@@ -7080,10 +7150,13 @@ def plugin_contributions(manifest: dict, service: str, cfg: dict) -> dict:
             claimed[str(key)] = plugin["name"]
         for row in (block.get("skills") or []):
             name, var = row.get("name"), row.get("env")
-            if not name or not var:
+            # No `env:` is a skill with no service behind it -- instructions
+            # for something the house runs elsewhere -- and then the floor is
+            # the skill rather than its fallback, so it must have one.
+            if not name or not (var or row.get("floor")):
                 raise DeployError(
                     f"{plugin['name']} contributes a skill to {service} with no "
-                    f"{'name' if not name else 'env'}"
+                    f"{'name' if not name else 'env or floor'}"
                 )
             if not SKILL_NAME_RE.fullmatch(str(name)):
                 raise DeployError(
@@ -7096,7 +7169,8 @@ def plugin_contributions(manifest: dict, service: str, cfg: dict) -> dict:
                     f"{plugin['name']}: skill {name!r} is one this package "
                     f"ships. A plugin adds a skill; it does not replace one."
                 )
-            skills.append((str(name), str(var), row.get("rewrite")))
+            if var:
+                skills.append((str(name), str(var), row.get("rewrite")))
             floor = row.get("floor")
             if floor:
                 path = plugin["root"] / floor
@@ -7107,6 +7181,12 @@ def plugin_contributions(manifest: dict, service: str, cfg: dict) -> dict:
                 floors.append((str(name), path))
         allowed += [str(k) for k in (block.get("allowed_env_keys") or [])]
         services = list((plugin["doc"].get("services") or {}).keys())
+        if service == "nanobot":
+            for row in (block.get("member_secrets") or []):
+                # The skill reads it through exec, which passes only what
+                # allowedEnvKeys names -- so declaring it is allowing it.
+                if str(row["name"]) not in allowed:
+                    allowed.append(str(row["name"]))
         for server, entry in ((block.get("mcp_servers") or {}).items()):
             if server in mcp_servers:
                 raise DeployError(
@@ -7119,8 +7199,11 @@ def plugin_contributions(manifest: dict, service: str, cfg: dict) -> dict:
                 "plugin": plugin["name"],
             }
 
+    member_secrets = ([r["name"] for r in plugin_member_secrets(
+        manifest.get("_plugins") or [])] if service == "nanobot" else [])
     return {"env": env, "skills": skills, "allowed_env_keys": allowed,
-            "floors": floors, "mcp_servers": mcp_servers}
+            "floors": floors, "mcp_servers": mcp_servers,
+            "member_secrets": member_secrets}
 
 
 def skill_services_value(skills: list) -> str:
@@ -8894,7 +8977,11 @@ def cmd_check_contract(cfg: dict, manifest: dict, secrets: dict) -> int:
             declared = spec.get("secrets", {}) or {}
             members = member_ids(cfg)
             optional = set(declared.get("optional", [])) | set(
-                expand_per_member(declared.get("per_member", []), members))
+                expand_per_member(declared.get("per_member", []), members)) | set(
+                expand_per_member(
+                    [f"{k}_{{M}}" for k in plugin_contributions(
+                        manifest, name, cfg).get("member_secrets") or []],
+                    members))
 
             wanted = {}
             for f in files:

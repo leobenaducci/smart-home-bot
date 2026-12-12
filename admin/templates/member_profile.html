@@ -238,6 +238,37 @@
   </form>
 </div>
 
+{# Keys this person holds for services a plugin brought along -- their own
+   account on the photo library, say -- which that service issues and this
+   stack cannot mint. Pasted here, never shown back: the field is always empty
+   and the dot says whether one is stored. Only their own assistant gets it. #}
+{% if ext_keys %}
+<div class="card">
+  <h2>{{ t('admin.profile.heading_extkeys') }}</h2>
+  <p class="intro">{{ t('admin.profile.extkeys_intro') }}</p>
+  {% for k in ext_keys %}
+  <div class="action-row" style="display:block">
+    <p><strong>{{ k.label }}</strong>
+      <span class="help">· {{ k.plugin }} ·
+        {% if k.set %}<span class="ok">●</span> {{ t('admin.profile.extkey_set') }}
+        {% else %}○ {{ t('admin.profile.extkey_unset') }}{% endif %}</span></p>
+    {% if k.help %}<p class="help">{{ k.help }}</p>{% endif %}
+    <form method="post" class="stack">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="member_secret">
+      <input type="hidden" name="name" value="{{ k.name }}">
+      <input type="password" name="value" autocomplete="off" class="mono w-name"
+             placeholder="{{ t('admin.profile.extkey_paste') }}">
+      <button type="submit">{{ t('common.save') }}</button>
+      {% if k.set %}
+      <button type="submit" name="clear" value="1" class="ghost">{{ t('admin.profile.extkey_clear') }}</button>
+      {% endif %}
+    </form>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
 <div class="card">
   <h2>{{ t('admin.profile.heading_actions') }}</h2>
   <p class="intro">{{ t('admin.profile.actions_intro') }}</p>

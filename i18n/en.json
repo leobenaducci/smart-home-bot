@@ -2466,5 +2466,15 @@
   "widget.dow_3": "Thu",
   "widget.dow_4": "Fri",
   "widget.dow_5": "Sat",
-  "widget.dow_6": "Sun"
+  "widget.dow_6": "Sun",
+  "admin.profile.heading_extkeys": "Keys for extensions",
+  "admin.profile.extkeys_intro": "This person's own keys for services an extension connects to. Only their own assistant receives them; deploy the assistants after a change.",
+  "admin.profile.extkey_set": "stored",
+  "admin.profile.extkey_unset": "not set",
+  "admin.profile.extkey_paste": "Paste a new key",
+  "admin.profile.extkey_clear": "Remove",
+  "admin.profile.extkey_saved": "{label} saved.",
+  "admin.profile.extkey_cleared": "{label} removed.",
+  "admin.profile.extkey_empty": "Paste a key first.",
+  "admin.profile.extkey_unknown": "No extension asks for that key."
 }

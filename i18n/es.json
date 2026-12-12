@@ -2466,5 +2466,15 @@
   "widget.dow_3": "jue",
   "widget.dow_4": "vie",
   "widget.dow_5": "sáb",
-  "widget.dow_6": "dom"
+  "widget.dow_6": "dom",
+  "admin.profile.heading_extkeys": "Claves de extensiones",
+  "admin.profile.extkeys_intro": "Las claves propias de esta persona para servicios que conecta una extensión. Solo las recibe su propio asistente; despliega los asistentes después de un cambio.",
+  "admin.profile.extkey_set": "guardada",
+  "admin.profile.extkey_unset": "sin configurar",
+  "admin.profile.extkey_paste": "Pega una clave nueva",
+  "admin.profile.extkey_clear": "Quitar",
+  "admin.profile.extkey_saved": "{label} guardada.",
+  "admin.profile.extkey_cleared": "{label} quitada.",
+  "admin.profile.extkey_empty": "Primero pega una clave.",
+  "admin.profile.extkey_unknown": "Ninguna extensión pide esa clave."
 }

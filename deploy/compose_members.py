@@ -118,6 +118,11 @@ def _member(cfg: dict, mid: str) -> dict:
     return {"id": mid}
 
 
+def member_secret_names(cfg: dict) -> list[str]:
+    """The `member_secrets:` the configured plugins declare, by name."""
+    return [r["name"] for r in D.plugin_member_secrets(D.load_plugins(cfg))]
+
+
 def member_env(cfg: dict, mid: str, index: int) -> list[str]:
     """Everything one instance's container is given, derived from `mid`.
 
@@ -265,6 +270,13 @@ def member_env(cfg: dict, mid: str, index: int) -> list[str]:
         # routes return the agent's commands and their output.
         "NANOBOT_DEBUG_SECRET=${NANOBOT_DEBUG_SECRET:-}",
     ]
+    # Each person's own key to a service a plugin brought along
+    # (`contributes.nanobot.member_secrets:`). Under the plain name inside the
+    # container, from the `_USER_<n>` one -- the same shape as their Paperless
+    # token above, and the reason it is written here rather than into the
+    # shared contributions file: that file is one file for every member.
+    for name in member_secret_names(cfg):
+        env.append(f"{name}=${{{name}_{sfx}:-}}")
     return env
 
 

@@ -1022,9 +1022,29 @@ MEMBER_SECRET_KEYS = [
 ]
 
 
+def plugin_member_secrets() -> list[dict]:
+    """Each person's own credentials the configured plugins declare
+    (`contributes.nanobot.member_secrets:`): `{name, label, help, plugin}`.
+    Empty when the plugins cannot be read, like everything else here that
+    reads them -- this page has to keep answering."""
+    deployer = _deployer()
+    if deployer is None or not hasattr(deployer, "plugin_member_secrets"):
+        return []
+    try:
+        return deployer.plugin_member_secrets(load_plugins())
+    except Exception as exc:  # noqa: BLE001
+        print(f"admin: cannot read plugin member secrets: {exc}",
+              file=sys.stderr, flush=True)
+        return []
+
+
 def member_keys(member: str) -> list[tuple[str, str]]:
     suffix = member_env_suffix(member)
-    return [(tpl.replace("{S}", suffix), kind) for tpl, kind in MEMBER_SECRET_KEYS]
+    # A plugin's per-person keys belong to the person as much as the core's
+    # do: listed on the secrets page under them, and deleted with them.
+    return ([(tpl.replace("{S}", suffix), kind) for tpl, kind in MEMBER_SECRET_KEYS]
+            + [(f"{row['name']}_{suffix}", "optional")
+               for row in plugin_member_secrets()])
 
 
 def get_secret(key: str) -> str:
@@ -1380,6 +1400,11 @@ def secret_impact(key: str) -> list[str]:
     for prefix, services in SECRET_PREFIX_IMPACT.items():
         if key.startswith(prefix):
             return services
+    # A plugin's per-person key reaches that person's assistant and nothing
+    # else (deploy.py refuses it anywhere but `nanobot`).
+    for row in plugin_member_secrets():
+        if re.fullmatch(re.escape(row["name"]) + r"_USER_\d+", key):
+            return ["nanobot"]
     return []
 
 
@@ -6014,6 +6039,37 @@ def member_profile(member_id):
                                  locale=current_locale(cfg)), "error")
             # falls through to render, with the value in hand
 
+        elif action == "member_secret":
+            # One of this person's own keys a plugin declared, pasted in. The
+            # name comes from the plugin list, never from the form: a form that
+            # named the key could write any secret in the file.
+            rows = {r["name"]: r for r in plugin_member_secrets()}
+            row = rows.get(request.form.get("name", ""))
+            if row is None:
+                flash(translator("admin.profile.extkey_unknown",
+                                 locale=current_locale(cfg)), "error")
+                return redirect(url_for("member_profile", member_id=member_id))
+            key = f"{row['name']}_{member_env_suffix(member_id)}"
+            if request.form.get("clear"):
+                delete_secret(key)
+                done = "admin.profile.extkey_cleared"
+            else:
+                value = request.form.get("value", "").strip()
+                if not value:
+                    flash(translator("admin.profile.extkey_empty",
+                                     locale=current_locale(cfg)), "error")
+                    return redirect(url_for("member_profile", member_id=member_id))
+                try:
+                    set_secret(key, value)
+                except ValueError as exc:
+                    flash(str(exc), "error")
+                    return redirect(url_for("member_profile", member_id=member_id))
+                done = "admin.profile.extkey_saved"
+            note_pending(secret_impact(key))
+            flash(translator(done, locale=current_locale(cfg),
+                             label=row["label"]), "ok")
+            return redirect(url_for("member_profile", member_id=member_id))
+
         elif action == "paperless_token":
             token, err = issue_paperless_token(cfg, member_id)
             if token:
@@ -6127,6 +6183,11 @@ def member_profile(member_id):
         person=person,
         # Present for exactly one response, after the button was pressed.
         finance_token=shown_token,
+        # Each person's own keys the plugins ask for, and whether they are set.
+        # Never the values: the form only ever writes one or clears it.
+        ext_keys=[{**row, "set": bool(secret_keys_present().get(
+                       f"{row['name']}_{member_env_suffix(member_id)}"))}
+                  for row in plugin_member_secrets()],
         date_format=date_pattern(cfg),
         # The other side of what somebody else already said. Offered, never
         # written: a box with something in it is not touched, and a household
