@@ -2378,6 +2378,41 @@ check("a unit that declares no wiring is untouched",
       D.apply_service_wiring(_BASE, {}, {}) == _BASE)
 
 
+print("\nimmich: off until the household writes the block")
+
+# It connects to an Immich the household runs elsewhere; nothing is deployed.
+# So "no block" means "no Immich" -- the opposite of every deployed service,
+# where an entry without `enabled:` is on.
+_IMM = {"immich": {"disable_skills": ["immich"], "enabled_default": False}}
+_imm_absent = json.loads(D.apply_service_wiring(_BASE, _IMM, {"services": {}}))
+check("no `services.immich` disables the skill",
+      "immich" in _imm_absent["agents"]["defaults"]["disabledSkills"])
+_imm_on = json.loads(D.apply_service_wiring(
+    _BASE, _IMM, {"services": {"immich": {"enabled": True, "url": "http://p.example:2283"}}}))
+check("switched on, it is not disabled",
+      "immich" not in _imm_on["agents"]["defaults"]["disabledSkills"])
+check("its address is exported only while on, without a trailing slash",
+      D.immich_url({"services": {"immich": {"enabled": True, "url": "http://p.example:2283/"}}})
+      == "http://p.example:2283"
+      and D.immich_url({"services": {"immich": {"enabled": False, "url": "http://p.example:2283"}}}) == ""
+      and D.immich_url({}) == "")
+_man = D.load_yaml(D.MANIFEST)["services"]
+_member_units = [u for u in _man["nanobot"]["units"] if "immich" in (u.get("when_service") or {})]
+check("the per-member assistants carry the immich switch", len(_member_units) == 1)
+check("and not the room assistant",
+      not any("immich" in (u.get("when_service") or {}) for u in _man["nanobot-house"]["units"]))
+check("each person's key is a per-member secret of the member assistants only",
+      "IMMICH_API_KEY_{M}" in _man["nanobot"]["secrets"]["per_member"]
+      and "IMMICH" not in json.dumps(_man["nanobot-house"].get("secrets") or {}))
+check("and the room assistant's deploy asserts it never holds one",
+      any("IMMICH_API_KEY" in str(v.get("pattern", ""))
+          for u in _man["nanobot-house"]["units"] for v in (u.get("verify") or [])
+          if isinstance(v, dict) and "container_env_absent" in v
+          for v in [v["container_env_absent"]]))
+_house_cfg = json.loads((D.ROOT / "services/nanobot/config/instances/house/config.json").read_text())
+check("the room assistant's own config keeps the skill off",
+      "immich" in _house_cfg["agents"]["defaults"]["disabledSkills"])
+
 print("\na service that replaces a skill takes it off the list while it runs")
 
 # The devices service controls every lamp; the older lights skill did too, and

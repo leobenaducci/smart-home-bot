@@ -1019,6 +1019,17 @@ def member_env_suffix(member: str) -> str:
 MEMBER_SECRET_KEYS = [
     ("NANOBOT_API_SECRET_{S}", "generated"),
     ("PAPERLESS_API_TOKEN_{S}", "optional"),
+    # Their own key to the household's Immich (`services.immich`), which
+    # Immich issues per account and this stack cannot mint: pasted on their
+    # page. Kept when the feature is switched off, deleted with the person.
+    ("IMMICH_API_KEY_{S}", "optional"),
+]
+
+# Keys a person pastes on their own page, for an optional feature this stack
+# connects to but does not run. Shown only while the feature is on.
+CORE_PERSON_KEYS = [
+    {"name": "IMMICH_API_KEY", "service": "immich",
+     "label": "admin.profile.immich_key", "help": "admin.profile.immich_key_help"},
 ]
 
 
@@ -1036,6 +1047,22 @@ def plugin_member_secrets() -> list[dict]:
         print(f"admin: cannot read plugin member secrets: {exc}",
               file=sys.stderr, flush=True)
         return []
+
+
+def person_keys(cfg: dict) -> list[dict]:
+    """What a person's "Personal keys" card offers: the optional features this
+    stack connects to that are switched on, then whatever plugins declare.
+    Each `{name, label, help, source}`, labels already translated."""
+    loc = current_locale(cfg)
+    services = cfg.get("services") or {}
+    rows = [{"name": k["name"], "source": k["service"],
+             "label": translator(k["label"], locale=loc),
+             "help": translator(k["help"], locale=loc)}
+            for k in CORE_PERSON_KEYS
+            if (services.get(k["service"]) or {}).get("enabled", False)]
+    rows += [{"name": r["name"], "source": r["plugin"], "label": r["label"],
+              "help": r["help"]} for r in plugin_member_secrets()]
+    return rows
 
 
 def member_keys(member: str) -> list[tuple[str, str]]:
@@ -1222,6 +1249,9 @@ IMPACT = {
     # both proxies' HOUSE_ONLY_APPS
     # (`house_only`). Switching it on redeployed only home-studio itself, and
     # the portal kept answering "not configured".
+    # Only the per-member assistants read it: their IMMICH_URL and whether the
+    # immich skill is on. The room assistant never has it.
+    "services.immich": ["nanobot"],
     "services.home-studio": ["home-core", "nanobot", "nanobot-house",
                              "local-proxy", "cloud-proxy"],
     # Written into each member's agent front matter and read by opencode only
@@ -1319,6 +1349,7 @@ SECRET_IMPACT = {
 SECRET_PREFIX_IMPACT = {
     "NANOBOT_API_SECRET_USER_": ["nanobot", "home-core"],
     "PAPERLESS_API_TOKEN_USER_": ["nanobot"],
+    "IMMICH_API_KEY_USER_": ["nanobot"],
     "HOMECORE_PROXY_TOKEN_USER_": ["nanobot"],
 }
 
@@ -4149,6 +4180,21 @@ def services():
                     entry["lan_only"] = True
                 cfg.setdefault("custom_services", [])
                 cfg["custom_services"] = list(cfg.get("custom_services") or []) + [entry]
+        elif action == "immich":
+            # An Immich the household already runs. This stack never installs
+            # one: on, the assistants get its address and the immich skill, and
+            # each person pastes their own key on their page.
+            url = request.form.get("url", "").strip().rstrip("/")
+            on = bool(request.form.get("enabled"))
+            if on and not re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", url):
+                flash(translator("admin.services.immich_bad_url",
+                                 locale=current_locale(cfg)), "error")
+                return redirect(url_for("services"))
+            block = dict((cfg.setdefault("services", {}) or {}).get("immich") or {})
+            block["enabled"] = on
+            if url:
+                block["url"] = url
+            cfg["services"]["immich"] = block
         elif action == "add_plugin":
             entry = request.form.get("plugin", "").strip()
             why = check_plugin(cfg, entry)
@@ -4306,6 +4352,7 @@ def services():
             "house_only": svc.get("house_only", True),
         })
     return render_template("services.html", rows=rows,
+                           immich=(cfg.get("services") or {}).get("immich") or {},
                            custom=household_services(cfg),
                            plugins=plugins_view(cfg),
                            plugin_services=plugin_service_rows(cfg))
@@ -6043,7 +6090,7 @@ def member_profile(member_id):
             # One of this person's own keys a plugin declared, pasted in. The
             # name comes from the plugin list, never from the form: a form that
             # named the key could write any secret in the file.
-            rows = {r["name"]: r for r in plugin_member_secrets()}
+            rows = {r["name"]: r for r in person_keys(cfg)}
             row = rows.get(request.form.get("name", ""))
             if row is None:
                 flash(translator("admin.profile.extkey_unknown",
@@ -6187,7 +6234,7 @@ def member_profile(member_id):
         # Never the values: the form only ever writes one or clears it.
         ext_keys=[{**row, "set": bool(secret_keys_present().get(
                        f"{row['name']}_{member_env_suffix(member_id)}"))}
-                  for row in plugin_member_secrets()],
+                  for row in person_keys(cfg)],
         date_format=date_pattern(cfg),
         # The other side of what somebody else already said. Offered, never
         # written: a box with something in it is not touched, and a household

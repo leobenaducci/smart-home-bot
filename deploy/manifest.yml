@@ -653,6 +653,12 @@ services:
           # container is not deployed, and nanobot dials whatever is listed.
           crawl4ai:
             disable_mcp: [crawl4ai]
+          # Each person's own photo library, in an Immich the household runs
+          # itself -- never installed by this stack. Off unless switched on:
+          # a config with no `services.immich` block has no Immich.
+          immich:
+            disable_skills: [immich]
+            enabled_default: false
           # The Studio skill only where there is a Studio. Off, its name and
           # description would still enter every prompt, and every "make me a
           # song" would end in the portal's "not configured".
@@ -718,6 +724,9 @@ services:
           # skips a row whose rewrite target is absent.
           TASKS_API_URL: "https://{dns.portal}:{services.home-core.port}/tasks/api"
           PAPERLESS_URL: "http://{dns.paperless}:{services.home-paperless.port}"
+          # An Immich the household already runs (`services.immich`). Empty
+          # when that is off; the skill is disabled then too (below).
+          IMMICH_URL: "{derived.immich_url}"
           # The camera wall's API. Nothing carried this address, so the
           # camera-feed skill and the exec guard both fell back to a host
           # written into their own source -- and to :5000, the port *inside*
@@ -936,7 +945,7 @@ services:
                  IMAGE_API_KEY,
                  OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, NANOGPT_API_KEY]
       per_member: ["NANOBOT_API_SECRET_{M}", "HOMECORE_PROXY_TOKEN_{M}",
-                   "PAPERLESS_API_TOKEN_{M}"]
+                   "PAPERLESS_API_TOKEN_{M}", "IMMICH_API_KEY_{M}"]
 
   nanobot-house:
     description: The shared room-facing assistant. House credentials only.
@@ -1120,7 +1129,7 @@ services:
           # green.
           - container_env_absent:
               container: nanobot-house
-              pattern: "^(HOMECORE_PROXY_TOKEN|FILE_SHARE_PASSWORD|PAPERLESS_API_TOKEN)="
+              pattern: "^(HOMECORE_PROXY_TOKEN|FILE_SHARE_PASSWORD|PAPERLESS_API_TOKEN|IMMICH_API_KEY)="
               fail_message: "the shared assistant holds per-member credentials it must not have"
     secrets:
       required: [OPENCODE_API_KEY, NANOBOT_API_SECRET_HOUSE, NANOBOT_DEBUG_SECRET]

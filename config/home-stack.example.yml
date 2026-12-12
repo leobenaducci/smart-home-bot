@@ -764,6 +764,16 @@ services:
     # note in config/instances/house/config.json.
     enabled: false
 
+  immich:
+    # An Immich the household already runs -- on a NAS, say. This stack never
+    # installs one. On, each person's assistant gets its address and the
+    # `immich` skill: it searches, shows and files that person's own photos,
+    # with that person's own API key, pasted on their admin page (Personal
+    # keys) because Immich issues one per account. The room assistant never
+    # gets a key or the skill. A config with no block here has no Immich.
+    enabled: false
+    url: ""
+
   browser-use:
     # https://github.com/browser-use/browser-use -- an agent that drives a real
     # Chromium: opens pages, clicks, fills forms. What `web_search` and

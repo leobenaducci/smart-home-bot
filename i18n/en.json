@@ -2467,8 +2467,8 @@
   "widget.dow_4": "Fri",
   "widget.dow_5": "Sat",
   "widget.dow_6": "Sun",
-  "admin.profile.heading_extkeys": "Keys for extensions",
-  "admin.profile.extkeys_intro": "This person's own keys for services an extension connects to. Only their own assistant receives them; deploy the assistants after a change.",
+  "admin.profile.heading_extkeys": "Personal keys",
+  "admin.profile.extkeys_intro": "This person's own keys for services the assistants connect to. Only their own assistant receives them; deploy the assistants after a change.",
   "admin.profile.extkey_set": "stored",
   "admin.profile.extkey_unset": "not set",
   "admin.profile.extkey_paste": "Paste a new key",
@@ -2476,5 +2476,13 @@
   "admin.profile.extkey_saved": "{label} saved.",
   "admin.profile.extkey_cleared": "{label} removed.",
   "admin.profile.extkey_empty": "Paste a key first.",
-  "admin.profile.extkey_unknown": "No extension asks for that key."
+  "admin.profile.extkey_unknown": "Nothing asks for that key.",
+  "admin.profile.immich_key": "Immich API key",
+  "admin.profile.immich_key_help": "Made while signed in to Immich as this person: Account Settings, API Keys, New. To look at photos it needs asset.read, asset.view, asset.download, album.read and person.read; to file them into albums add album.create and albumAsset.create.",
+  "admin.services.connected_heading": "Connected services",
+  "admin.services.connected_intro": "Services the household already runs elsewhere, which the assistants can use. Nothing here is installed by this stack.",
+  "admin.services.immich_desc": "each person's photo library. The assistant searches, shows and files their own photos with their own key, set on their page under Personal keys.",
+  "admin.services.immich_url": "Immich address",
+  "admin.services.immich_help": "Where the assistants reach it, with its port, for example http://photos.example:2283. Deploy the assistants after saving.",
+  "admin.services.immich_bad_url": "Give Immich's address as http://host:port to switch it on."
 }

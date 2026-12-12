@@ -2467,8 +2467,8 @@
   "widget.dow_4": "vie",
   "widget.dow_5": "sáb",
   "widget.dow_6": "dom",
-  "admin.profile.heading_extkeys": "Claves de extensiones",
-  "admin.profile.extkeys_intro": "Las claves propias de esta persona para servicios que conecta una extensión. Solo las recibe su propio asistente; despliega los asistentes después de un cambio.",
+  "admin.profile.heading_extkeys": "Claves personales",
+  "admin.profile.extkeys_intro": "Las claves propias de esta persona para servicios que usan los asistentes. Solo las recibe su propio asistente; despliega los asistentes después de un cambio.",
   "admin.profile.extkey_set": "guardada",
   "admin.profile.extkey_unset": "sin configurar",
   "admin.profile.extkey_paste": "Pega una clave nueva",
@@ -2476,5 +2476,13 @@
   "admin.profile.extkey_saved": "{label} guardada.",
   "admin.profile.extkey_cleared": "{label} quitada.",
   "admin.profile.extkey_empty": "Primero pega una clave.",
-  "admin.profile.extkey_unknown": "Ninguna extensión pide esa clave."
+  "admin.profile.extkey_unknown": "Nada pide esa clave.",
+  "admin.profile.immich_key": "Clave de API de Immich",
+  "admin.profile.immich_key_help": "Se crea con la sesión de esta persona en Immich: Configuración de la cuenta, Claves de API, Nueva. Para ver fotos necesita asset.read, asset.view, asset.download, album.read y person.read; para ordenarlas en álbumes, también album.create y albumAsset.create.",
+  "admin.services.connected_heading": "Servicios conectados",
+  "admin.services.connected_intro": "Servicios que la casa ya tiene en otro lado y que los asistentes pueden usar. Este stack no instala ninguno.",
+  "admin.services.immich_desc": "la fototeca de cada persona. El asistente busca, muestra y ordena sus propias fotos con su propia clave, que se pone en su página, en Claves personales.",
+  "admin.services.immich_url": "Dirección de Immich",
+  "admin.services.immich_help": "Donde lo alcanzan los asistentes, con el puerto; por ejemplo http://photos.example:2283. Despliega los asistentes después de guardar.",
+  "admin.services.immich_bad_url": "Para activarlo, escribe la dirección de Immich como http://host:puerto."
 }

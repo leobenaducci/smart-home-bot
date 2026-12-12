@@ -544,6 +544,11 @@ _ACTION_TO_SKILL: dict[str, str] = {
     "delete_document": "paperless", "trash_document": "paperless",
     "list_tags": "paperless", "list_correspondents": "paperless",
     "list_document_types": "paperless", "list_tasks": "paperless",
+    # immich (the person's own photo library)
+    "search_photos": "immich", "find_photos": "immich",
+    "list_albums": "immich", "album_photos": "immich",
+    "show_photo": "immich", "photo_info": "immich",
+    "create_album": "immich", "add_to_album": "immich",
     # weather
     "get_weather": "weather", "get_forecast": "weather",
     "get_conditions": "weather",

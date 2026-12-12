@@ -249,7 +249,7 @@
   {% for k in ext_keys %}
   <div class="action-row" style="display:block">
     <p><strong>{{ k.label }}</strong>
-      <span class="help">· {{ k.plugin }} ·
+      <span class="help">· {{ k.source }} ·
         {% if k.set %}<span class="ok">●</span> {{ t('admin.profile.extkey_set') }}
         {% else %}○ {{ t('admin.profile.extkey_unset') }}{% endif %}</span></p>
     {% if k.help %}<p class="help">{{ k.help }}</p>{% endif %}

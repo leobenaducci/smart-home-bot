@@ -195,6 +195,10 @@ def member_env(cfg: dict, mid: str, index: int) -> list[str]:
         "NANOBOT_N8N_BASE_URL=${NANOBOT_N8N_BASE_URL:-}",
         f"PAPERLESS_API_TOKEN=${{PAPERLESS_API_TOKEN_{sfx}:-}}",
         "PAPERLESS_URL=${PAPERLESS_URL:-http://paperless.home:21030}",
+        # Their own key to the household's Immich, when it has one
+        # (`services.immich`). Empty, not a name: this stack never runs one.
+        "IMMICH_URL=${IMMICH_URL:-}",
+        f"IMMICH_API_KEY=${{IMMICH_API_KEY_{sfx}:-}}",
         # The camera wall's API. Empty, not a name: the deployer exports the
         # real one from `dns.cameras` and `services.home-cameras.web_port`,
         # and camera-feed's own default was the port inside that container.

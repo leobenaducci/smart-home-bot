@@ -13,6 +13,9 @@ is the whole answer. `brightdata` is a switch in the same list
 without a container of its own: it gates an MCP server in the assistants'
 config, and off means the entry is *removed* rather than left pointed at
 nothing -- see `apply_service_wiring`.
+`immich` is another switch with no container: it points the per-member
+assistants at an Immich the household already runs (`docs/immich.md`), and a
+config with no block for it is off, unlike a deployed service.
 
 `crawl4ai` is how a page gets *read* -- URL in, Markdown out, on the
 household's own hardware and with no credential. It replaced a hosted

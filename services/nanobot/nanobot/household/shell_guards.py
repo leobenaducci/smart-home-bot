@@ -73,6 +73,8 @@ _PY_EXE = frozenset({"python", "python3", "python3.11", "python3.12", "python3.1
 _SKILL_OWNED_SIGNALS: tuple[tuple[str, str], ...] = (
     ("PAPERLESS_URL", "paperless"),
     ("PAPERLESS_API_TOKEN", "paperless"),
+    ("IMMICH_URL", "immich"),
+    ("IMMICH_API_KEY", "immich"),
     ("HOME_LIGHTS_API_URL", "lights"),
     ("NANOBOT_N8N", "n8n"),
     # Built on the tasks URL — these must come first.
@@ -102,6 +104,7 @@ def _host_signals() -> tuple[tuple[str, str], ...]:
     """
     out: list[tuple[str, str]] = []
     for var, skill in (("PAPERLESS_URL", "paperless"),
+                       ("IMMICH_URL", "immich"),
                        ("CAMERA_API_URL", "camera-feed"),
                        ("NANOBOT_N8N_BASE_URL", "n8n")):
         url = (os.environ.get(var) or "").strip()

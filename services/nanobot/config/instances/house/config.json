@@ -48,7 +48,8 @@
         "skill-creator",
         "tmux",
         "canvas-design",
-        "canvas-image"
+        "canvas-image",
+        "immich"
       ]
     }
   },

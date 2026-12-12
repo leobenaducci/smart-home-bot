@@ -2763,6 +2763,10 @@ def derive(cfg: dict, secrets: dict) -> dict:
         # nothing reads, so the AI was never configured and never switched on.
         # On exactly when a model is chosen; blank turns it off.
         "paperless_enabled": "true" if docs_base else "false",
+        # `services.immich.url`: an Immich the household already runs, for the
+        # assistants' immich skill. Empty unless switched on -- this stack
+        # never installs one, so there is no address to fall back to.
+        "immich_url": immich_url(cfg),
         "paperless_backend": ("ollama" if docs_native else "openai-like") if docs_base else "",
         "paperless_model": docs_name if docs_base else "",
         "paperless_endpoint": (docs_base[:-len("/v1")]
@@ -5754,6 +5758,14 @@ def rotation_arms(cfg: dict, professions=()) -> dict[str, list[tuple[str, str]]]
     return out
 
 
+def immich_url(cfg: dict) -> str:
+    """`services.immich.url` without a trailing slash, or "" when it is off."""
+    block = (cfg.get("services") or {}).get("immich") or {}
+    if not block.get("enabled", False):
+        return ""
+    return str(block.get("url") or "").strip().rstrip("/")
+
+
 def apply_service_wiring(config_json: str, wiring: dict, cfg: dict) -> str:
     """Switch a nanobot config's skills and settings with another service.
 
@@ -5795,7 +5807,12 @@ def apply_service_wiring(config_json: str, wiring: dict, cfg: dict) -> str:
         # admin page's services form writes -- is deployed, so the wiring has
         # to agree that the service is on rather than disabling the skills that
         # talk to a service that is running.
-        on = bool((services.get(service) or {}).get("enabled", True))
+        #
+        # `enabled_default: false` is for a feature that is off until a
+        # household writes the block -- one that connects to something it
+        # runs elsewhere, where "no block" can only mean "we have none".
+        on = bool((services.get(service) or {}).get(
+            "enabled", rules.get("enabled_default", True)))
         skills = list(rules.get("disable_skills") or [])
         if skills:
             defaults = doc.setdefault("agents", {}).setdefault("defaults", {})

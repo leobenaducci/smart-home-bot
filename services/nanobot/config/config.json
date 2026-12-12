@@ -122,6 +122,8 @@
     "exec": {
       "allowedEnvKeys": [
         "PAPERLESS_API_TOKEN",
+        "IMMICH_URL",
+        "IMMICH_API_KEY",
         "PAPERLESS_URL",
         "PAPERLESS_GPT_URL",
         "NANOBOT_N8N_API_KEY",
