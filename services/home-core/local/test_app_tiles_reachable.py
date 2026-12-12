@@ -86,6 +86,14 @@ assert tiles, "no links parsed out of CHAT_APP_LINKS"
 
 routed = set(re.findall(r'@app\.api_route\(\s*"/([\w-]+)\{rest', PROXY.read_text(encoding="utf-8")))
 assert routed, "no prefixes parsed out of the proxy"
+# A shipped service's `mounts:` in the manifest are routed too, but at start-up:
+# deploy.py plugin_mounts() hands them to the proxy as PLUGIN_MOUNTS and
+# _route_mount() adds each one, house-only gate and all. No decorator names
+# them, so the regex above cannot see /home-devices.
+MANIFEST = _root.parent / "deploy" / "manifest.yml"
+if MANIFEST.is_file():
+    routed |= set(re.findall(r"^\s+mounts:\s*\n\s+- path: /([\w-]+)\s*$",
+                             MANIFEST.read_text(encoding="utf-8"), re.M))
 
 print(f"the proxy routes: {', '.join('/' + p for p in sorted(routed))}\n")
 
