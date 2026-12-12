@@ -183,7 +183,7 @@
             </intent-filter>
         </activity>
         <!-- Casa: the house's lights and devices, a card a room and a tile a
-             device -- the everyday screen a lights app gives, on the house's
+             device, the everyday screen a lights app gives, on the house's
              own device service. Its own launcher entry, like Familia Chat. -->
         <activity
             android:name=".casa.CasaActivity"
