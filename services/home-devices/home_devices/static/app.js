@@ -239,6 +239,7 @@ async function refresh() {
   await window.i18n.load('static/i18n', cfg.locale);
   document.documentElement.lang = cfg.locale;
   window.i18n.apply();
+  if (window.themePaint) window.themePaint();
   const pill = document.getElementById('backend');
   const ok = cfg.backends.ha === 'connected';
   pill.textContent = `Home Assistant: ${ok ? t('devices.connected') : cfg.backends.ha} · WiZ: ${

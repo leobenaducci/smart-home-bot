@@ -1,5 +1,9 @@
-:root { --bg:#f6f5f2; --fg:#1d1d1b; --muted:#6b6a66; --card:#fff; --line:#e3e1dc; --accent:#2f6fde; --warn:#b4572b; }
-@media (prefers-color-scheme: dark) { :root { --bg:#151514; --fg:#ecebe8; --muted:#9a9893; --card:#1f1f1d; --line:#33322f; --accent:#7aa5ff; --warn:#e08a5f; } }
+:root { --bg:#f6f5f2; --fg:#1d1d1b; --muted:#6b6a66; --card:#fff; --line:#e3e1dc; --accent:#2f6fde; --warn:#b4572b; color-scheme:light; }
+/* Dark follows the phone unless the page's own switch (☾ in the header,
+   app.js) chose one: the Alfred app's WebView reports light whatever the
+   phone is set to, so the switch is how the page gets dark there. */
+:root[data-theme=dark] { --bg:#151514; --fg:#ecebe8; --muted:#9a9893; --card:#1f1f1d; --line:#33322f; --accent:#7aa5ff; --warn:#e08a5f; color-scheme:dark; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --bg:#151514; --fg:#ecebe8; --muted:#9a9893; --card:#1f1f1d; --line:#33322f; --accent:#7aa5ff; --warn:#e08a5f; color-scheme:dark; } }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui, sans-serif; }
 header { display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); }
@@ -101,7 +105,7 @@ g.sketch .room.sel { fill:rgba(47,111,222,.22); stroke:var(--accent); }
 g.sketch .edge { stroke:var(--accent); opacity:.45; stroke-linecap:butt; cursor:move; }
 g.sketch .edge.v { cursor:ew-resize; }
 g.sketch .edge.h { cursor:ns-resize; }
-g.sketch .vertex { fill:#fff; stroke:var(--accent); stroke-width:.04; cursor:grab; }
+g.sketch .vertex { fill:var(--card); stroke:var(--accent); stroke-width:.04; cursor:grab; }
 g.sketch .vertex.on { fill:var(--accent); }
 g.sketch .name { fill:var(--fg); pointer-events:none; user-select:none; }
 g.sketch .ref { fill:#999; opacity:.7; pointer-events:none; }
@@ -201,3 +205,11 @@ button.tile { cursor:pointer; }
   -webkit-line-clamp:2; -webkit-box-orient:vertical; }
 .tile-state { font-size:.78rem; color:var(--muted); font-variant-numeric:tabular-nums; }
 .tile.on .tile-state { color:#4a3d0f; }
+
+/* The theme switch in the header */
+.theme-btn { font-size:16px; padding:2px 8px; border-radius:99px; }
+/* A lit tile and marker keep their yellow in the dark, a shade lower so it
+   does not glare. */
+:root[data-theme=dark] .tile.on, :root[data-theme=dark] .marker.on, :root[data-theme=dark] button.power.on { filter:brightness(.9); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) .tile.on, :root:not([data-theme=light]) .marker.on,
+  :root:not([data-theme=light]) button.power.on { filter:brightness(.9); } }
