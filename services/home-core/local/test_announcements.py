@@ -123,6 +123,8 @@ try:
     conn.execute("INSERT INTO tasks (title, icon, assignee, due_date, status, created_by, created_at) VALUES "
                  "('Barrer', '', ?, ?, 'review', 'x', 0)", (JUANA, today))
     conn.execute("INSERT INTO tasks (title, icon, assignee, due_date, status, created_by, created_at) VALUES "
+                 "('Lavar la loza', '🍽️', ?, ?, 'pending', 'x', 0)", (JUANA, yesterday))
+    conn.execute("INSERT INTO tasks (title, icon, assignee, due_date, status, created_by, created_at) VALUES "
                  "('Regar', '', ?, ?, 'pending', 'x', 0)", (TOMI, today))
     conn.commit()
 finally:
@@ -153,6 +155,8 @@ check("then by time, the family plan among them",
       timed == sorted(timed) and ('announce', 'Comemos donde la abuela') in kinds, items)
 check("yesterday's unfinished chore is there, marked overdue",
       any(i['text'] == '✅ Ordenar la pieza' and i['overdue'] for i in items), items)
+check("yesterday's copy of a chore due again today is not listed twice",
+      [t for _, t in kinds].count('🍽️ Lavar la loza') == 1, kinds)
 check("one waiting for approval is done as far as she is concerned", all('Barrer' not in t for _, t in kinds), kinds)
 check("somebody else's chore is not hers", all('Regar' not in t for _, t in kinds), kinds)
 check("her reminder last (tomorrow), named as words", kinds[-1] == ('reminder', 'Despertar juana'), kinds)

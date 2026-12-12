@@ -3852,8 +3852,14 @@ def _upcoming_tasks(username):
                             (username, iso)).fetchall()
     finally:
         conn.close()
+    # A daily chore left undone yesterday is back today: the copy due today is
+    # the one to do, and yesterday's beside it only doubles the list -- one child's
+    # widget was half "atrasada" duplicates of tonight's chores (2026-12-12).
+    due_today = {title for title, _i, _s, due in rows if due == iso}
     out = []
     for title, icon, start, due in rows:
+        if due < iso and title in due_today:
+            continue
         at_ms = None
         if due == iso and start:
             try:
