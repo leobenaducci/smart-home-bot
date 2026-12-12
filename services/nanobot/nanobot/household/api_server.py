@@ -462,6 +462,48 @@ async def handle_stop(request: web.Request) -> web.Response:
 REMINDER_SNOOZE_MINUTES = 15
 
 
+def upcoming_reminders(jobs, limit: int = 5) -> list[dict]:
+    """The person's own reminders and events among a member's cron jobs, soonest
+    first: jobs that run an agent turn back into a conversation, enabled, with
+    a next run. The assistant's own work -- dreaming, the heartbeat, the morning
+    greeting, the retention sweep -- runs as system events or with no
+    conversation to report to, and is left out.
+    """
+    out = []
+    for job in jobs:
+        payload = job.payload
+        if not job.enabled or payload.kind != "agent_turn":
+            continue
+        if not (payload.origin_chat_id or payload.session_key):
+            continue
+        nxt = job.state.next_run_at_ms
+        if not nxt:
+            continue
+        out.append({
+            "id": job.id,
+            "name": (job.name or payload.message or "").strip()[:80],
+            "next_run_at_ms": nxt,
+            "recurring": job.schedule.kind != "at",
+        })
+    out.sort(key=lambda j: j["next_run_at_ms"])
+    return out[:max(1, min(limit, 20))]
+
+
+async def handle_cron_upcoming(request: web.Request) -> web.Response:
+    """GET /v1/cron/upcoming?limit=N -- what the phone's widget lists: the
+    next reminders and events this member asked for. Read-only."""
+    if denied := _api_auth_error(request):
+        return denied
+    cron = getattr(request.app["agent_loop"], "cron_service", None)
+    if cron is None:
+        return web.json_response({"error": "cron is not configured"}, status=503)
+    try:
+        limit = int(request.query.get("limit", "5"))
+    except ValueError:
+        limit = 5
+    return web.json_response({"reminders": upcoming_reminders(cron.list_jobs(), limit)})
+
+
 async def handle_cron_action(request: web.Request) -> web.Response:
     """POST /v1/cron/action — answer a reminder from the notification shade.
 
@@ -1596,6 +1638,7 @@ def create_app(
     app.router.add_post("/v1/sessions/fork", handle_session_fork)
     app.router.add_post("/v1/subagents/cancel", handle_subagent_cancel)
     app.router.add_post("/v1/cron/action", handle_cron_action)
+    app.router.add_get("/v1/cron/upcoming", handle_cron_upcoming)
     app.router.add_get("/v1/models", handle_models)
     app.router.add_get("/health", handle_health)
     app.router.add_get("/v1/debug/errors", handle_debug_errors)
