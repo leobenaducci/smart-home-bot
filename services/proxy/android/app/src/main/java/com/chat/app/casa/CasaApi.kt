@@ -52,6 +52,16 @@ object CasaApi {
         if (body != null) b.post(body.toString().toRequestBody(JSON))
         return try {
             http.newCall(b.build()).execute().use { r ->
+                // The portal's session lives in its cookie, and handing out a
+                // CSRF token writes the token into it. Kept where the WebView
+                // keeps it, as a browser would, or the next write carries the
+                // old cookie and is refused for the token it was just given.
+                val set = r.headers("Set-Cookie")
+                if (set.isNotEmpty()) {
+                    val jar = CookieManager.getInstance()
+                    set.forEach { jar.setCookie(u, it) }
+                    jar.flush()
+                }
                 val text = r.body?.string().orEmpty()
                 val json = try { JSONObject(text.ifBlank { "{}" }) } catch (e: Exception) { null }
                 Answer(r.code, json)
