@@ -19,6 +19,7 @@ import com.chat.app.MainActivity
 import com.chat.app.R
 import com.chat.app.casa.CasaActivity
 import com.chat.app.family.FamilyActivity
+import com.chat.app.family.FamilyAlert
 import com.chat.app.family.FamilyApi
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,9 +30,12 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * The home-screen widget. On top, what is coming -- the person's next
- * reminders and events, read from their own Alfred (`/chat/api/upcoming`) --
- * and + to make one from a sentence, a dictation or a photo (QuickAddActivity).
+ * The home-screen widget. On top, what is coming for this person, in one list
+ * (`/chat/api/upcoming`): their reminders and events, read from their own
+ * Alfred; today's chores still to do; and what the parents announced to the
+ * family. + makes a reminder from a sentence, a dictation or a photo
+ * (QuickAddActivity) -- or, for a parent, an announcement. A row opens where
+ * it lives: Alfred, the chores, or the family group of Familia Chat.
  * Below, one row of the app's doors: the assistant, Casa, Familia Chat, the
  * chores and the shopping list.
  *
@@ -85,16 +89,17 @@ class AlfredWidget : AppWidgetProvider() {
 
     companion object {
         const val ACTION_REFRESH = "com.chat.app.widget.REFRESH"
+        private const val ROWS = 5
         private const val PREFS = "alfred_widget"
 
         /** Fetch the list (network: off the main thread) and redraw every widget. */
         fun refresh(ctx: Context) {
-            val answer = FamilyApi.get("/chat/api/upcoming?limit=3")
+            val answer = FamilyApi.get("/chat/api/upcoming?limit=$ROWS")
             // Keep the last list when the house cannot be reached: a widget
             // that empties every time the phone leaves the wifi is noise.
             if (answer != null && answer.optBoolean("ok")) {
                 ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                    .putString("reminders", (answer.optJSONArray("reminders") ?: JSONArray()).toString())
+                    .putString("items", (answer.optJSONArray("items") ?: JSONArray()).toString())
                     .apply()
             }
             redraw(ctx)
@@ -122,19 +127,26 @@ class AlfredWidget : AppWidgetProvider() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
 
             val now = System.currentTimeMillis()
-            val items = cached(ctx).filter { it.optLong("next_run_at_ms") > now - 60_000 }.take(3)
+            // What has passed goes at once, not at the next fetch: a timed
+            // item a minute past its time, a family plan an hour past.
+            val items = cached(ctx).filter {
+                val at = it.optLong("at_ms")
+                at == 0L || at > now - (if (it.optString("kind") == "announce") 3_600_000 else 60_000)
+            }.take(ROWS)
             val rows = listOf(
                 Triple(R.id.w_item0, R.id.w_item0_when, R.id.w_item0_what),
                 Triple(R.id.w_item1, R.id.w_item1_when, R.id.w_item1_what),
                 Triple(R.id.w_item2, R.id.w_item2_when, R.id.w_item2_what),
+                Triple(R.id.w_item3, R.id.w_item3_when, R.id.w_item3_what),
+                Triple(R.id.w_item4, R.id.w_item4_when, R.id.w_item4_what),
             )
             rows.forEachIndexed { i, (row, whenId, whatId) ->
                 val item = items.getOrNull(i)
                 views.setViewVisibility(row, if (item == null) View.GONE else View.VISIBLE)
                 if (item != null) {
-                    views.setTextViewText(whenId, whenText(item.optLong("next_run_at_ms"), now) +
-                        if (item.optBoolean("recurring")) " ↻" else "")
-                    views.setTextViewText(whatId, item.optString("name"))
+                    views.setTextViewText(whenId, label(item, now))
+                    views.setTextViewText(whatId, what(item))
+                    views.setOnClickPendingIntent(row, open(ctx, 20 + i, target(ctx, item.optString("kind"))))
                 }
             }
             views.setViewVisibility(R.id.w_empty, if (items.isEmpty()) View.VISIBLE else View.GONE)
@@ -142,13 +154,59 @@ class AlfredWidget : AppWidgetProvider() {
         }
 
         private fun cached(ctx: Context): List<JSONObject> {
-            val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("reminders", null)
+            val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("items", null)
                 ?: return emptyList()
             return try {
                 val arr = JSONArray(raw)
                 (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
             } catch (e: Exception) {
                 emptyList()
+            }
+        }
+
+        /** The left column: when, or what kind of thing it is when it has no time. */
+        private fun label(item: JSONObject, now: Long): String {
+            val at = item.optLong("at_ms")
+            val kind = item.optString("kind")
+            if (at == 0L) return when {
+                kind == "announce" -> "📢"
+                item.optBoolean("overdue") -> "atrasada"
+                else -> "hoy"
+            }
+            val text = if (kind == "announce" && item.optBoolean("all_day")) dayText(at, now) else whenText(at, now)
+            return text + if (item.optBoolean("recurring")) " ↻" else ""
+        }
+
+        /** The right column: a reminder rings, a family thing says who said it. */
+        private fun what(item: JSONObject): String {
+            val text = item.optString("text")
+            return when (item.optString("kind")) {
+                "announce" -> item.optString("by").let { if (it.isBlank()) "📢 $text" else "📢 $it: $text" }
+                "reminder" -> "🔔 $text"
+                else -> text
+            }
+        }
+
+        /** Where a row opens: the family group, the chores, or the chat with Alfred. */
+        private fun target(ctx: Context, kind: String): Intent = when (kind) {
+            "announce" -> Intent(ctx, FamilyActivity::class.java)
+                .setAction("com.chat.app.widget.OPEN_FAMILY_GROUP")
+                .putExtra(FamilyAlert.EXTRA_THREAD, "g:family")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            "task" -> page(ctx, "/tasks")
+            else -> launcher(ctx, MainActivity::class.java)
+        }
+
+        /** "hoy", "mañana", "sáb" this week, "14/12" further on. */
+        private fun dayText(ms: Long, now: Long): String {
+            val es = Locale("es")
+            val days = dayNumber(Calendar.getInstance().apply { timeInMillis = ms }) -
+                dayNumber(Calendar.getInstance().apply { timeInMillis = now })
+            return when (days) {
+                0 -> "hoy"
+                1 -> "mañana"
+                in 2..6 -> SimpleDateFormat("EEE", es).format(Date(ms)).trimEnd('.')
+                else -> SimpleDateFormat("d/M", es).format(Date(ms))
             }
         }
 
