@@ -13,6 +13,9 @@ SKILL = Path(__file__).resolve().parents[2] / "nanobot/household/skills_data/imm
 U1 = "11111111-1111-1111-1111-111111111111"
 U2 = "22222222-2222-2222-2222-222222222222"
 ALB = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+# An asset Immich lists but has no preview for, and one with no image at all.
+NOPREV = "33333333-3333-3333-3333-333333333333"
+GONE = "44444444-4444-4444-4444-444444444444"
 
 
 def _asset(i, city="Springfield"):
@@ -44,6 +47,9 @@ def immich():
             seen.append((self.command, self.path, body))
             p = self.path
             if p == "/api/search/smart":
+                if body.get("query") == "broken":
+                    return self._j({"assets": {"items": [_asset(GONE), _asset(U1), _asset(U2)],
+                                               "total": 3}})
                 return self._j({"assets": {"items": [_asset(U1), _asset(U2)], "total": 2}})
             if p == "/api/search/metadata":
                 return self._j({"assets": {"items": [_asset(U2, "Shelbyville")], "total": 1}})
@@ -59,7 +65,9 @@ def immich():
             if p == f"/api/albums/{ALB}/assets":
                 return self._j([{"id": i, "success": i == U1,
                                  "error": None if i == U1 else "duplicate"} for i in body["ids"]])
-            if re.fullmatch(r"/api/assets/[0-9a-f-]+/thumbnail\?size=preview", p):
+            if GONE in p or (NOPREV in p and p.endswith("size=preview")):
+                return self._j({"message": "Asset media not found"}, 404)
+            if re.fullmatch(r"/api/assets/[0-9a-f-]+/thumbnail\?size=(preview|thumbnail)", p):
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(b"\xff\xd8JPEG")
@@ -147,3 +155,30 @@ def test_every_action_is_routed_to_this_skill():
                    "show_photo", "photo_info", "create_album", "add_to_album"):
         assert action in doc
         assert text_calls._ACTION_TO_SKILL[action] == "immich"
+
+
+def test_a_described_search_takes_the_dates_too(run):
+    run("good", "search_photos", query="birthday", taken_after="2018-04-12",
+        taken_before="2018-04-26", limit="3")
+    q = [x for x in run.seen if x[1] == "/api/search/smart"][-1][2]
+    assert q["query"] == "birthday"
+    assert q["takenAfter"].startswith("2018-04-12T00")
+    assert q["takenBefore"].startswith("2018-04-26T23")
+
+
+def test_a_photo_without_an_image_is_skipped_not_shown(run):
+    r = run("good", "search_photos", query="broken", limit=2)
+    assert r["photos"][0]["unavailable"] is True
+    assert r["message"].count("](download:media/immich_") == 2
+
+
+def test_a_missing_preview_falls_back_to_the_thumbnail(run):
+    assert "link" in run("good", "show_photo", id=NOPREV)
+
+
+def test_several_photos_are_shown_in_one_call(run):
+    before = len(run.seen)
+    r = run("good", "show_photo", ids=[U1, U2, GONE])
+    assert r["message"].count("](download:media/immich_") == 2
+    assert r["unavailable"] == [GONE]
+    assert not any("/thumbnail" not in x[1] for x in run.seen[before:])
