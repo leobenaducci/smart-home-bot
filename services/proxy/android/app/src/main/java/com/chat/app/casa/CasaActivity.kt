@@ -388,8 +388,12 @@ class CasaActivity : Activity() {
 
     private fun brightnessPct(d: JSONObject): Int? {
         val a = attrs(d) ?: return null
-        if (!a.has("brightness")) return null
-        return (a.optDouble("brightness") / 2.55).roundToInt().coerceIn(1, 100)
+        // Present-but-null is what an off Home Assistant light reports, and
+        // what a tap's optimistic "on" leaves until the next poll: optDouble
+        // reads it as NaN, and NaN.roundToInt() throws -- that crashed the app.
+        val raw = a.optDouble("brightness")
+        if (raw.isNaN()) return null
+        return (raw / 2.55).roundToInt().coerceIn(1, 100)
     }
 
     private fun stateText(d: JSONObject): String {
@@ -420,8 +424,10 @@ class CasaActivity : Activity() {
                 return Color.rgb(r, g, b)
             }
         }
-        if (a.has("color_temp_kelvin")) {
-            val k = ((a.optDouble("color_temp_kelvin") - 2200) / (6500 - 2200)).coerceIn(0.0, 1.0)
+        // Null (NaN here) for the same reason as brightness, and blend() rounds.
+        val kelvin = a.optDouble("color_temp_kelvin")
+        if (!kelvin.isNaN()) {
+            val k = ((kelvin - 2200) / (6500 - 2200)).coerceIn(0.0, 1.0)
             return blend(LIT, COOL, k.toFloat())
         }
         return LIT
