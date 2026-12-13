@@ -3072,12 +3072,29 @@ def _split_sessions(msgs, space=None):
     return [seg for seg, _ in _iter_sessions(msgs, space)]
 
 
+def _find_session(msgs, start_ts, space=None):
+    """(segment, messages) of the conversation named `start_ts`, or (None, []).
+
+    A conversation has two names when silence opened it: the sidebar's, which
+    is its first message's time, and the id its messages are stamped with --
+    the one the assistant ran it under and the one a notification links to. A
+    cron job's conversation (the morning greeting) is stamped when the job
+    starts and its first message lands seconds later, so the tap asked for a
+    name the sidebar had never heard of and opened an empty chat. The
+    sidebar's name wins; the stamp is the fallback."""
+    sessions = _iter_sessions(msgs, space)
+    for seg, seg_msgs in sessions:
+        if seg['start'] == start_ts:
+            return seg, seg_msgs
+    for seg, seg_msgs in sessions:
+        if any(m.get('conv') == start_ts for m in seg_msgs):
+            return seg, seg_msgs
+    return None, []
+
+
 def _session_slice(msgs, start_ts, space=None):
     """Just the conversation that began at `start_ts`."""
-    for seg, seg_msgs in _iter_sessions(msgs, space):
-        if seg['start'] == start_ts:
-            return seg_msgs
-    return []
+    return _find_session(msgs, start_ts, space)[1]
 
 
 def _session_read(msgs, start_ts, space=None):
@@ -3090,18 +3107,17 @@ def _session_read(msgs, start_ts, space=None):
     ‹1/2› switcher sits on, and the point past which the two threads stop
     being the same conversation.
     """
-    for seg, seg_msgs in _iter_sessions(msgs, space):
-        if seg['start'] != start_ts:
-            continue
-        parent = seg.get('branch_of')
-        if not parent:
-            return seg_msgs
-        at = seg.get('branch_at') or 0
-        inherited = [dict(m, from_parent=True)
-                     for m in _session_slice(msgs, parent, space)
-                     if not at or (m.get('ts') or 0) <= at]
-        return inherited + seg_msgs
-    return []
+    seg, seg_msgs = _find_session(msgs, start_ts, space)
+    if seg is None:
+        return []
+    parent = seg.get('branch_of')
+    if not parent:
+        return seg_msgs
+    at = seg.get('branch_at') or 0
+    inherited = [dict(m, from_parent=True)
+                 for m in _session_slice(msgs, parent, space)
+                 if not at or (m.get('ts') or 0) <= at]
+    return inherited + seg_msgs
 
 
 # --- Conversation-scoped model sessions --------------------------------------
