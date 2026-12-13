@@ -1286,6 +1286,20 @@ check("  a fallback off OpenCode Zen always carries its provider",
       == {"model": "b", "provider": "together_ai"},
       _x["agents"]["defaults"].get("modelFallback"))
 
+# The sub-agents' own effort: written when set, taken out when not, and never
+# warned about as a role that reaches no turn.
+_x = json.loads(D.apply_model_choices(_json.dumps(_PROVIDERS_DOC), {"assistant": {
+    "models": {"everyday": "gpt-5.6-luna"},
+    "reasoning_effort": {"everyday": "medium", "subagent": "high"}}}))
+check("  assistant.reasoning_effort.subagent reaches subagentReasoningEffort",
+      _x["agents"]["defaults"].get("subagentReasoningEffort") == "high"
+      and _x["agents"]["defaults"].get("reasoningEffortDefault") == "medium",
+      _x["agents"]["defaults"])
+_y = json.loads(D.apply_model_choices(_json.dumps(_x), {"assistant": {
+    "models": {"everyday": "gpt-5.6-luna"}, "reasoning_effort": {"everyday": "medium"}}}))
+check("  and unsetting it takes it out",
+      "subagentReasoningEffort" not in _y["agents"]["defaults"], _y["agents"]["defaults"])
+
 # The shipped install is untouched: bare names, and the internal chain appended.
 _x = json.loads(D.apply_model_choices(_json.dumps(_PROVIDERS_DOC), {"assistant": {"models": {
     "everyday": "gpt-5.6-luna", "fallback": "deepseek-v4-flash"}}}))

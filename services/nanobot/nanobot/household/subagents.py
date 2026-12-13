@@ -99,12 +99,26 @@ def subagent_runtime(parent: Any, *, complex: bool = False, rescue: bool = False
 
     *rescue*: the task is one a cheaper model already failed at -- run it on
     the model that takes over (``_rescue``)."""
-    from nanobot.household.routing import _provider_for
-    from nanobot.utils.llm_runtime import LLMRuntime
-
     cfg = config or RUNTIME.config
     if cfg is None or parent is None:
         return parent
+    effort = getattr(cfg.agents.defaults, "subagent_reasoning_effort", None)
+    runtime = _subagent_model_runtime(parent, cfg, complex=complex, rescue=rescue,
+                                      session_key=session_key)
+    # The sub-agents' own effort, when the household set one: background work
+    # nobody waits on can think harder than the chat turn that spawned it
+    # (2026-12-13). Rescues and local models keep theirs.
+    if (effort and hasattr(runtime, "with_generation_overrides") and not rescue
+            and not _on_local_model(runtime, cfg)):
+        runtime = runtime.with_generation_overrides(reasoning_effort=effort)
+    return runtime
+
+
+def _subagent_model_runtime(parent: Any, cfg: Any, *, complex: bool, rescue: bool,  # noqa: A002
+                            session_key: str | None) -> Any:
+    from nanobot.household.routing import _provider_for
+    from nanobot.utils.llm_runtime import LLMRuntime
+
     d = cfg.agents.defaults
     if rescue and _rescue(cfg, session_key)[0]:
         model, provider_name = _rescue(cfg, session_key)
@@ -140,7 +154,7 @@ async def local_subagent_runtime(loop: Any, cloud_runtime: Any, config: Any = No
     model = getattr(cloud_runtime, "model", None) or d.subagent_model or d.model
     provider = d.subagent_provider if model == d.subagent_model else None
     return await local_first_runtime(loop, "subagent", config=cfg,
-                                     cloud=(model, provider, d.reasoning_effort_default))
+                                     cloud=(model, provider, d.subagent_reasoning_effort or d.reasoning_effort_default))
 
 
 def _on_local_model(runtime: Any, config: Any = None) -> bool:

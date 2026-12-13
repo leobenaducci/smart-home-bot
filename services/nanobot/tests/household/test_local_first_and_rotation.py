@@ -440,3 +440,17 @@ def test_a_rescue_on_any_powerful_arm_gets_the_powerful_budget():
                                 max_escalations_per_turn=1, escalate_on=["error"]))))
     assert S.iteration_budget("sol", cfg) == 60 and S.iteration_budget("haiku", cfg) == 20
     assert not S.should_escalate("error", "sol", cfg) and S.should_escalate("error", "haiku", cfg)
+
+
+def test_sub_agents_take_their_own_effort_when_set():
+    from nanobot.household.subagents import subagent_runtime
+
+    parent = _parent().with_generation_overrides(reasoning_effort="medium")
+    # unset: the sub-agent model's provider default (none sent), not the turn's
+    cfg = _config()
+    assert subagent_runtime(parent, config=cfg).generation.reasoning_effort is None
+    cfg = _config(subagentReasoningEffort="high")
+    assert cfg.agents.defaults.subagent_reasoning_effort == "high"
+    assert subagent_runtime(parent, config=cfg).generation.reasoning_effort == "high"
+    # a rescue keeps the rescue model's own
+    assert subagent_runtime(parent, config=cfg, rescue=True).generation.reasoning_effort != "high"
