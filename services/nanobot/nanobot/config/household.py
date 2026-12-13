@@ -123,6 +123,9 @@ class HouseholdAgentFields(Base):
     # The sub-agents' own effort (`assistant.reasoning_effort.subagent`); unset, a
     # sub-agent sends none and the model uses its own default.
     subagent_reasoning_effort: str | None = None
+    # The planner's own effort (`assistant.reasoning_effort.planner`); unset, it
+    # takes the everyday one (`reasoning_effort_default`).
+    plan_reasoning_effort: str | None = None
     vision_model: str | None = None
     vision_provider: str | None = None
     heartbeat_model: str | None = None

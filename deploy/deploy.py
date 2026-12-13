@@ -5455,6 +5455,11 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
         defaults["subagentReasoningEffort"] = str(effort["subagent"])
     else:
         defaults.pop("subagentReasoningEffort", None)
+    # The planner: unset, it plans at the everyday effort.
+    if effort.get("planner"):
+        defaults["planReasoningEffort"] = str(effort["planner"])
+    else:
+        defaults.pop("planReasoningEffort", None)
     # `assistant.routing` is the turn classifier's rules -- see
     # services/nanobot/nanobot/household/classify.py and docs/routing.md. Written
     # whole, in the camelCase the config file speaks, so a key the site config
@@ -5662,7 +5667,7 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
     # naming them is not a dead setting, and warning about it on every deploy
     # was the always-firing warning this function is careful to avoid.
     dead_effort = sorted(k for k in effort
-                         if k not in ("powerful", "everyday", "heartbeat", "classifier", "subagent")
+                         if k not in ("powerful", "everyday", "heartbeat", "classifier", "subagent", "planner")
                          and k not in profiles and effort[k])
     if dead_effort and profiles:
         out.warn(f"assistant.reasoning_effort names {', '.join(dead_effort)}, "

@@ -454,3 +454,17 @@ def test_sub_agents_take_their_own_effort_when_set():
     assert subagent_runtime(parent, config=cfg).generation.reasoning_effort == "high"
     # a rescue keeps the rescue model's own
     assert subagent_runtime(parent, config=cfg, rescue=True).generation.reasoning_effort != "high"
+
+
+def test_the_planner_takes_its_own_effort_when_set():
+    cfg = _config(planModel="planner-model", reasoningEffortDefault="medium")
+    d = cfg.agents.defaults
+    assert routing.role_route(d, plan=True, session_key="k")[2] == "medium"
+    cfg = _config(planModel="planner-model", reasoningEffortDefault="medium",
+                  planReasoningEffort="high")
+    d = cfg.agents.defaults
+    assert routing.role_route(d, plan=True, session_key="k")[2] == "high"
+    # the everyday turn keeps its own
+    assert routing.role_route(d, session_key="k")[2] == "medium"
+    assert routing.resolve_runtime(_Loop(), plan=True, config=cfg,
+                                   session_key="k").generation.reasoning_effort == "high"

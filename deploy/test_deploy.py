@@ -1299,6 +1299,10 @@ _y = json.loads(D.apply_model_choices(_json.dumps(_x), {"assistant": {
     "models": {"everyday": "gpt-5.6-luna"}, "reasoning_effort": {"everyday": "medium"}}}))
 check("  and unsetting it takes it out",
       "subagentReasoningEffort" not in _y["agents"]["defaults"], _y["agents"]["defaults"])
+_x = json.loads(D.apply_model_choices(_json.dumps(_PROVIDERS_DOC), {"assistant": {
+    "models": {"everyday": "gpt-5.6-luna"}, "reasoning_effort": {"planner": "high"}}}))
+check("  assistant.reasoning_effort.planner reaches planReasoningEffort",
+      _x["agents"]["defaults"].get("planReasoningEffort") == "high", _x["agents"]["defaults"])
 
 # The shipped install is untouched: bare names, and the internal chain appended.
 _x = json.loads(D.apply_model_choices(_json.dumps(_PROVIDERS_DOC), {"assistant": {"models": {
