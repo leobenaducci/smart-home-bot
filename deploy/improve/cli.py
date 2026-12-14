@@ -46,7 +46,7 @@ import checks as K  # noqa: E402
 import measure as M  # noqa: E402
 import review as RV  # noqa: E402
 
-TEXT_FIELDS = ("before", "request", "answer", "next", "feedback")
+TEXT_FIELDS = ("before", "request", "answer", "next", "feedback", "errors")
 
 
 def live_config() -> dict:

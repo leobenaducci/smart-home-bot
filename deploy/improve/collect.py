@@ -63,6 +63,9 @@ SLOW_BY_LABEL_MS = {"action": 15_000, "chat": 20_000}
 # Calls a one-system request should not need: find, set, and a retry is three.
 MANY_CALLS = {"action": 5}
 TEXT_MAX = 2000
+# A turn's errors in words, at most: the assistant keeps three per report, and
+# an escalated turn is two reports.
+ERRORS_MAX = 4
 # The runner's stop reasons that are an outcome, not a failure.
 FINE_STOPS = {"", "completed"}
 _CORRECTION = re.compile(
@@ -125,6 +128,29 @@ def _events(db: Path, turn_ids: set[str]) -> dict[str, dict[str, int]]:
                 out.setdefault(tid, {})
                 out[tid][code] = out[tid].get(code, 0) + n
         con.close()
+    except sqlite3.Error:
+        pass
+    return out
+
+
+def _errors(db: Path, turn_ids: set[str]) -> dict[str, list[str]]:
+    """A turn's failures in words (`turn_errors`, which HomeCore has kept
+    since 2026-12-14). A usage.db from before it has no table: nothing to add."""
+    out: dict[str, list[str]] = {}
+    if not turn_ids:
+        return out
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            ids = sorted(turn_ids)
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                for tid, text in con.execute(
+                        f"SELECT turn_id, text FROM turn_errors WHERE turn_id IN "
+                        f"({','.join('?' * len(chunk))}) ORDER BY id", chunk):
+                    out.setdefault(tid, []).append(text)
+        finally:
+            con.close()
     except sqlite3.Error:
         pass
     return out
@@ -197,7 +223,8 @@ def signals_of(ep: dict) -> list[str]:
     return out
 
 
-def _fold_rows(ep: dict, rows: list[Row], events: dict[str, dict[str, int]]) -> None:
+def _fold_rows(ep: dict, rows: list[Row], events: dict[str, dict[str, int]],
+               errors: dict[str, list[str]] | None = None) -> None:
     ep["models"] = sorted({r.model for r in rows if r.model})
     ep["stop_reasons"] = [r.stop_reason for r in rows]
     ep["latency_ms"] = sum(r.latency_ms or 0 for r in rows) or None
@@ -212,6 +239,15 @@ def _fold_rows(ep: dict, rows: list[Row], events: dict[str, dict[str, int]]) -> 
         for code, n in (events.get(tid) or {}).items():
             ev[code] = ev.get(code, 0) + n
     ep["events"] = ev
+    # In the rows' order, each once: an escalated turn reports its first
+    # attempt's failure and then the one that answered, and a retried 400 is
+    # the same words twice.
+    said: list[str] = []
+    for tid in dict.fromkeys(r.turn_id for r in rows if r.turn_id):
+        for text in (errors or {}).get(tid) or []:
+            if text not in said and len(said) < ERRORS_MAX:
+                said.append(text)
+    ep["errors"] = said
 
 
 def _clip(text: str) -> str:
@@ -237,6 +273,7 @@ def collect(state: Path, day: str, tz: timezone | None = None, sample: float = 0
     hist = state / "home-core" / "history"
     rows = _usage(usage, None, since - JOIN_AFTER_S, until + JOIN_AFTER_S)
     events = _events(usage, {r.turn_id for _, r in rows if r.turn_id})
+    errors = _errors(usage, {r.turn_id for _, r in rows if r.turn_id})
     by_login: dict[str, list[Row]] = {}
     for login, r in rows:
         by_login.setdefault(login, []).append(r)
@@ -292,7 +329,7 @@ def collect(state: Path, day: str, tz: timezone | None = None, sample: float = 0
                       "followup": followup, "interrupted": bool(m.get("interrupted")),
                       "feedback": m.get("feedback") or None,
                       "plan": bool(m.get("plan"))}
-                _fold_rows(ep, [mine[k] for k in joined], events)
+                _fold_rows(ep, [mine[k] for k in joined], events, errors)
                 if since <= ts < until:
                     episodes.append(ep)
         # The rest: turns nobody reads in the chat. Grouped by turn id, so an
@@ -306,7 +343,7 @@ def collect(state: Path, day: str, tz: timezone | None = None, sample: float = 0
             ep = {"day": day, "login": login, "scope": rs[0].scope, "ts": rs[-1].ts,
                   "before": "", "request": "", "answer": "", "next": "", "followup": "",
                   "interrupted": False, "feedback": None, "plan": False}
-            _fold_rows(ep, rs, events)
+            _fold_rows(ep, rs, events, errors)
             episodes.append(ep)
 
     kept = []

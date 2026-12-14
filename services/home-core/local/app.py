@@ -21339,6 +21339,25 @@ def init_usage_db():
         CREATE INDEX IF NOT EXISTS idx_turn_events_day ON turn_events(day);
         CREATE INDEX IF NOT EXISTS idx_turn_events_turn ON turn_events(turn_id);
     ''')
+    # The one table here with words in it: a failed turn's first few errors,
+    # as the assistant redacted them (a provider's 400, a tool's "file not
+    # found"). Codes said a turn failed and never why, and the nightly review
+    # called a cause "unclear" that the provider had stated plainly
+    # (2026-12-13). Read by the review, which redacts them again like the chat
+    # text it already reads; dropped on the same schedule as turn_events.
+    conn.executescript('''
+        CREATE TABLE IF NOT EXISTS turn_errors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            turn_id TEXT NOT NULL DEFAULT '',
+            username TEXT NOT NULL,
+            ts INTEGER NOT NULL,
+            day TEXT NOT NULL,
+            scope TEXT NOT NULL DEFAULT '',
+            text TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_turn_errors_day ON turn_errors(day);
+        CREATE INDEX IF NOT EXISTS idx_turn_errors_turn ON turn_errors(turn_id);
+    ''')
     _spend_init(conn)
     _usage_backfill_unpriced(conn)
     conn.commit()
@@ -21350,10 +21369,15 @@ def init_usage_db():
 # interesting for having failed forty times, not for the fortieth code.
 _TURN_EVENT_RE = re.compile(r'[^A-Za-z0-9_:.\-]')
 _TURN_EVENTS_MAX = 40
+# A turn's errors in words: the assistant sends at most three of 200
+# characters plus a "model <id>: " prefix; anything past that is not its.
+_TURN_ERRORS_MAX = 3
+_TURN_ERROR_CHARS = 300
+_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f]')
 
 
 def _turn_block(data):
-    """The `turn` block of a usage report, cleaned: (columns, events)."""
+    """The `turn` block of a usage report, cleaned: (columns, events, errors)."""
     turn = data.get('turn') if isinstance(data.get('turn'), dict) else {}
 
     def _int(v, cap=10 ** 9):
@@ -21373,7 +21397,14 @@ def _turn_block(data):
         code = _TURN_EVENT_RE.sub('', str(code))[:80]
         if code and isinstance(n, (int, float)) and n > 0:
             events.append((code, min(int(n), 10000)))
-    return cols, events
+    errors = []
+    raw = turn.get('errors') if isinstance(turn.get('errors'), list) else []
+    for text in raw[:_TURN_ERRORS_MAX]:
+        text = ' '.join(_CONTROL_RE.sub(' ', text).split())[:_TURN_ERROR_CHARS] \
+            if isinstance(text, str) else ''
+        if text:
+            errors.append(text)
+    return cols, events, errors
 
 
 # Tool names as the household should read them. nanobot reports what the model
@@ -21650,7 +21681,7 @@ def usage_ingest():
     row = row + (str(route.get('tier') or '')[:16], str(route.get('label') or '')[:16],
                  str(route.get('source') or '')[:24])
     row = row + (re.sub(r'[^a-z0-9_]', '', str(data.get('provider') or '').lower())[:32],)
-    turn_cols, events = _turn_block(data)
+    turn_cols, events, errors = _turn_block(data)
     classifier_ms = route.get('classifier_ms')
     row = row + turn_cols + (
         max(0, min(int(classifier_ms), 10 ** 7)) if isinstance(classifier_ms, (int, float)) else 0,
@@ -21671,12 +21702,18 @@ def usage_ingest():
                 'INSERT INTO turn_events (turn_id, username, ts, day, scope, code, n) '
                 'VALUES (?,?,?,?,?,?,?)',
                 [(turn_cols[1], username, now, row[2], row[3], code, n) for code, n in events])
+        if errors:
+            conn.executemany(
+                'INSERT INTO turn_errors (turn_id, username, ts, day, scope, text) '
+                'VALUES (?,?,?,?,?,?)',
+                [(turn_cols[1], username, now, row[2], row[3], text) for text in errors])
         # Cheap enough to do inline and it keeps the file from being a surprise
         # in a year; the index makes it a range delete.
         if row[1] % 200 == 0:
             cutoff = (_tasks_today() - timedelta(days=USAGE_KEEP_DAYS)).isoformat()
             conn.execute('DELETE FROM token_usage WHERE day < ?', (cutoff,))
             conn.execute('DELETE FROM turn_events WHERE day < ?', (cutoff,))
+            conn.execute('DELETE FROM turn_errors WHERE day < ?', (cutoff,))
     finally:
         conn.close()
     _spend_check(username)

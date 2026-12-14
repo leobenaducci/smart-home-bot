@@ -57,8 +57,10 @@ calls tools (lights and devices, lists, reminders, search...).
 
 Below: a day of counts, then the turns that code flagged, worst first. Each turn
 has an id, its signals, how long it took, which tools it called in order, the
-runner's events, the message just before it in the chat (Alfred's previous
-answer, or a reminder posted on its own), and the redacted request and answer.
+runner's events, the error a failed model call or tool reported in its own
+words (when one failed), the message just before it in the chat (Alfred's
+previous answer, or a reminder posted on its own), and the redacted request and
+answer.
 Line breaks in them are shown as ⏎. Signals:
 - slow_action / slow_chat: took longer than that kind of turn should (an action
   is one or two steps in one system; it should take a few seconds).
@@ -76,8 +78,10 @@ Group the turns into at most {max_issues} issues, most important first. An issue
 is one cause, not one turn: three slow light commands with the same detour are
 one issue. For each, say plainly what happened (from the evidence only), the
 likely cause, where a fix would go (a skill, a tool's description, a setting,
-the router, a service), and a one-line fix idea. Do not invent facts the
-evidence does not show; say "unclear" instead.
+the router, a service), and a one-line fix idea. When a turn has an error
+line, that is the cause as the failing side stated it: name it, do not guess
+around it. Do not invent facts the evidence does not show; say "unclear"
+instead.
 
 Write every text field in {language}. Answer with ONE JSON object and nothing else:
 {{"summary": "<two sentences on the day>",
@@ -114,6 +118,8 @@ def _episode_text(e: dict) -> str:
              f"  tools ({len(e.get('tools') or [])}): {', '.join(e.get('tools') or []) or 'none'}"]
     if e.get("events"):
         lines.append("  events: " + ", ".join(f"{k} x{v}" for k, v in e["events"].items()))
+    for text in e.get("errors") or []:
+        lines.append(f"  error: {clip(text)}")
     if e.get("before"):
         lines.append(f"  just before, in the chat: {clip(e['before'])}")
     if e.get("request"):
