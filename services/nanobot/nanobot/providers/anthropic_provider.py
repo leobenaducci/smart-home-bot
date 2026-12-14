@@ -738,6 +738,40 @@ class AnthropicProvider(LLMProvider):
         )
 
 
+    # household: Anthropic's preserved-thinking check. A thinking block is signed for the system prompt, tools
+    # and messages before it; replayed under different ones it is refused with this 400 -- every turn of the
+    # conversation, since the same history is sent again. The morning greeting is one: it runs in the chat
+    # it starts, and a person's reply there failed four times in a row (2026-12-13). The documented recovery:
+    # drop the named block and every thinking block after it (text and tool calls stay) and send once more.
+    _UNBOUND_THINKING = re.compile(
+        r"messages\.(\d+)\.content\.(\d+): Invalid `signature` in `thinking` block\. "
+        r"The block is bound to a different conversation")
+
+    @classmethod
+    def _without_unbound_thinking(cls, kwargs: dict[str, Any], e: Exception) -> dict[str, Any] | None:
+        """kwargs with the refused thinking block and every one after it removed, or None if *e* is not
+        that refusal (or there is nothing to remove)."""
+        m = cls._UNBOUND_THINKING.search(str(e))
+        if not m:
+            return None
+        n, c = int(m.group(1)), int(m.group(2))
+        msgs, dropped = [], 0
+        for i, msg in enumerate(kwargs.get("messages") or []):
+            content = msg.get("content") if isinstance(msg, dict) else None
+            if i < n or not isinstance(content, list):
+                msgs.append(msg)
+                continue
+            kept = [b for j, b in enumerate(content)
+                    if not (isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking")
+                            and (i > n or j >= c))]
+            dropped += len(content) - len(kept)
+            msgs.append({**msg, "content": kept})
+        if not dropped:
+            return None
+        logger.warning("thinking blocks from messages.{} on were signed for another prefix; "
+                       "dropped {} and retrying once", n, dropped)
+        return {**kwargs, "messages": msgs}
+
     @staticmethod
     def _is_streaming_required_error(e: Exception) -> bool:
         """Anthropic SDK rejects long non-stream requests with a ValueError
@@ -760,7 +794,14 @@ class AnthropicProvider(LLMProvider):
             reasoning_effort, tool_choice,
         )
         try:
-            response = cast(Any, await self._client.messages.create(**kwargs))
+            try:
+                response = cast(Any, await self._client.messages.create(**kwargs))
+            except Exception as e:
+                retry = self._without_unbound_thinking(kwargs, e)
+                if retry is None:
+                    raise
+                kwargs = retry
+                response = cast(Any, await self._client.messages.create(**kwargs))
             return self._parse_response(response)
         except Exception as e:
             if self._is_streaming_required_error(e):
@@ -800,72 +841,16 @@ class AnthropicProvider(LLMProvider):
         idle_timeout_s = resolve_stream_idle_timeout_s()
         kwargs["timeout"] = idle_timeout_s
         try:
-            async with self._client.messages.stream(**kwargs) as stream:
-                # Idle timeout must track *any* SSE chunk (thinking_delta,
-                # tool JSON deltas, etc.), not only text_stream tokens.
-                # Otherwise extended thinking can stall text_stream for minutes
-                # while the connection is healthy (e.g. MiniMax Anthropic).
-                # Drain the whole stream with per-chunk idle waits so the
-                # timeout measures inactivity, not total generation time: a
-                # long but continuously-active stream must never be killed.
-                # The SDK accumulates the final message snapshot during
-                # iteration, so get_final_message() below returns instantly.
-                tool_blocks: dict[int, dict[str, str]] = {}
-                while True:
-                    try:
-                        chunk = await asyncio.wait_for(
-                            stream.__anext__(),
-                            timeout=idle_timeout_s,
-                        )
-                    except StopAsyncIteration:
-                        break
-                    if chunk.type == "content_block_start":
-                        block = getattr(chunk, "content_block", None)
-                        if getattr(block, "type", None) == "tool_use":
-                            index = int(getattr(chunk, "index", 0) or 0)
-                            state = {
-                                "call_id": str(getattr(block, "id", "") or ""),
-                                "name": str(getattr(block, "name", "") or ""),
-                            }
-                            tool_blocks[index] = state
-                            if on_tool_call_delta:
-                                await on_tool_call_delta({
-                                    "index": index,
-                                    **state,
-                                    "arguments_delta": "",
-                                })
-                    elif (
-                        chunk.type == "content_block_delta"
-                        and getattr(chunk.delta, "type", None) == "thinking_delta"
-                    ):
-                        piece = getattr(chunk.delta, "thinking", None) or ""
-                        if piece and on_thinking_delta:
-                            await on_thinking_delta(piece)
-                    elif (
-                        chunk.type == "content_block_delta"
-                        and getattr(chunk.delta, "type", None) == "text_delta"
-                    ):
-                        text = getattr(chunk.delta, "text", None) or ""
-                        if text and on_content_delta:
-                            await on_content_delta(text)
-                    elif (
-                        chunk.type == "content_block_delta"
-                        and getattr(chunk.delta, "type", None) == "input_json_delta"
-                    ):
-                        partial = getattr(chunk.delta, "partial_json", None) or ""
-                        if partial and on_tool_call_delta:
-                            index = int(getattr(chunk, "index", 0) or 0)
-                            state = tool_blocks.get(index, {})
-                            await on_tool_call_delta({
-                                "index": index,
-                                "call_id": state.get("call_id", ""),
-                                "name": state.get("name", ""),
-                                "arguments_delta": partial,
-                            })
-                response = await stream.get_final_message()
-                if not response.stop_reason:
-                    raise ConnectionError("Model stream ended before a stop reason was received")
-            return self._parse_response(response)
+            try:
+                return await self._stream_once(kwargs, idle_timeout_s, on_content_delta,
+                                               on_thinking_delta, on_tool_call_delta)
+            except Exception as e:
+                # refused before a single chunk: nothing was streamed, so sending again repeats nothing
+                retry = self._without_unbound_thinking(kwargs, e)
+                if retry is None:
+                    raise
+                return await self._stream_once(retry, idle_timeout_s, on_content_delta,
+                                               on_thinking_delta, on_tool_call_delta)
         except asyncio.TimeoutError:
             return LLMResponse(
                 content=(
@@ -877,6 +862,81 @@ class AnthropicProvider(LLMProvider):
             )
         except Exception as e:
             return self._handle_error(e)
+
+    async def _stream_once(
+        self,
+        kwargs: dict[str, Any],
+        idle_timeout_s: float,
+        on_content_delta: Callable[[str], Awaitable[None]] | None,
+        on_thinking_delta: Callable[[str], Awaitable[None]] | None,
+        on_tool_call_delta: Callable[[dict[str, Any]], Awaitable[None]] | None,
+    ) -> LLMResponse:
+        async with self._client.messages.stream(**kwargs) as stream:
+            # Idle timeout must track *any* SSE chunk (thinking_delta,
+            # tool JSON deltas, etc.), not only text_stream tokens.
+            # Otherwise extended thinking can stall text_stream for minutes
+            # while the connection is healthy (e.g. MiniMax Anthropic).
+            # Drain the whole stream with per-chunk idle waits so the
+            # timeout measures inactivity, not total generation time: a
+            # long but continuously-active stream must never be killed.
+            # The SDK accumulates the final message snapshot during
+            # iteration, so get_final_message() below returns instantly.
+            tool_blocks: dict[int, dict[str, str]] = {}
+            while True:
+                try:
+                    chunk = await asyncio.wait_for(
+                        stream.__anext__(),
+                        timeout=idle_timeout_s,
+                    )
+                except StopAsyncIteration:
+                    break
+                if chunk.type == "content_block_start":
+                    block = getattr(chunk, "content_block", None)
+                    if getattr(block, "type", None) == "tool_use":
+                        index = int(getattr(chunk, "index", 0) or 0)
+                        state = {
+                            "call_id": str(getattr(block, "id", "") or ""),
+                            "name": str(getattr(block, "name", "") or ""),
+                        }
+                        tool_blocks[index] = state
+                        if on_tool_call_delta:
+                            await on_tool_call_delta({
+                                "index": index,
+                                **state,
+                                "arguments_delta": "",
+                            })
+                elif (
+                    chunk.type == "content_block_delta"
+                    and getattr(chunk.delta, "type", None) == "thinking_delta"
+                ):
+                    piece = getattr(chunk.delta, "thinking", None) or ""
+                    if piece and on_thinking_delta:
+                        await on_thinking_delta(piece)
+                elif (
+                    chunk.type == "content_block_delta"
+                    and getattr(chunk.delta, "type", None) == "text_delta"
+                ):
+                    text = getattr(chunk.delta, "text", None) or ""
+                    if text and on_content_delta:
+                        await on_content_delta(text)
+                elif (
+                    chunk.type == "content_block_delta"
+                    and getattr(chunk.delta, "type", None) == "input_json_delta"
+                ):
+                    partial = getattr(chunk.delta, "partial_json", None) or ""
+                    if partial and on_tool_call_delta:
+                        index = int(getattr(chunk, "index", 0) or 0)
+                        state = tool_blocks.get(index, {})
+                        await on_tool_call_delta({
+                            "index": index,
+                            "call_id": state.get("call_id", ""),
+                            "name": state.get("name", ""),
+                            "arguments_delta": partial,
+                        })
+            response = await stream.get_final_message()
+            if not response.stop_reason:
+                raise ConnectionError("Model stream ended before a stop reason was received")
+        return self._parse_response(response)
 
     def get_default_model(self) -> str:
         return self.default_model
