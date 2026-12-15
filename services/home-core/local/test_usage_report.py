@@ -30,7 +30,10 @@ shutil.copytree(SRC, dst, ignore=shutil.ignore_patterns(
     "__pycache__", "backup_data", "history", "certs"))
 os.makedirs(os.path.join(dst, "backup_data"), exist_ok=True)
 # The deployer stages the catalogue into the build context; so does this.
-shutil.copytree(os.path.join(SRC, "..", "..", "..", "i18n"), os.path.join(dst, "i18n"))
+# In the image it is already beside app.py (and copied above); in a checkout
+# it is the repository's.
+if not os.path.isdir(os.path.join(dst, "i18n")):
+    shutil.copytree(os.path.join(SRC, "..", "..", "..", "i18n"), os.path.join(dst, "i18n"))
 os.chdir(dst)
 os.environ.update(SECRET_KEY="t" * 32, PROXY_SHARED_SECRET="p" * 32, DEBUG_API_KEY="d" * 32)
 with open(os.path.join(dst, "users.json"), "w", encoding="utf-8") as f:
