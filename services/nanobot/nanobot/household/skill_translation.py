@@ -136,6 +136,18 @@ async def maybe_translate_skill_calls(
         path: str | None = None
         invocation: dict | None = None
 
+        # household: a private-only skill's data (its database, its folder on
+        # the share, its service) is reached by no tool outside a private turn
+        # -- a file read, a shell command, another skill's call (household.private).
+        from nanobot.household.private import private_data_refusal as _private_data
+
+        data_no = _private_data(_json.dumps(tc.arguments, ensure_ascii=False, default=str))
+        if data_no:
+            note_event("refused:private_data")
+            _refuse(new_tool_calls, i, tc, data_no, refusals)
+            changed = True
+            continue
+
         if tc.name == "__skill_translate":
             path = tc.arguments.get("path", "")
             invocation = tc.arguments.get("invocation", {})
@@ -167,6 +179,19 @@ async def maybe_translate_skill_calls(
                     path = skill_paths[resolved]
                     invocation = args
 
+        if not path and not invocation and tc.name not in registered_tools:
+            # household: a private-only skill is left out of an ordinary
+            # prompt, so it never resolves to a path above; asked for by name
+            # anyway, it is refused in words rather than failing as unknown.
+            from nanobot.household.private import private_only_refusal as _private_only
+
+            raw = tc.arguments.get("skill") or tc.arguments.get("skill_name")
+            hidden_no = _private_only(str(raw or "").strip().lower())
+            if hidden_no:
+                note_event("refused:private_only")
+                _refuse(new_tool_calls, i, tc, hidden_no, refusals)
+                changed = True
+                continue
         if not path or not invocation:
             continue
 
@@ -223,6 +248,12 @@ async def maybe_translate_skill_calls(
         from nanobot.household.private import skill_refusal as _private_refusal
 
         private_no = _private_refusal(
+            _resolve_skill_name(str(invocation.get("skill") or ""), skill_paths)
+            or os.path.basename(os.path.dirname(path)))
+        # ...and the other way round: a private-only skill outside one.
+        from nanobot.household.private import private_only_refusal as _private_only
+
+        private_no = private_no or _private_only(
             _resolve_skill_name(str(invocation.get("skill") or ""), skill_paths)
             or os.path.basename(os.path.dirname(path)))
         if private_no:
@@ -289,6 +320,21 @@ async def maybe_translate_skill_calls(
         )
 
         python_code = _static_skill_translation(invocation, python_guide)
+        from nanobot.household.private import PRIVATE_TURN as _PRIVATE_TURN
+
+        if not python_code and _PRIVATE_TURN.get():
+            # household: the translator is the main runtime's model, which is
+            # usually hosted, and a private turn reaches nothing hosted. The
+            # fixed mapping covers every correctly named action; anything else
+            # is refused here with the actions that exist (household.private).
+            actions = re.findall(r"^def ([A-Za-z_]\w*)\s*\(", python_guide, re.MULTILINE)
+            note_event("refused:private_translation")
+            _refuse(new_tool_calls, i, tc, (
+                f"'{invocation.get('action')}' is not an action of '{skill_name}'. Use one of: "
+                f"{', '.join(a for a in actions if not a.startswith('_'))}, with the "
+                f"arguments its description names."), refusals)
+            changed = True
+            continue
         if not python_code:
             python_code = await translate_skill_invocation(
                 provider, skill_name, invocation, python_guide, model,

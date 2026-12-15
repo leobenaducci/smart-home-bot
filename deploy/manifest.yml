@@ -254,12 +254,11 @@ services:
           # already in the backup inventory and already covered by
           # guard_state_paths(); a second declaration would be one more thing
           # to keep in docs/backups.md for no gain.
-          # `skip_dirs: [private]`: the private chat writes nothing here
-          # (docs/private-space.md); if a folder by that name ever appears it
-          # is a bug, and the backup is the second lock that keeps it out.
+          # The private chat's history is here (`<login>/private/`) and is
+          # backed up like the rest: off-site copies are encrypted before they
+          # leave, which the household accepted for it (docs/private-space.md).
           - { path: "{paths.state}/home-core/history", mount: /app/history,
-              env: HOMECORE_HISTORY_DIR, renamed_from: "{paths.state}/home-web/history",
-              skip_dirs: [private] }
+              env: HOMECORE_HISTORY_DIR, renamed_from: "{paths.state}/home-web/history" }
           - { path: "{paths.state}/home-core/certs", mount: /certs,
               env: HOMECORE_CERTS_DIR, renamed_from: "{paths.state}/home-web/certs" }
           # The shared user store: written by the entry page, read here.
@@ -795,6 +794,10 @@ services:
           OPENAI_COMPATIBLE_API_KEY: "{derived.openai_compatible_api_key}"
           # Everyday Alfred's local model (cloud.everyday_local), the key it asks for.
           EVERYDAY_LOCAL_API_KEY: "{derived.everyday_local_api_key}"
+          # The Programmer's local model, when the Private chat is lent it
+          # (`programmer-local:`); `disabled` otherwise. Members only: the house
+          # assistant has no Private chat.
+          PROGRAMMER_LOCAL_API_KEY: "{derived.programmer_local_api_key}"
           # A serving engine on the household's own hardware, pointed at rather
           # than deployed -- the same relationship the stack has with Ollama.
           # Its own slot, so `openai-compatible:` stays free for whatever else

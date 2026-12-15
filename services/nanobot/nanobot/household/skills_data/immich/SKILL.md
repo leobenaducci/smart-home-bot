@@ -1,6 +1,6 @@
 ---
 name: immich
-description: "Invoke with JSON: {\"skill\":\"immich\",\"action\":\"...\"}. The person's own photo library (Immich): find, show and file their photos. Actions: search_photos(query, [limit]) | find_photos([taken_after], [taken_before], [person], [city], [country], [limit]) | list_people | list_albums | album_photos(album, [limit]) | show_photo(id) | photo_info(id) | create_album(name, [ids]) | add_to_album(album, ids). Use when a message asks for a photo or picture of something, someone, somewhere or some day, or for their albums."
+description: "Invoke with JSON: {\"skill\":\"immich\",\"action\":\"...\"}. The person's own photo library (Immich): find, show and file their photos. Actions: search_photos(query, [taken_after], [taken_before], [person], [city], [country], [limit]) | find_photos([taken_after], [taken_before], [person], [city], [country], [limit]) | list_people | list_albums | album_photos(album, [limit]) | show_photo(id or ids) | photo_info(id) | create_album(name, [ids]) | add_to_album(album, ids). Use when a message asks for a photo or picture of something, someone, somewhere or some day, or for their albums."
 metadata: {"nanobot":{"translatable":true}}
 ---
 
@@ -17,12 +17,14 @@ would end up in a command line that is logged.
 
 ```json
 {"skill": "immich", "action": "search_photos", "query": "beach at sunset", "limit": 6}
+{"skill": "immich", "action": "search_photos", "query": "birthday cake", "taken_after": "2018-04-12", "taken_before": "2018-04-26", "limit": 3}
 {"skill": "immich", "action": "find_photos", "person": "Juana", "taken_after": "2026-07-01", "taken_before": "2026-07-31"}
 {"skill": "immich", "action": "find_photos", "city": "Valparaíso", "limit": 6}
 {"skill": "immich", "action": "list_people"}
 {"skill": "immich", "action": "list_albums"}
 {"skill": "immich", "action": "album_photos", "album": "Vacaciones 2026"}
 {"skill": "immich", "action": "show_photo", "id": "<id from a result>"}
+{"skill": "immich", "action": "show_photo", "ids": ["<id>", "<id>", "<id>"]}
 {"skill": "immich", "action": "photo_info", "id": "<id from a result>"}
 {"skill": "immich", "action": "create_album", "name": "Cumple Nico", "ids": ["<id>", "<id>"]}
 {"skill": "immich", "action": "add_to_album", "album": "Cumple Nico", "ids": ["<id>"]}
@@ -38,8 +40,12 @@ would end up in a command line that is logged.
   `find_photos`. Dates are `YYYY-MM-DD`; work them out from today's date
   yourself. `person` is a name as Immich knows it — `list_people` if unsure.
   Combine them freely.
-- Something described *and* dated: `search_photos` first, then narrow with
-  dates from what it returned, or say what you found.
+- Something described *and* dated, placed or with someone ("my birthday in
+  2018", "Juana at the beach"): **one** `search_photos` with the description
+  *and* the filters — it takes the same `taken_after`, `taken_before`,
+  `person`, `city` and `country` as `find_photos`. A smart search without the
+  date returns photos from any year.
+- A known day: search that day, or a few days around it — not the whole year.
 
 ## Showing them
 
@@ -49,8 +55,14 @@ exactly as returned** — `[name](download:media/...)` is what makes the photo
 appear in the chat. Never write a link yourself or from memory; a link the
 skill did not return shows nothing, or the wrong photo.
 
-`show_photo(id)` shows any other one of them. Show at most six at a time and
-say how many more there are; offer the rest.
+A photo that already has a `link` in the result is **already shown**: paste
+its link, never `show_photo` it again. To show others from the list, pick them
+all and make **one** `show_photo` call with `ids` (up to six). Results are
+newest first; to spread them over a day, pick by their `taken` time. Show at
+most six at a time and say how many more there are; offer the rest.
+
+A photo marked `unavailable` (or listed under `unavailable`) has no image in
+Immich: skip it and pick another from the list, without retrying it.
 
 Don't describe a photo you have not looked at. If they ask what is in it, the
 smart search already matched their words — say so — or look at it with

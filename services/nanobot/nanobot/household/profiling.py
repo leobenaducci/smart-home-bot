@@ -35,6 +35,7 @@ off during the incident you needed it for.
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 import uuid
@@ -90,6 +91,17 @@ def _merge_spans(intervals: list[tuple[float, float]]) -> float:
     return total + (cur_end - cur_start)
 
 
+# A turn's failures, in words (Span.errors): how many, and how long each.
+ERRORS_MAX = 3
+ERROR_CHARS = 200
+# What leaves the process in them is stored, not ring-buffered, so a credential
+# shape is scrubbed too -- `redact` only knows this process's own environment,
+# and a 401 can echo back a key that was never in it.
+_KEY_SHAPED = re.compile(
+    r"\b(?:sk|pk|rk|ghp|gho|xox[abp])[-_][A-Za-z0-9_\-]{12,}"
+    r"|(?i:bearer)\s+[A-Za-z0-9._~+/\-]{12,}=*"
+    r"|[A-Za-z0-9_\-]{40,}")
+
 @dataclass
 class Span:
     """One turn, task or job in flight, and the counters it collects."""
@@ -123,10 +135,18 @@ class Span:
     # pass reading a week of turns needs the week (docs/self-improvement.md).
     # `turn_id` joins the rows one turn bills in several parts (an escalation
     # reports the cheap attempt, then the one that answered). `events` counts
-    # codes -- `parse:dsml`, `retry:empty`, `tool_error:<tool>` -- never text,
-    # so what leaves here is as private as the tool names already are.
+    # codes -- `parse:dsml`, `retry:empty`, `tool_error:<tool>`.
+    #
+    # `errors` is the one place text leaves: the first few failures' own words,
+    # credential-redacted and cut to 200 characters. A code said a reply had
+    # failed and never why -- the nightly review read six failed replies to a
+    # morning greeting as "llm_error, cause unclear" while the provider had
+    # said exactly what was wrong (a thinking block bound to another
+    # conversation) in a log nobody reads (2026-12-13). It goes no further
+    # than usage.db, and the review redacts it like the chat text it reads.
     turn_id: str = field(default_factory=lambda: uuid.uuid4().hex[:16])
     events: dict[str, int] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
     _taken: dict[str, Any] = field(default_factory=dict)
 
     def note(self, **fields: Any) -> None:
@@ -135,6 +155,13 @@ class Span:
 
     def event(self, code: str, n: int = 1) -> None:
         self.events[code[:80]] = self.events.get(code[:80], 0) + n
+
+    def error(self, text: str) -> None:
+        """Keep a failure's words: the first ERRORS_MAX distinct ones, since a
+        turn that failed forty times failed for one or two reasons."""
+        text = _KEY_SHAPED.sub("[redacted]", " ".join(str(text or "").split()))[:ERROR_CHARS]
+        if text and text not in self.errors and len(self.errors) < ERRORS_MAX:
+            self.errors.append(text)
 
     def unbilled(self) -> tuple[dict[str, int], list[str]]:
         """Tokens and tool calls since the last take: what a report that is
@@ -160,11 +187,13 @@ class Span:
             "tool_errors": self.tool_errors - int(last.get("tool_errors", 0)),
             "retry_wait_ms": round((self.retry_wait_s - last.get("retry_wait_s", 0.0)) * 1000),
             "events": dict(self.events),
+            "errors": list(self.errors),
         }
         self._taken = {"t": now, "call_errors": self.call_errors,
                        "tool_errors": self.tool_errors, "retry_wait_s": self.retry_wait_s,
                        "tokens": dict(self.tokens), "tool_names": dict(self.tool_names)}
         self.events = {}
+        self.errors = []
         return out
 
     def _record(self) -> dict[str, Any]:
@@ -338,7 +367,7 @@ class Profiler:
             # /v1/debug/profile and proxied to a browser, and a credential
             # echoed back in a 401 body is exactly the shape that leaked once
             # already. Redact before truncating, or a marker gets cut in half.
-            record["error"] = redact(error)[:200]
+            record["error"] = redact(error)[:ERROR_CHARS]
         span = _CURRENT.get()
         if span is not None:
             record["session_key"] = span.session_key
@@ -348,6 +377,8 @@ class Profiler:
             span.retry_wait_s += wait_s
             if finish_reason == "error":
                 span.call_errors += 1
+                if error:
+                    span.error(f"model {served_by or model}: {record['error']}")
             if record["empty"]:
                 span.event("llm:empty")
             if finish_reason == "length":
@@ -388,7 +419,7 @@ class Profiler:
             # A tool's failure text is raw stdout/stderr for the exec tool --
             # only the copy handed to log_exec is redacted, not the one it
             # returns. Same buffer, same doorway, same treatment.
-            record["detail"] = redact(detail)[:200]
+            record["detail"] = redact(detail)[:ERROR_CHARS]
         span = _CURRENT.get()
         if span is not None:
             record["session_key"] = span.session_key
@@ -400,6 +431,8 @@ class Profiler:
             if status == "error":
                 span.tool_errors += 1
                 span.event(f"tool_error:{name}")
+                if detail:
+                    span.error(f"tool {name}: {record['detail']}")
         else:
             record["scope"] = "unscoped"
         with self._lock:

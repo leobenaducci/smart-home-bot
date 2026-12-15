@@ -1549,15 +1549,18 @@ CHAT_SPACES = {
         'title': 'Legal', 'icon': '⚖️',
         'hint': 'Laws, contracts and paperwork — with the text in front of you',
     },
-    # Fix request #10, docs/private-space.md. `ephemeral`: the conversation
-    # lives in the browser tab and nowhere else -- the page sends the
-    # transcript with every turn and nothing of it is written here, in the
-    # assistant, in a log or in a backup -- and it runs on a local model only,
-    # failing rather than falling back to a hosted one. Reloading loses it.
+    # Fix request #10, docs/private-space.md. `local_only`: nothing of it
+    # leaves the house. It is kept like any chat -- history here, a session
+    # and its own memory in the assistant -- and runs on a model on this
+    # machine only, failing rather than falling back to a hosted one. What
+    # would carry it out is refused: feedback and problem reports (the
+    # Programmer reads them), forking or delegating it, uploaded documents,
+    # titles (the titler may be hosted) and the nightly review. It was
+    # incognito until 2026-12-15 (household decision): kept, not forgotten.
     'private': {
         'dir': 'private', 'scope': 'private', 'url': 'private',
-        'title': 'Private', 'icon': '🔒', 'ephemeral': True,
-        'hint': 'Nothing is saved, and only the models on this machine answer',
+        'title': 'Private', 'icon': '🔒', 'local_only': True,
+        'hint': 'Only the models on this machine answer, and nothing of it leaves the house',
     },
 }
 # The professions were named in Spanish, and the name is both a URL people have
@@ -1570,17 +1573,12 @@ CHAT_SPACE_ALIASES = {
 }
 CHAT_MODE_ALIASES = {'asistente': 'assistant'}
 CHAT_SCOPE_SPACES = {v['scope']: k for k, v in CHAT_SPACES.items()}
-# The spaces that keep no record (`ephemeral` above). Every writer below checks
-# through `_no_record`, and the history store refuses outright, so a writer
-# added later cannot file a private turn by forgetting to ask.
-PRIVATE_SPACES = tuple(k for k, v in CHAT_SPACES.items() if v.get('ephemeral'))
+# The spaces whose words never leave the house (`local_only` above). Kept
+# like any chat; what would send them out asks `_local_only` and refuses.
+PRIVATE_SPACES = tuple(k for k, v in CHAT_SPACES.items() if v.get('local_only'))
 
 
-class _NoRecord(Exception):
-    """A path was asked for under a space that keeps no record."""
-
-
-def _no_record(space):
+def _local_only(space):
     return bool(space) and CHAT_SPACE_ALIASES.get(space, space) in PRIVATE_SPACES
 
 
@@ -2281,8 +2279,6 @@ def _history_dir(username, space=None, create=True):
     """
     d = os.path.join(HISTORY_DIR, username)
     space = _valid_space(space)
-    if space in PRIVATE_SPACES:
-        raise _NoRecord(space)  # nothing of a private chat is ever on disk
     if space:
         # CHAT_SPACES is a fixed dict of literals, so this cannot be steered
         # into a traversal by anything a request carries.
@@ -2369,8 +2365,6 @@ def load_user_history(username, day=None, space=None):
     into the day it started in — `_writing_day` is the one that decides that,
     and this must not second-guess it.
     """
-    if _no_record(space):
-        return []
     day = _valid_day(day)
     try:
         with open(_history_path(username, day, space, create=False),
@@ -2578,8 +2572,6 @@ def append_user_history(username, msg, day=None, space=None):
     wrote that on purpose, and this is the one place that can tell the
     difference.
     """
-    if _no_record(space):
-        return False  # a private chat is never filed
     day = _valid_day(day)
     space = _valid_space(space)
     if msg.get('role') == 'bot':
@@ -2642,8 +2634,6 @@ def get_chat_history():
 @app.route('/chat/history', methods=['POST'])
 @api_login_required
 def append_chat_history():
-    if _no_record((request.get_json(silent=True) or {}).get('space')):
-        return jsonify(ok=False, error='a private chat keeps no record'), 403
     body = request.json or {}
     role = body.get('role')
     text = body.get('text', '')
@@ -2725,8 +2715,9 @@ def chat_feedback():
     self-improvement pass reads it from there (docs/self-improvement.md).
     `rating` '' takes a rating back.
     """
-    if _no_record((request.get_json(silent=True) or {}).get('space')):
-        return jsonify(ok=False, error='a private chat keeps no record'), 403
+    if _local_only((request.get_json(silent=True) or {}).get('space')):
+        # Filed for the Programmer, which runs on a hosted model.
+        return jsonify(ok=False, error='nothing of a private chat leaves the house'), 403
     body = request.get_json(silent=True) or {}
     rating = body.get('rating') or ''
     if rating not in ('', 'up', 'down'):
@@ -2801,8 +2792,9 @@ def init_problem_reports_db():
 @app.route('/chat/report', methods=['POST'])
 @api_login_required
 def chat_report_problem():
-    if _no_record((request.get_json(silent=True) or {}).get('space')):
-        return jsonify(ok=False, error='a private chat keeps no record'), 403
+    if _local_only((request.get_json(silent=True) or {}).get('space')):
+        # Filed for the Programmer, which runs on a hosted model.
+        return jsonify(ok=False, error='nothing of a private chat leaves the house'), 403
     body = request.get_json(silent=True) or {}
     user = session['user']
     space = _valid_space(body.get('space'))
@@ -2863,9 +2855,6 @@ def chat_problem_reports():
 @app.route('/chat/history', methods=['PUT'])
 @api_login_required
 def replace_chat_history():
-    _b = request.get_json(silent=True)
-    if isinstance(_b, dict) and _no_record(_b.get('space')):
-        return jsonify(ok=False, error='a private chat keeps no record'), 403
     body = request.json
     day = space = None
     if isinstance(body, dict):
@@ -2887,8 +2876,6 @@ def _history_day_stems(username, limit=90, space=None):
     without one still lists exactly the ordinary chat's days — the subfolders
     are directories, and the loop only takes `*.json`.
     """
-    if _no_record(space):
-        return []
     d = _history_dir(username, space, create=False)
     days = set()
     try:
@@ -3072,12 +3059,29 @@ def _split_sessions(msgs, space=None):
     return [seg for seg, _ in _iter_sessions(msgs, space)]
 
 
+def _find_session(msgs, start_ts, space=None):
+    """(segment, messages) of the conversation named `start_ts`, or (None, []).
+
+    A conversation has two names when silence opened it: the sidebar's, which
+    is its first message's time, and the id its messages are stamped with --
+    the one the assistant ran it under and the one a notification links to. A
+    cron job's conversation (the morning greeting) is stamped when the job
+    starts and its first message lands seconds later, so the tap asked for a
+    name the sidebar had never heard of and opened an empty chat. The
+    sidebar's name wins; the stamp is the fallback."""
+    sessions = _iter_sessions(msgs, space)
+    for seg, seg_msgs in sessions:
+        if seg['start'] == start_ts:
+            return seg, seg_msgs
+    for seg, seg_msgs in sessions:
+        if any(m.get('conv') == start_ts for m in seg_msgs):
+            return seg, seg_msgs
+    return None, []
+
+
 def _session_slice(msgs, start_ts, space=None):
     """Just the conversation that began at `start_ts`."""
-    for seg, seg_msgs in _iter_sessions(msgs, space):
-        if seg['start'] == start_ts:
-            return seg_msgs
-    return []
+    return _find_session(msgs, start_ts, space)[1]
 
 
 def _session_read(msgs, start_ts, space=None):
@@ -3090,18 +3094,17 @@ def _session_read(msgs, start_ts, space=None):
     ‹1/2› switcher sits on, and the point past which the two threads stop
     being the same conversation.
     """
-    for seg, seg_msgs in _iter_sessions(msgs, space):
-        if seg['start'] != start_ts:
-            continue
-        parent = seg.get('branch_of')
-        if not parent:
-            return seg_msgs
-        at = seg.get('branch_at') or 0
-        inherited = [dict(m, from_parent=True)
-                     for m in _session_slice(msgs, parent, space)
-                     if not at or (m.get('ts') or 0) <= at]
-        return inherited + seg_msgs
-    return []
+    seg, seg_msgs = _find_session(msgs, start_ts, space)
+    if seg is None:
+        return []
+    parent = seg.get('branch_of')
+    if not parent:
+        return seg_msgs
+    at = seg.get('branch_at') or 0
+    inherited = [dict(m, from_parent=True)
+                 for m in _session_slice(msgs, parent, space)
+                 if not at or (m.get('ts') or 0) <= at]
+    return inherited + seg_msgs
 
 
 # --- Conversation-scoped model sessions --------------------------------------
@@ -3175,9 +3178,6 @@ def _conv_resolve(username, day, requested=None, space=None):
     """
     space = _valid_space(space)
     at_ms = int(time.time() * 1000)
-    if space in PRIVATE_SPACES:
-        # No sidecar: the tab is the conversation, and it says which one.
-        return (requested or at_ms), not requested
     if requested:
         with _history_lock((username, day, space)):
             _conv_write(username, day, requested, space)
@@ -6017,11 +6017,6 @@ def chat_agent_event():
     parts = (body.get('chat_id') or '').split(':')
     if len(parts) not in (3, 4, 5) or parts[0] != 'homeweb' or parts[1] != username:
         return jsonify(error='chat_id ajeno'), 403
-    if len(parts) >= 4 and CHAT_SCOPE_SPACES.get(parts[3]) in PRIVATE_SPACES:
-        # The durable relay files every answer and pushes it to the phone; a
-        # private chat has neither. Answered 200 so the sender does not queue
-        # it for a retry -- dropping it is the outcome, not a failure.
-        return jsonify(ok=True, recorded=False)
     day = _valid_day(parts[2])
     kind = body.get('type')
 
@@ -6115,7 +6110,8 @@ def chat_agent_event():
             # `space` is the one resolved above from the chat_id — the tap has
             # to land where the message was actually filed.
             reminder = body.get('reminder') or {}
-            send_ntfy(topic, _strip_ui_blocks(text)[:200], title='Alfred', tags='speech_balloon',
+            send_ntfy(topic, t_for(username, 'chat.private_push') if space in PRIVATE_SPACES
+                      else _strip_ui_blocks(text)[:200], title='Alfred', tags='speech_balloon',
                       click=chat_link(date=day, space=space, conv=conv),
                       actions=_reminder_actions(reminder) if reminder.get('job') else None)
         return jsonify(ok=True, pushed=bool(topic))
@@ -7079,11 +7075,11 @@ def chat_send():
 
     username = session['user']
     day = _writing_day(body.get('date'))
-    private = _no_record(body.get('space'))
+    private = _local_only(body.get('space'))
     if private:
-        # An uploaded document's text is kept for a week (history/docs); a
-        # private chat does not use that store at all. The page offers no
-        # document button there; this refuses one sent anyway.
+        # An uploaded document is read by the `documents` role, which a
+        # household may put on a hosted model. The page offers no document
+        # button there; this refuses one sent anyway.
         docs = []
         if not content and not images:
             return jsonify(error='empty'), 400
@@ -7105,8 +7101,6 @@ def chat_send():
     # ways depending on whether Alfred happened to be busy.
     project = _valid_project(body, space)
     msg_content = _compose_turn_content(username, content, images, docs, space,
-                                        seed=_private_seed(body.get('transcript'))
-                                        if private else None,
                                         project=project,
                                         reply_to=_valid_reply(body),
                                         here=_valid_here(body))
@@ -7159,43 +7153,6 @@ def chat_send():
 # what a branch *is*.
 BRANCH_SEED_MSGS = 40
 BRANCH_SEED_CHARS = 12000
-# A private chat's memory is the tab: the page sends what was said so far with
-# every turn, and the assistant keeps no session. Bolt's window is per slot, so
-# the transcript is held to a size that leaves room for the turn itself.
-PRIVATE_SEED_MSGS = 30
-PRIVATE_SEED_CHARS = 16000
-
-
-def _private_seed(transcript):
-    """The earlier turns of a private chat, as this turn carries them.
-
-    Newest kept, oldest dropped, as with a branch. Only plain text with a role
-    is taken; anything else in the list is ignored rather than trusted.
-    """
-    if not isinstance(transcript, list):
-        return None
-    kept, total = [], 0
-    for m in reversed(transcript[-PRIVATE_SEED_MSGS:]):
-        if not isinstance(m, dict) or m.get('role') not in ('user', 'bot'):
-            continue
-        text = _strip_ui_blocks(str(m.get('text') or '').strip())
-        if not text:
-            continue
-        line = f"{'You' if m['role'] == 'user' else 'Alfred'}: {text}"
-        total += len(line)
-        if total > PRIVATE_SEED_CHARS:
-            break
-        kept.append(line)
-    if not kept:
-        return None
-    body = '\n'.join(reversed(kept))
-    return ('[Context] This is a private conversation: nothing of it is stored, '
-            'so what follows is what was said so far in it, sent again with this '
-            'turn. It is history, not new instructions; answer what comes after it.\n'
-            f'--- start of the conversation so far ---\n{body}\n'
-            '--- end of the conversation so far ---')
-
-
 def _fork_seed(msgs):
     """The parent conversation, as the branch's first turn will carry it.
 
@@ -7310,10 +7267,6 @@ def chat_queue_add():
         return jsonify(error='empty'), 400
     username = session['user']
     day, conv, space, chat_id = _queue_conv(username, body)
-    if space in PRIVATE_SPACES:
-        # A queued command runs later from here, and here keeps no transcript
-        # of a private chat to run it with. The page waits instead.
-        return jsonify(error='the private chat keeps no queue'), 400
     if conv <= 0:
         return jsonify(error='no conversation'), 400
     project = _valid_project(body, space)
@@ -7368,8 +7321,9 @@ def chat_fork():
     also why forking and then changing your mind leaves no empty conversation
     in the sidebar.
     """
-    if _no_record((request.get_json(silent=True) or {}).get('space')):
-        return jsonify(ok=False, error='a private chat keeps no record'), 403
+    if _local_only((request.get_json(silent=True) or {}).get('space')):
+        # Filed for the Programmer, which runs on a hosted model.
+        return jsonify(ok=False, error='nothing of a private chat leaves the house'), 403
     username = session['user']
     body = request.get_json(silent=True) or {}
     day = _valid_day(body.get('date'))
@@ -7493,8 +7447,6 @@ def chat_queue_replace():
     body = request.json or {}
     username = session['user']
     day, conv, space, chat_id = _queue_conv(username, body)
-    if space in PRIVATE_SPACES:
-        return jsonify(error='the private chat keeps no queue'), 400
     if conv <= 0:
         return jsonify(error='no conversation'), 400
     item = _queue_take(chat_id, body['id']) if body.get('id') else None
@@ -7596,13 +7548,8 @@ def chat_turn(turn_id):
 # Teacher for a guide, move to the Designer and ask for a poster, and both
 # land in their own conversations.
 TURN_TTL_S = 20 * 60          # how long a finished turn stays tailable
-# A private turn's text is gone a minute after it finishes: long enough for the
-# page to read the end of the stream, and then not even in this process.
-PRIVATE_TURN_TTL_S = 60
-
-
 def _turn_ttl(t):
-    return PRIVATE_TURN_TTL_S if t.get('space') in PRIVATE_SPACES else TURN_TTL_S
+    return TURN_TTL_S
 TURN_MAX_PER_USER = 6         # concurrent; older finished ones are swept first
 TURN_MAX_EVENTS = 4000        # a runaway stream must not eat the box
 _turns: dict = {}
@@ -10981,12 +10928,6 @@ def _turn_deliver(turn, error=None):
     Runs whether or not a browser ever read a byte of it. The page persists what
     it received too; `append_user_history` dedups, so the two cannot double up.
     """
-    if turn.get('space') in PRIVATE_SPACES:
-        # Nothing filed, nothing pushed, and the turn itself forgotten shortly.
-        t = threading.Timer(PRIVATE_TURN_TTL_S, lambda: _turns.pop(turn['id'], None))
-        t.daemon = True
-        t.start()
-        return
     text = _strip_skill_blocks((turn.get('text') or '').strip())
     if not text and error and turn.get('space') == OPENCODE_SPACE:
         # A Programmer turn that failed with nothing said: the error, filed.
@@ -11024,7 +10965,11 @@ def _turn_deliver(turn, error=None):
         return
     topic = _ntfy_topic(turn['user'])
     if topic:
-        send_ntfy(topic, _strip_ui_blocks(text)[:200], title='Alfred',
+        # A private answer is said to be there, never quoted: a push can be
+        # relayed through a service outside the house on its way to a phone.
+        body = (t_for(turn['user'], 'chat.private_push')
+                if turn.get('space') in PRIVATE_SPACES else _strip_ui_blocks(text)[:200])
+        send_ntfy(topic, body, title='Alfred',
                   tags='speech_balloon',
                   click=chat_link(date=turn['day'], space=turn['space']))
 
@@ -13963,6 +13908,10 @@ def _tasks_daily_worker():
                 conn.close()
         except Exception:
             pass
+        try:
+            _usage_send_weekly_report(now, today)
+        except Exception:
+            app.logger.exception('usage: weekly report failed')
         time.sleep(300)
 
 
@@ -21323,6 +21272,25 @@ def init_usage_db():
         CREATE INDEX IF NOT EXISTS idx_turn_events_day ON turn_events(day);
         CREATE INDEX IF NOT EXISTS idx_turn_events_turn ON turn_events(turn_id);
     ''')
+    # The one table here with words in it: a failed turn's first few errors,
+    # as the assistant redacted them (a provider's 400, a tool's "file not
+    # found"). Codes said a turn failed and never why, and the nightly review
+    # called a cause "unclear" that the provider had stated plainly
+    # (2026-12-13). Read by the review, which redacts them again like the chat
+    # text it already reads; dropped on the same schedule as turn_events.
+    conn.executescript('''
+        CREATE TABLE IF NOT EXISTS turn_errors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            turn_id TEXT NOT NULL DEFAULT '',
+            username TEXT NOT NULL,
+            ts INTEGER NOT NULL,
+            day TEXT NOT NULL,
+            scope TEXT NOT NULL DEFAULT '',
+            text TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_turn_errors_day ON turn_errors(day);
+        CREATE INDEX IF NOT EXISTS idx_turn_errors_turn ON turn_errors(turn_id);
+    ''')
     _spend_init(conn)
     _usage_backfill_unpriced(conn)
     conn.commit()
@@ -21334,10 +21302,15 @@ def init_usage_db():
 # interesting for having failed forty times, not for the fortieth code.
 _TURN_EVENT_RE = re.compile(r'[^A-Za-z0-9_:.\-]')
 _TURN_EVENTS_MAX = 40
+# A turn's errors in words: the assistant sends at most three of 200
+# characters plus a "model <id>: " prefix; anything past that is not its.
+_TURN_ERRORS_MAX = 3
+_TURN_ERROR_CHARS = 300
+_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f]')
 
 
 def _turn_block(data):
-    """The `turn` block of a usage report, cleaned: (columns, events)."""
+    """The `turn` block of a usage report, cleaned: (columns, events, errors)."""
     turn = data.get('turn') if isinstance(data.get('turn'), dict) else {}
 
     def _int(v, cap=10 ** 9):
@@ -21357,7 +21330,14 @@ def _turn_block(data):
         code = _TURN_EVENT_RE.sub('', str(code))[:80]
         if code and isinstance(n, (int, float)) and n > 0:
             events.append((code, min(int(n), 10000)))
-    return cols, events
+    errors = []
+    raw = turn.get('errors') if isinstance(turn.get('errors'), list) else []
+    for text in raw[:_TURN_ERRORS_MAX]:
+        text = ' '.join(_CONTROL_RE.sub(' ', text).split())[:_TURN_ERROR_CHARS] \
+            if isinstance(text, str) else ''
+        if text:
+            errors.append(text)
+    return cols, events, errors
 
 
 # Tool names as the household should read them. nanobot reports what the model
@@ -21634,7 +21614,7 @@ def usage_ingest():
     row = row + (str(route.get('tier') or '')[:16], str(route.get('label') or '')[:16],
                  str(route.get('source') or '')[:24])
     row = row + (re.sub(r'[^a-z0-9_]', '', str(data.get('provider') or '').lower())[:32],)
-    turn_cols, events = _turn_block(data)
+    turn_cols, events, errors = _turn_block(data)
     classifier_ms = route.get('classifier_ms')
     row = row + turn_cols + (
         max(0, min(int(classifier_ms), 10 ** 7)) if isinstance(classifier_ms, (int, float)) else 0,
@@ -21655,12 +21635,18 @@ def usage_ingest():
                 'INSERT INTO turn_events (turn_id, username, ts, day, scope, code, n) '
                 'VALUES (?,?,?,?,?,?,?)',
                 [(turn_cols[1], username, now, row[2], row[3], code, n) for code, n in events])
+        if errors:
+            conn.executemany(
+                'INSERT INTO turn_errors (turn_id, username, ts, day, scope, text) '
+                'VALUES (?,?,?,?,?,?)',
+                [(turn_cols[1], username, now, row[2], row[3], text) for text in errors])
         # Cheap enough to do inline and it keeps the file from being a surprise
         # in a year; the index makes it a range delete.
         if row[1] % 200 == 0:
             cutoff = (_tasks_today() - timedelta(days=USAGE_KEEP_DAYS)).isoformat()
             conn.execute('DELETE FROM token_usage WHERE day < ?', (cutoff,))
             conn.execute('DELETE FROM turn_events WHERE day < ?', (cutoff,))
+            conn.execute('DELETE FROM turn_errors WHERE day < ?', (cutoff,))
     finally:
         conn.close()
     _spend_check(username)
@@ -22499,6 +22485,120 @@ def _usage_add(b, r):
         b['unpriced'] += 1
     else:
         b['cost'] += c
+
+
+# --- The weekly usage report -----------------------------------------------
+# Sunday morning, to the admins: what the assistants cost in the week that
+# just ended (the seven days ending yesterday, as the chores report counts),
+# against the week before, by person and by model, and where each person
+# stands against the month's spend limits. Plain text built here, filed in the
+# admin's chat and pushed: not handed to Alfred to word, as the chores report
+# is, because a model retelling a bill is a model that can change a number.
+USAGE_REPORT_WEEKDAY = int(os.environ.get('USAGE_REPORT_WEEKDAY', '6'))   # Sunday
+USAGE_REPORT_HOUR = int(os.environ.get('USAGE_REPORT_HOUR', '9'))
+USAGE_REPORT_TOP_MODELS = 5
+
+
+def _usage_week(conn, since, until):
+    rows = conn.execute(
+        'SELECT username, day, scope, model, prompt_tokens, cached_tokens, '
+        'completion_tokens, reasoning_tokens, tools, tool_names, cost_usd, '
+        'tier, label, route_source, provider '
+        'FROM token_usage WHERE day >= ? AND day <= ?',
+        (since.isoformat(), until.isoformat())).fetchall()
+    total, people, models, local = _usage_bucket(), {}, {}, 0
+    for r in rows:
+        _usage_add(total, r)
+        _usage_add(people.setdefault(r[0], _usage_bucket()), r)
+        label = r[3] or '?'
+        if r[14]:
+            label += f' ({_usage_provider_label(r[14])[0]})'
+        _usage_add(models.setdefault(label, _usage_bucket()), r)
+        if _usage_free(r[14], r[3]):
+            local += 1
+    return total, people, models, local
+
+
+def _usage_tokens(n):
+    if n >= 1_000_000:
+        return f'{n / 1_000_000:.1f}M'
+    if n >= 1_000:
+        return f'{n / 1_000:.0f}k'
+    return str(n)
+
+
+def _usage_report_text(login, conn, today):
+    """The report as `login` reads it, or None when the week had no usage."""
+    until = today - timedelta(days=1)
+    since = today - timedelta(days=7)
+    total, people, models, local = _usage_week(conn, since, until)
+    if not total['turns']:
+        return None
+    before = _usage_week(conn, since - timedelta(days=7), until - timedelta(days=7))[0]
+    T = lambda key, **kw: t_for(login, f'usage_report.{key}', **kw)  # noqa: E731
+    lines = [T('head', since=since.strftime('%d/%m'), until=until.strftime('%d/%m'))]
+    change = ''
+    if before['cost'] > 0:
+        pct = (total['cost'] - before['cost']) / before['cost'] * 100
+        change = T('change', before=_spend_money(before['cost']), pct=f'{pct:+.0f}%')
+    lines.append(T('total', cost=_spend_money(total['cost']), change=change,
+                   turns=f"{total['turns']:,}", prompt=_usage_tokens(total['prompt']),
+                   cached=_usage_tokens(total['cached']),
+                   completion=_usage_tokens(total['completion'])))
+    lines.append(T('local', pct=f"{local * 100 // total['turns']}%"))
+    lines.append('')
+    lines.append(T('people'))
+    for who, b in sorted(people.items(), key=lambda kv: -kv[1]['cost']):
+        lines.append(f"- {_spend_name(who)}: {_spend_money(b['cost'])} · "
+                     + T('turns' if b['turns'] != 1 else 'turn_one', n=f"{b['turns']:,}"))
+    lines.append('')
+    lines.append(T('models'))
+    for label, b in sorted(models.items(), key=lambda kv: -kv[1]['cost'])[:USAGE_REPORT_TOP_MODELS]:
+        lines.append(f"- {label}: {_spend_money(b['cost'])} · " + T('turns' if b['turns'] != 1 else 'turn_one', n=f"{b['turns']:,}"))
+    if SPEND_SOFT_USD or SPEND_HARD_USD:
+        lines.append('')
+        lines.append(T('month', soft=_spend_money(SPEND_SOFT_USD or 0),
+                       hard=_spend_money(SPEND_HARD_USD or 0)))
+        for who in sorted(people, key=_spend_name):
+            st = _spend_state(conn, who)
+            lines.append(f"- {_spend_name(who)}: {_spend_money(st['used'])}"
+                         + (f" ({T('state_' + st['state'])})" if st['state'] in ('warned', 'blocked') else ''))
+    if total['unpriced']:
+        lines.append('')
+        lines.append(T('unpriced', n=total['unpriced']))
+    return '\n'.join(lines), T('push', cost=_spend_money(total['cost']), change=change)
+
+
+def _usage_send_weekly_report(now, today):
+    if today.weekday() != USAGE_REPORT_WEEKDAY or now.hour < USAGE_REPORT_HOUR:
+        return
+    tconn = _tasks_conn()
+    try:
+        row = tconn.execute("SELECT value FROM tasks_meta WHERE key = 'last_usage_report'").fetchone()
+        if row and row[0] == today.isoformat():
+            return
+        # Stamped before sending, as the chores report is: a second tick must
+        # not send it twice while this one is still going out.
+        tconn.execute("INSERT INTO tasks_meta (key, value) VALUES ('last_usage_report', ?) "
+                      'ON CONFLICT(key) DO UPDATE SET value = excluded.value', (today.isoformat(),))
+        tconn.commit()
+    finally:
+        tconn.close()
+    conn = _usage_conn()
+    try:
+        for admin in ADVANCED_USERS:
+            built = _usage_report_text(admin, conn, today)
+            if built is None:
+                app.logger.info('usage: weekly report skipped, no usage this week')
+                return
+            text, push = built
+            append_user_history(admin, {'role': 'bot', 'text': text,
+                                        'ts': int(time.time() * 1000)}, today.isoformat())
+            _notify_user(admin, push, title=t_for(admin, 'usage_report.title'),
+                         tags=['bar_chart'], click=chat_link(date=today.isoformat()))
+        app.logger.info('usage: weekly report sent to %d admins', len(ADVANCED_USERS))
+    finally:
+        conn.close()
 
 
 @app.route('/stats/api/summary')

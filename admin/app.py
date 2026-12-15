@@ -3098,7 +3098,9 @@ def _not_local_for(role: str, value: str) -> bool:
     if role not in model_catalogue.LOCAL_ONLY or not value:
         return False
     prefix, sep, rest = str(value).partition(":")
-    return not (sep and rest and OI.provider_of_prefix(prefix))
+    # `programmer-local:` is the Programmer's local model, lent to Private
+    # (deploy.py PROGRAMMER_LOCAL_PROVIDER): on this machine's card too.
+    return not (sep and rest and (OI.provider_of_prefix(prefix) or prefix == "programmer-local"))
 
 
 _PROBE_PREFIXES = {

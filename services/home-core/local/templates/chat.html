@@ -2129,9 +2129,9 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
      that touches history or the stream has to name it — a request that forgets
      lands in the ordinary chat, which is exactly the mixing we just removed. */
   const SPACE = '{{ space }}';
-  /* The private chat (docs/private-space.md): the conversation lives in this
-     tab and nowhere else. Nothing is filed, each turn carries what was said so
-     far, and reloading clears it. */
+  /* The private chat (docs/private-space.md): kept like any chat, answered
+     only by models on this machine. What would carry it out of the house --
+     a rating, a problem report, an uploaded document -- is not offered. */
   const PRIVATE = SPACE === 'private';
 /* From the server, not a name compared here: this page checked for
    `programador`, which is what the space was called before it was renamed,
@@ -2370,7 +2370,6 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       allMsgs.push(msg);
       if (allMsgs.length > MAX_MSGS) allMsgs = allMsgs.slice(-MAX_MSGS);
     }
-    if (PRIVATE) return;   // the tab is the only copy
     fetch('/chat/history', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN },
@@ -5360,9 +5359,6 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     // working joins the queue and runs when he is done — which is the whole
     // point, and the reason the input is never disabled below.
     if (busy) {
-      // A queued message runs later, from the server, without this tab's
-      // transcript -- and a private chat has no other memory. So it waits.
-      if (PRIVATE) { addHint({{ t('chat.private_wait')|tojson }}); return; }
       return enqueue();
     }
     var content = inputEl.value.trim();
@@ -5446,14 +5442,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       var payload = {content:content, images:sentImages, date:curDay,
                      conv: convStart(), space: SPACE,
                      documents: docs.map(function(d){ return d.docId; })};
-      if (PRIVATE) {
-        // What was said before this message: the server keeps none of it.
-        var earlier = allMsgs.slice();
-        var last = earlier[earlier.length - 1];
-        if (last && last.role === 'user' && last.text === content) earlier.pop();
-        payload.transcript = earlier.map(function(m) { return { role: m.role, text: m.text }; });
-        payload.documents = [];
-      }
+      if (PRIVATE) payload.documents = [];  // read by a role that may be hosted
       var proj = activeProject();
       if (proj) payload.project = proj;
       if (REPLY) payload.reply_to = REPLY;

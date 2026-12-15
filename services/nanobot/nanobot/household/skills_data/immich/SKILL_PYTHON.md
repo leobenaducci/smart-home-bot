@@ -58,8 +58,15 @@ def _fetch(asset_id):
     safe = re.sub(r"[^A-Za-z0-9-]", "", str(asset_id))
     if not safe:
         return {"error": "bad_id", "message": "No photo id given."}
+    # Immich answers 404 "Asset media not found" for a photo whose preview was
+    # never generated; the small thumbnail often exists anyway.
     data = _call(f"assets/{safe}/thumbnail?size=preview", raw=True)
+    if _failed(data) and data["error"] == "http_404":
+        data = _call(f"assets/{safe}/thumbnail?size=thumbnail", raw=True)
     if _failed(data):
+        if data["error"] == "http_404":
+            return {"error": "unavailable", "id": safe,
+                    "message": "Immich has no image for this one; pick another."}
         return data
     name = f"immich_{safe[:8]}.jpg"
     path = os.path.join(_media_dir(), name)
@@ -67,14 +74,29 @@ def _fetch(asset_id):
         f.write(data)
     return {"file_path": path, "link": f"[{name}](download:media/{name})"}
 
+def _limit(limit):
+    try:
+        return max(0, min(int(limit or SHOW), SHOW))
+    except (TypeError, ValueError):
+        return SHOW
+
 def _present(assets, total=None, limit=SHOW):
     found = [_brief(a) for a in assets]
     shown = []
-    for b in found[:max(0, min(int(limit or SHOW), SHOW))]:
+    want = _limit(limit)
+    # Show the first `want` that Immich can actually serve: one without an
+    # image is marked and skipped, so the model never has to retry it.
+    for b in found:
+        if len(shown) >= want:
+            break
         got = _fetch(b["id"])
         if "link" in got:
             b.update(got)
             shown.append(b["link"])
+        elif got.get("error") == "unavailable":
+            b["unavailable"] = True
+        else:
+            break  # Immich itself is failing: don't hammer it
     total = len(found) if total is None else total
     out = {"count": total, "photos": found}
     if not found:
@@ -88,10 +110,16 @@ def _items(res):
     assets = (res or {}).get("assets") or {}
     return assets.get("items") or [], assets.get("total")
 
-def search_photos(query="", limit=SHOW, **kw):
+def search_photos(query="", limit=SHOW, taken_after=None, taken_before=None,
+                  person=None, city=None, country=None, **kw):
     if not str(query).strip():
         return {"error": "bad_query", "message": "Say what to look for."}
-    res = _call("search/smart", "POST", {"query": str(query), "size": 50})
+    q = {"query": str(query), "size": 50}
+    f = _filters(taken_after, taken_before, person, city, country)
+    if "error" in f or "count" in f:
+        return f
+    q.update(f)
+    res = _call("search/smart", "POST", q)
     if _failed(res):
         return res
     items, total = _items(res)
@@ -112,9 +140,8 @@ def _day(value, end=False):
         return v + ("T23:59:59.999Z" if end else "T00:00:00.000Z")
     return v
 
-def find_photos(taken_after=None, taken_before=None, person=None, city=None,
-                country=None, limit=SHOW, **kw):
-    q = {"size": 100, "order": "desc", "withExif": True}
+def _filters(taken_after=None, taken_before=None, person=None, city=None, country=None):
+    q = {}
     if taken_after:
         q["takenAfter"] = _day(taken_after)
     if taken_before:
@@ -131,8 +158,16 @@ def find_photos(taken_after=None, taken_before=None, person=None, city=None,
             return {"count": 0, "photos": [],
                     "message": f"Immich knows nobody called {person}. list_people shows who it knows."}
         q["personIds"] = ids[:1]
-    if len(q) == 3:
+    return q
+
+def find_photos(taken_after=None, taken_before=None, person=None, city=None,
+                country=None, limit=SHOW, **kw):
+    f = _filters(taken_after, taken_before, person, city, country)
+    if "error" in f or "count" in f:
+        return f
+    if not f:
         return {"error": "bad_query", "message": "Give a date, a place or a person."}
+    q = {"size": 100, "order": "desc", "withExif": True, **f}
     res = _call("search/metadata", "POST", q)
     if _failed(res):
         return res
@@ -179,11 +214,29 @@ def album_photos(album="", limit=SHOW, **kw):
     out["album"] = res.get("albumName")
     return out
 
-def show_photo(id="", **kw):
-    got = _fetch(id)
-    if "link" in got:
-        got["message"] = got["link"]
-    return got
+def show_photo(id="", ids=None, **kw):
+    # Several at once: one call for the three the person picked, not three.
+    many = _ids(ids) if ids else []
+    if not many:
+        got = _fetch(id)
+        if "link" in got:
+            got["message"] = got["link"]
+        return got
+    shown, missing = [], []
+    for i in many[:SHOW]:
+        got = _fetch(i)
+        if "link" in got:
+            shown.append(got)
+        elif got.get("error") == "unavailable":
+            missing.append(i)
+        else:
+            return got
+    out = {"photos": shown, "message": "\n".join(g["link"] for g in shown)}
+    if missing:
+        out["unavailable"] = missing
+    if len(many) > SHOW:
+        out["not_shown"] = many[SHOW:]
+    return out
 
 def photo_info(id="", **kw):
     safe = re.sub(r"[^A-Za-z0-9-]", "", str(id))

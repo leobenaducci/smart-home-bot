@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Iterator
@@ -48,13 +49,42 @@ def usage_dict(usage: Any) -> dict[str, int]:
 _SHAPE: ContextVar[dict[str, int] | None] = ContextVar("household_llm_shape", default=None)
 
 
+def error_text(response: Any) -> str:
+    """A failed call's own words, short: ``400 invalid_request_error: <message>``.
+
+    A provider puts the failure in ``content`` (``Error: <body>`` or ``Error
+    calling LLM: <exception>``); the body is usually the provider's JSON, whose
+    ``message`` is the part worth reading. Not redacted here -- the profiler
+    does that before it keeps anything."""
+    text = str(getattr(response, "content", None) or "").strip()
+    for prefix in ("Error calling LLM:", "Error:"):
+        if text.startswith(prefix):
+            text = text[len(prefix):].strip()
+            break
+    try:
+        body = json.loads(text)
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        inner = body.get("error") if isinstance(body.get("error"), dict) else body
+        if isinstance(inner.get("message"), str):
+            text = inner["message"]
+    head = " ".join(str(x) for x in (getattr(response, "error_status_code", None),
+                                     getattr(response, "error_type", None)
+                                     or getattr(response, "error_kind", None)) if x)
+    return f"{head}: {text}" if head and text else head or text
+
+
 @contextmanager
 def response_shape(response: Any) -> Iterator[None]:
-    """Hold ``response``'s sizes (never its text) while upstream's observer runs."""
+    """Hold ``response``'s sizes while upstream's observer runs -- never its
+    text, except a failed call's error, which is what the failure *is*."""
     try:
         shape = {"content_chars": len(getattr(response, "content", None) or ""),
                  "reasoning_chars": len(getattr(response, "reasoning_content", None) or ""),
                  "tool_calls": len(getattr(response, "tool_calls", None) or [])}
+        if getattr(response, "finish_reason", None) == "error":
+            shape["error"] = error_text(response)
     except Exception:  # noqa: BLE001 -- instrumentation never fails a call
         shape = None
     token = _SHAPE.set(shape)
@@ -71,12 +101,13 @@ def observe_call(record: Any) -> None:
         if span is not None and getattr(record, "finish_reason", "") != "error":
             span.note(provider=record.provider, served_by=record.model)
         duration_s = max(0.0, float(record.duration_ms) / 1000.0)
-        shape = _SHAPE.get()
+        shape = dict(_SHAPE.get() or {}) if _SHAPE.get() is not None else None
+        error = (shape.pop("error", None) if shape else None) or record.error_kind
         PROFILER.record_call(
             model=record.model, served_by=record.model, api_base=None,
             duration_s=duration_s, request_s=duration_s, attempts=1,
             finish_reason=record.finish_reason, usage=usage_dict(record.usage),
-            stream=bool(record.stream), error=record.error_kind,
+            stream=bool(record.stream), error=error,
             # Unknown is not empty: a call observed outside the seam says
             # nothing about its reply, and must not be counted as answerless.
             shape_known=shape is not None, **(shape or {}),

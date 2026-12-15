@@ -1,13 +1,13 @@
-"""household: the Private space -- a conversation that leaves nothing behind
-and never leaves this machine (fix request #10, docs/private-space.md).
+"""household: the Private space -- a conversation that never leaves this
+house (fix request #10, docs/private-space.md).
 
-The portal keeps the conversation in the browser tab and sends the earlier
-transcript inside each turn's one user message, so this side keeps nothing
-between turns:
+Until 2026-12-15 it was also incognito (the tab held it, nothing was kept);
+the household changed that: it is kept like any chat, only on this machine,
+with a memory of its own (``household.private_memory``):
 
-- a fresh, non-persistent session per request (``SessionPolicy(persist=False,
-  log_content=False)``, nanobot's own "temporary chat" policy): no session
-  row, no memory journal, nothing for consolidation or Dream;
+- a durable session per conversation, under an opaque key
+  (``SessionPolicy(persist=True, log_content=False)``): kept in the session
+  store, never written to a log, compacted into the *private* journal;
 - the model is ``modelProfiles.private`` on a *local* provider, built without
   the household's fallback chain and never replaced by the default model. If
   it is missing, not local, or does not answer, the turn ends with
@@ -61,7 +61,41 @@ BLOCKED_SKILLS = frozenset({
 
 # Local providers: Ollama servers and the house's everyday local model. Never
 # ollama_cloud, which is hosted despite its prefix.
-_LOCAL_EXACT = frozenset({"ollama", "everyday_local"})
+# `programmer_local` is the Programmer's local model, lent to this chat by the
+# deployer (`programmer-local:`), started on demand on this machine's card.
+_LOCAL_EXACT = frozenset({"ollama", "everyday_local", "programmer_local"})
+
+# Skills that run in a private turn and nowhere else: a skill says so itself,
+# `metadata: {"nanobot": {"privateOnly": true}}`, when what it reads must only
+# ever reach a model on this machine (a person's money, say). Outside a private
+# turn it is left out of the prompt and refused by name. Learned from the
+# skills each time a prompt is built (`note_private_only`), because a remote
+# skill can arrive or change while the assistant runs.
+_PRIVATE_ONLY: set[str] = set()
+# What marks such a skill's data, so no other way reaches it outside a private
+# turn either: `privateOnly: {"signals": [...], "env": [...]}` -- text (a file
+# name, a share folder) and environment variables whose name and host:port a
+# file read, a shell command or another skill's call must not carry. Without
+# these, the skill being refused is a polite request: the same figures sit in
+# a database file in the workspace and in statements on the share.
+_PRIVATE_SIGNALS: set[str] = set()
+_MIN_SIGNAL = 4
+PRIVATE_DATA_REFUSAL = (
+    "Error: this reaches '{signal}', which belongs to '{skill}' and is only read in "
+    "the Private chat, where only this house's own model sees it. "
+    "Do not try another way. Tell the person in one short sentence to ask in the "
+    "Private chat.")
+_SIGNAL_OWNER: dict[str, str] = {}
+# The Private chat's own data, a signal whatever the skills say: its memory
+# directory and the store its sessions are kept in (household.private_memory).
+_CHAT_OWNER = "the Private chat"
+_STATIC_SIGNALS = {"private-memory": _CHAT_OWNER, "sessions.sqlite3": _CHAT_OWNER}
+_PRIVATE_SIGNALS.update(_STATIC_SIGNALS)
+_SIGNAL_OWNER.update(_STATIC_SIGNALS)
+PRIVATE_ONLY_REFUSAL = (
+    "'{skill}' only answers in the Private chat, where only this house's own model "
+    "reads it. Tell the person that in one short sentence and "
+    "suggest they ask it there. Do not try another way to get the same information.")
 
 # Set for the length of a private turn, read by skill translation.
 PRIVATE_TURN: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -91,9 +125,19 @@ def refusal(profile: Any, chat_id: Any) -> str | None:
     return None
 
 
-def session_key() -> str:
-    """A key no other turn shares and nothing can find again."""
-    return f"{PRIVATE}:{uuid.uuid4().hex}"
+def session_key(chat_id: Any = None) -> str:
+    """The conversation's durable key (``household.private_memory``), or, for a
+    request that names no conversation, a key no other turn shares."""
+    from nanobot.household.private_memory import durable_key
+
+    return durable_key(chat_id) or f"{PRIVATE}:{uuid.uuid4().hex}"
+
+
+def is_durable(key: Any) -> bool:
+    """A private conversation's key, as opposed to a throwaway one."""
+    from nanobot.household.private_memory import is_durable as durable
+
+    return durable(key)
 
 
 def is_local_provider(name: str | None) -> bool:
@@ -152,6 +196,9 @@ def tools(registry: ToolRegistry) -> ToolRegistry:
         tool = registry.get(name)
         if tool is not None and not reg.has(name):
             reg.register(tool)
+    from nanobot.household.private_memory import PrivateMemoryTool
+
+    reg.register(PrivateMemoryTool())  # the private memory: here and nowhere else
     return reg
 
 
@@ -161,6 +208,77 @@ def skill_refusal(skill: str) -> str | None:
     return (f"This is a private conversation: the '{skill}' skill would write or send "
             f"something outside it, so it was not run. Say so, and offer to do it from "
             f"an ordinary chat.")
+
+
+def note_private_only(skills: Any) -> None:
+    """Remember which skills declare themselves private-only (a SkillsLoader)."""
+    try:
+        found: set[str] = set()
+        owners: dict[str, str] = {}
+        for entry in skills.list_skills(filter_unavailable=False):
+            flag = skills._get_skill_meta(entry["name"]).get("privateOnly")
+            if flag is not True and not isinstance(flag, dict):
+                continue
+            found.add(entry["name"])
+            if isinstance(flag, dict):
+                for signal in _signals_of(flag):
+                    owners.setdefault(signal, entry["name"])
+    except Exception:  # noqa: BLE001 -- keep what was known rather than forget a rule
+        return
+    _PRIVATE_ONLY.clear()
+    _PRIVATE_ONLY.update(found)
+    _SIGNAL_OWNER.clear()
+    _SIGNAL_OWNER.update(owners)
+    _SIGNAL_OWNER.update(_STATIC_SIGNALS)
+    _PRIVATE_SIGNALS.clear()
+    _PRIVATE_SIGNALS.update(_SIGNAL_OWNER)
+
+
+def _signals_of(flag: dict) -> list[str]:
+    out = [str(x).strip() for x in flag.get("signals") or [] if isinstance(x, str)]
+    for var in flag.get("env") or []:
+        if not isinstance(var, str) or not var.strip():
+            continue
+        out.append(var.strip())
+        url = (os.environ.get(var.strip()) or "").strip()
+        host = url.split("://", 1)[-1].split("/", 1)[0]
+        # A bare loopback is every service on the box, not this one's.
+        if host and host.split(":", 1)[0] not in ("127.0.0.1", "localhost"):
+            out.append(host)
+    return [x for x in out if len(x) >= _MIN_SIGNAL]
+
+
+def private_data_refusal(*texts: str) -> str | None:
+    """The refusal for text that reaches a private-only skill's data outside a
+    private turn, or None."""
+    if PRIVATE_TURN.get() or not _PRIVATE_SIGNALS:
+        return None
+    for text in texts:
+        low = str(text or "").lower()
+        for signal in sorted(_PRIVATE_SIGNALS, key=len, reverse=True):
+            if signal.lower() in low:
+                return PRIVATE_DATA_REFUSAL.format(signal=signal, skill=_SIGNAL_OWNER[signal])
+    return None
+
+
+def hidden_skills() -> set[str]:
+    """The skills a prompt leaves out: the private-only ones, outside a private turn."""
+    return set() if PRIVATE_TURN.get() else set(_PRIVATE_ONLY)
+
+
+def private_only_notice(names: list[str]) -> str:
+    """What an ordinary turn is told about the skills it was not given."""
+    return ("# Private-only skills\n\n"
+            f"These answer only in the Private chat, never here: {', '.join(names)}. "
+            "When a request needs one, say so in one short sentence and suggest the "
+            "person ask in the Private chat. Do not look for the same information "
+            "another way.")
+
+
+def private_only_refusal(skill: str) -> str | None:
+    if PRIVATE_TURN.get() or skill not in _PRIVATE_ONLY:
+        return None
+    return PRIVATE_ONLY_REFUSAL.format(skill=skill)
 
 
 def usage_key(session_key: str | None) -> str | None:

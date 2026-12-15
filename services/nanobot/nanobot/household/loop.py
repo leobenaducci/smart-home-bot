@@ -72,6 +72,10 @@ class HouseholdAgentLoop(AgentLoop):
         from nanobot.household import context_extras
 
         context_extras.install(self)  # D2: standing context, Recent History
+        from nanobot.household import private_memory
+
+        # A private session's compaction goes to its own journal, never the shared one.
+        private_memory.install(self)
         from nanobot.household.plan import PlanTool
 
         self.tools.register(PlanTool())  # A1: the checklist for work of several steps
@@ -92,8 +96,21 @@ class HouseholdAgentLoop(AgentLoop):
         finally:
             TURN_PROGRESS.reset(token)
 
+    async def runtime_for_session(self, session: Any, *args: Any, **kwargs: Any) -> Any:
+        """A private session is compacted (``/new``, ``/compact``, idle) on the
+        private local runtime or not at all -- never on the default model."""
+        from nanobot.household import private, private_memory
+
+        if private_memory.is_private_key(getattr(session, "key", None)):
+            try:
+                return private.runtime(self)
+            except private.PrivateUnavailable as exc:
+                # ValueError: what the idle scan already treats as "skip this one".
+                raise ValueError(f"private session: {exc}") from exc
+        return await super().runtime_for_session(session, *args, **kwargs)
+
     async def _build_turn(self, ctx: TurnContext) -> None:
-        from nanobot.household import context_extras
+        from nanobot.household import context_extras, private, private_memory
 
         if ctx.session is not None:
             session = ctx.session
@@ -104,6 +121,11 @@ class HouseholdAgentLoop(AgentLoop):
             ctx.attributes["household_recent"] = (
                 context_extras.recent_history(getattr(self.context, "memory", None), ctx.session_key)
                 if ctx.kind is TurnKind.USER else "")
+            if private.PRIVATE_TURN.get() and ctx.kind is TurnKind.USER:
+                # Both memories: the ordinary one is in the system prompt as
+                # for any turn; the private one only ever reaches this one.
+                ctx.attributes["household_recent"] = "\n\n".join(
+                    p for p in (private_memory.prompt_block(), ctx.attributes["household_recent"]) if p)
         standing_token = context_extras.TURN_STANDING.set(ctx.attributes.get(context_extras.STANDING_KEY, ""))
         recent_token = context_extras.TURN_RECENT.set(ctx.attributes.get("household_recent", ""))
         try:

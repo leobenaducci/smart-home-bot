@@ -84,7 +84,8 @@ def role_route(defaults: Any, *, powerful: bool = False, profile: str | None = N
     if plan and defaults.plan_model:
         model, provider = (rotation_arm(defaults, "planner", session_key)
                            or (defaults.plan_model, defaults.plan_provider))
-        return model, provider, defaults.reasoning_effort_default
+        return model, provider, (getattr(defaults, "plan_reasoning_effort", None)
+                                 or defaults.reasoning_effort_default)
     if profile and (profile in defaults.model_profiles
                     or rotation_arm(defaults, profile, session_key)):
         model, provider = (rotation_arm(defaults, profile, session_key)

@@ -152,9 +152,10 @@ class LoopAdapter:
         return await self._loop.process_direct(content=content, **kwargs, **extra)
 
     async def _process_private(self, content: str, *, on_progress: Any = None, **kwargs: Any) -> Any:
-        """A Private-space turn (household.private): its own throwaway
-        session, the local model with no chain, the reduced registry. Raises
-        PrivateUnavailable rather than answering on anything else."""
+        """A Private-space turn (household.private): its own session, kept
+        when it names a conversation and never logged; the local model with
+        no chain; the reduced registry. Raises PrivateUnavailable rather than
+        answering on anything else."""
         from nanobot.household import private
         from nanobot.session.manager import SessionPolicy
 
@@ -173,7 +174,8 @@ class LoopAdapter:
                 hooks=hooks,
                 on_progress=on_progress,
                 _run_extra_hooks_for_ephemeral=True,
-                _session_policy=SessionPolicy(persist=False, log_content=False),
+                _session_policy=SessionPolicy(
+                    persist=private.is_durable(kwargs.get("session_key")), log_content=False),
                 **kwargs,
             )
         finally:

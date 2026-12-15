@@ -345,6 +345,8 @@ check("nor a hosted model, a typed URL or the flat plan",
           "openai-compatible:some-model", "opencode-go/kimi-k2.7-code", "ollama:")))
 check("and the rule is Private's alone: other roles may still go hosted",
       not A._not_local_for("everyday", "gpt-6-luna") and not A._not_local_for("private", ""))
+check("Private may borrow the Programmer's local model, on this machine's card",
+      not A._not_local_for("private", "programmer-local:programmer-local"))
 
 print("\nA hosted benchmark row names its cloud")
 check("a bare model is OpenCode Zen", A._bench_host({}, "deepseek-v4-flash") == "OpenCode Zen")

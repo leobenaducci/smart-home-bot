@@ -217,9 +217,18 @@ class HouseholdShellGuards:
         A model that wants to reach one of these services has exactly one
         supported route, and this points at it rather than only saying no.
         """
+        haystacks = [command, *cls._python_payloads(command)]
+        # A private-only skill's data, outside a private turn: refused even in
+        # a registered translation (another skill's call carrying its path),
+        # and looked for in decoded payloads too (household.private).
+        from nanobot.household.private import private_data_refusal
+
+        private_no = private_data_refusal(*haystacks)
+        if private_no:
+            logger.warning("exec: refused a private-only skill's data outside the Private chat")
+            return private_no
         if is_registered_skill_translation(command):
             return None
-        haystacks = [command, *cls._python_payloads(command)]
         # Host signals first, for the same reason the tasks entries come
         # last: the specific match has to win over the one built on a
         # shared base URL. Read per call, so a container that is handed
