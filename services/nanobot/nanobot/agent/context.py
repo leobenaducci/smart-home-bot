@@ -120,7 +120,11 @@ class ContextBuilder:
                 record_source(self.memory.memory_file, "", loaded=False)
 
         excluded_skills = self._excluded_skills(include_memory=include_memory, has_cron=has_cron)
+        from nanobot.household import private as _private  # household: private-only skills
+
         with self.skills.snapshot():
+            _private.note_private_only(self.skills)  # inside: each skill read once a build
+            excluded_skills |= _private.hidden_skills()
             active_skills = self.skills.get_always_skills(exclude=excluded_skills)
             if active_skills:
                 active_content = self.skills.load_skills_for_context(active_skills)
@@ -143,6 +147,9 @@ class ContextBuilder:
             )
         if skills_summary:
             parts.append(render_template("agent/skills_section.md", skills_summary=skills_summary, track_source=True))
+        private_only = sorted(_private.hidden_skills())
+        if private_only:  # household: say where they are, never how to call them
+            parts.append(_private.private_only_notice(private_only))
 
         if session_summary and session_summary["text"] != "(nothing)":
             parts.append(
@@ -328,7 +335,9 @@ class ContextBuilder:
         excluded: set[str] = set() if include_memory else set(cls._MEMORY_SKILLS)
         if not has_cron:
             excluded.add("cron")
-        return excluded
+        from nanobot.household.private import hidden_skills  # household: private-only skills
+
+        return excluded | hidden_skills()
 
     def build_explicit_skill_context(
         self, text: str, *, include_memory: bool, has_cron: bool,

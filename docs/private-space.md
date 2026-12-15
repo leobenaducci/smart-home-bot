@@ -105,3 +105,46 @@ moment." No retry on another provider, ever.
 2. **Device control from Private:** allowed (find and set).
 3. **The model:** `ollama-bolt` (Nemotron Bolt E4B, local, with vision).
 4. **Off-LAN use:** allowed, through the VPS as any other chat.
+
+## The Programmer's local model (`programmer-local:`)
+
+Private may borrow the Programmer's local model (`cloud.opencode.fallback`)
+instead of an Ollama setup:
+
+```yaml
+assistant:
+  models:
+    private: programmer-local:programmer-local
+```
+
+It is reached through its LAN gate (`lan: demand` or `reserved`), which checks
+the key -- derived from `PROXY_SHARED_SECRET`, exported to the member
+assistants only while Private is on it -- before it starts anything, then
+starts the model and waits for the card like a Programmer turn. No role but
+`private` may name it: the card is the Studio's and the model the
+Programmer's, and an ordinary role on it would queue every turn behind both.
+
+A cold start (waiting for the card, then the load) can outlast the
+assistant's 120-second request timeout. The turn then says the local model
+did not answer; the model keeps loading, and the next turn finds it up.
+
+## Skills that answer only here (`privateOnly`)
+
+A skill whose data must only ever reach a model on this machine -- a person's
+money -- says so in its own metadata:
+
+```yaml
+metadata: {"nanobot": {"privateOnly": {"signals": ["books.db", "statements/"],
+                                       "env": ["BOOKS_API_URL"]}}}
+```
+
+(`"privateOnly": true` when it has nothing else to name.) Outside a private
+turn the skill is left out of the prompt, which instead says in one line that
+it answers in the Private chat; called anyway, it is refused by name. The
+`signals` and `env` close the other ways to the same data: no tool call
+outside a private turn may carry one of those strings, or an `env` variable's
+name or host:port -- not a file read, a shell command (decoded payloads
+included), nor another skill's call such as a file-share download of the
+statements folder. Inside a private turn all of it runs as usual.
+
+WhatsApp has no Private chat, so a private-only skill does not answer there.

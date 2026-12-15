@@ -427,6 +427,8 @@ TREE_EXCLUDES = (
 )
 
 
+PROGRAMMER_LOCAL_PROVIDER = "programmer_local"
+
 MODEL_PROVIDERS = {
     "ollama": "ollama",              # your own Ollama, on your own hardware
     "ollama-cloud": "ollama_cloud",  # ollama.com
@@ -449,6 +451,11 @@ MODEL_PROVIDERS = {
     # roles four small fast slots and an image turn one slot with its own
     # window is to run two and name them apart.
     "ollama-vision": "ollama_vision",
+    # The Programmer's local model (`cloud.opencode.fallback`), lent to the
+    # Private chat: on this machine, started on demand, waiting its turn for
+    # the card like a Programmer turn. Reached through its LAN gate, with the
+    # key derived from PROXY_SHARED_SECRET. Private is the only role it takes.
+    "programmer-local": PROGRAMMER_LOCAL_PROVIDER,
 }
 
 
@@ -517,8 +524,10 @@ OUTAGE_FALLBACKS = (
 def is_local_provider(provider: str) -> bool:
     """A provider that is a model server on this machine: the household's own
     Ollama or one of its `ollama-<id>` instances (Ollama or llama.cpp), never
-    ollama.com. What the private chat may run on."""
-    return provider == "ollama" or (provider.startswith("ollama_") and provider != "ollama_cloud")
+    ollama.com -- or the Programmer's local model, lent to it. What the private
+    chat may run on."""
+    return (provider in ("ollama", PROGRAMMER_LOCAL_PROVIDER)
+            or (provider.startswith("ollama_") and provider != "ollama_cloud"))
 
 
 def split_model(value: str) -> tuple[str, str]:
@@ -1131,6 +1140,7 @@ PROVIDER_REQUIREMENT = {
     "anthropic": "the ANTHROPIC_API_KEY credential",
     "openai_compatible": "cloud.openai_compatible",
     "ollama_vision": "cloud.ollama.vision",
+    PROGRAMMER_LOCAL_PROVIDER: "cloud.opencode.fallback (the Programmer's local model)",
 }
 
 
@@ -2268,6 +2278,10 @@ def enabled_providers(cfg: dict, secrets: dict, endpoints: dict) -> set[str]:
             on.add(provider)
     if openai_compatible_endpoint(cfg, secrets)[0]:
         on.add("openai_compatible")
+    # The Programmer's local model, which the Private chat may borrow: on when
+    # there is one and the shared secret its key is derived from.
+    if opencode_fallback(cfg) and (secrets.get("PROXY_SHARED_SECRET") or "").strip():
+        on.add(PROGRAMMER_LOCAL_PROVIDER)
     return on
 
 
@@ -2673,6 +2687,15 @@ def derive(cfg: dict, secrets: dict) -> dict:
         "openai_compatible_api_key": compat_key or "disabled",
         # Never empty either: the assistants' config names the provider only
         # when it is set, but compose exports the variable to every one.
+        # The Programmer's local model's key, for the Private chat when it is
+        # lent there (`programmer-local:`); a placeholder otherwise, so no
+        # assistant holds a key it has no use for.
+        "programmer_local_api_key": (
+            derive_programmer_local_key(secrets["PROXY_SHARED_SECRET"].strip())
+            if split_model(str(((cfg.get("assistant") or {}).get("models") or {})
+                                .get("private") or ""))[1] == PROGRAMMER_LOCAL_PROVIDER
+            and opencode_fallback(cfg) and (secrets.get("PROXY_SHARED_SECRET") or "").strip()
+            else "disabled"),
         "everyday_local_api_key": (derive_everyday_local_key(secrets["PROXY_SHARED_SECRET"].strip())
                                    if everyday_local(cfg) and (secrets.get("PROXY_SHARED_SECRET") or "").strip()
                                    else "disabled"),
@@ -5340,6 +5363,14 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
     goes to the wrong endpoint with the wrong key.
     """
     models = ((cfg.get("assistant") or {}).get("models") or {})
+    # The Programmer's local model is lent to the Private chat and nothing
+    # else: the card is the Studio's and the model the Programmer's, and a chat
+    # role on it would queue every ordinary turn behind both.
+    for role, value in models.items():
+        if role != "private" and isinstance(value, str) \
+                and split_model(value)[1] == PROGRAMMER_LOCAL_PROVIDER:
+            raise SystemExit(f"assistant.models.{role} is {value!r}: the Programmer's "
+                             "local model is lent to the Private chat only.")
     effort = ((cfg.get("assistant") or {}).get("reasoning_effort") or {})
     # Both, not just the models: a household that only names thinking levels
     # still has a setting that has to reach the container, and returning here
@@ -5630,8 +5661,8 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
                 # (docs/private-space.md). A hosted model here would break it
                 # silently, so the deploy refuses rather than writing it.
                 raise SystemExit(f"assistant.models.private is {models[role]!r}, which is not a "
-                    "model on this machine. It must be an `ollama:` or "
-                    "`ollama-<id>:` model.")
+                    "model on this machine. It must be an `ollama:`, "
+                    "`ollama-<id>:` or `programmer-local:` model.")
             profiles[role] = name
             providers[role] = provider
 
@@ -5695,6 +5726,33 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
     else:
         (doc.get("providers") or {}).pop(EVERYDAY_LOCAL_PROVIDER, None)
         defaults.pop("localFirst", None)
+
+    # The Programmer's local model, when the Private chat is on it: the
+    # provider that reaches its LAN gate from the assistants' network. The gate
+    # checks the key before it starts anything, then starts the model and waits
+    # for the card. Taken out otherwise, like everyday_local above.
+    if providers.get("private") == PROGRAMMER_LOCAL_PROVIDER:
+        fb = opencode_fallback(cfg)
+        if not fb:
+            raise SystemExit("assistant.models.private is on programmer-local:, but "
+                             "cloud.opencode.fallback sets no local model.")
+        if fb["lan"] == "off":
+            raise SystemExit("assistant.models.private is on programmer-local:, which is "
+                             "reached through its LAN gate; set cloud.opencode.fallback.lan "
+                             "to demand (or reserved).")
+        hub = container_address(cfg, "hub", "the Programmer's local model")
+        sampling = {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0}
+        if "presence_penalty" in fb["omp_sampling"]:
+            sampling["presence_penalty"] = fb["omp_sampling"]["presence_penalty"]
+        doc.setdefault("providers", {})[PROGRAMMER_LOCAL_PROVIDER] = {
+            "apiKey": "${PROGRAMMER_LOCAL_API_KEY}",
+            "apiBase": f"http://{hub}:{OPENCODE_FALLBACK_LAN_PORT}/v1",
+            # Qwen4's own sampling, over the assistant's near-greedy 0.1, on
+            # which it loops (docs/everyday-local.md, 2026-12-07).
+            "extraBody": sampling,
+        }
+    else:
+        (doc.get("providers") or {}).pop(PROGRAMMER_LOCAL_PROVIDER, None)
 
     # A month of two models side by side (`assistant.rotation`): each
     # conversation gets one arm, every turn of it the same one, and the usage

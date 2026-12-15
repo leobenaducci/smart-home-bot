@@ -316,3 +316,130 @@ def test_only_local_providers_count():
         assert private.is_local_provider(n)
     for n in ("ollama_cloud", "custom", "opencode", "nanogpt", "openrouter", "together", "", None):
         assert not private.is_local_provider(n)
+
+
+# --- Private-only skills: answered in the Private chat and nowhere else -----
+# A skill that reads a person's money declares itself private-only, so its
+# figures only ever reach a model on this machine (2026-12-15).
+
+def _skill(root: Path, name: str, meta: str) -> None:
+    d = root / "skills" / name
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: \"Invoke {name}. secret-api-text\"\n"
+        f"metadata: {meta}\n---\n\n# {name}\n", encoding="utf-8")
+
+
+@pytest.fixture()
+def money_workspace(tmp_path):
+    from nanobot.agent.context import ContextBuilder
+    _skill(tmp_path, "money", '{"nanobot":{"privateOnly":true}}')
+    _skill(tmp_path, "weather2", '{"nanobot":{}}')
+    yield ContextBuilder(tmp_path)
+    private._PRIVATE_ONLY.clear()
+
+
+def test_a_private_only_skill_is_not_in_an_ordinary_prompt(money_workspace):
+    prompt = money_workspace.build_system_prompt()
+    assert "Invoke weather2" in prompt
+    assert "Invoke money" not in prompt
+    # It is named, with where to ask -- and nothing about how to call it.
+    assert "Private-only skills" in prompt and "money" in prompt.split("Private-only skills")[1]
+
+
+def test_a_private_only_skill_is_offered_in_a_private_turn(money_workspace):
+    money_workspace.build_system_prompt()
+    token = private.PRIVATE_TURN.set(True)
+    try:
+        prompt = money_workspace.build_system_prompt()
+    finally:
+        private.PRIVATE_TURN.reset(token)
+    assert "Invoke money" in prompt and "Private-only skills" not in prompt
+
+
+def test_a_private_only_skill_is_refused_outside_a_private_turn(money_workspace):
+    from types import SimpleNamespace
+
+    from household.fork_compat import AgentRunner
+    from nanobot.providers.base import ToolCallRequest
+
+    money_workspace.build_system_prompt()  # learns which skills are private-only
+    spec = SimpleNamespace(tools=SimpleNamespace(tool_names=["exec"]), model="m",
+                           session_key="websocket:homeweb:user1:2026-12-15:1797000000000")
+    # The model never saw it, but names it anyway through a made-up wrapper.
+    r = LLMResponse(content=None, tool_calls=[ToolCallRequest(
+        id="c1", name="invoke_skill", arguments={"skill": "money", "action": "list_months"})])
+    out = asyncio.run(AgentRunner._maybe_translate_skill_calls(None, r, spec, []))
+    command = out.tool_calls[0].arguments.get("command", "")
+    assert "Private chat" in command
+    assert private.private_only_refusal("weather2") is None
+    token = private.PRIVATE_TURN.set(True)
+    try:
+        assert private.private_only_refusal("money") is None
+    finally:
+        private.PRIVATE_TURN.reset(token)
+
+
+def test_the_programmers_local_model_counts_as_local():
+    assert private.is_local_provider("programmer_local")
+
+
+@pytest.fixture()
+def money_with_data(tmp_path, monkeypatch):
+    from nanobot.agent.context import ContextBuilder
+    monkeypatch.setenv("MONEY_API_URL", "http://host.docker.internal:21064")
+    _skill(tmp_path, "money", '{"nanobot":{"privateOnly":{"signals":["money.db","ledgers/"],'
+                              '"env":["MONEY_API_URL"]}}}')
+    builder = ContextBuilder(tmp_path)
+    builder.build_system_prompt()
+    yield builder
+    private._PRIVATE_ONLY.clear()
+    private._PRIVATE_SIGNALS.clear()
+    private._SIGNAL_OWNER.clear()
+
+
+def _calls(*tool_calls):
+    from types import SimpleNamespace
+
+    from household.fork_compat import AgentRunner
+    spec = SimpleNamespace(tools=SimpleNamespace(tool_names=["exec", "read_file"]), model="m",
+                           session_key="websocket:homeweb:user1:2026-12-15:1797000000000")
+    r = LLMResponse(content=None, tool_calls=list(tool_calls))
+    refusals: dict = {}
+    out = asyncio.run(AgentRunner._maybe_translate_skill_calls(None, r, spec, [], refusals=refusals)
+                      if "refusals" in AgentRunner._maybe_translate_skill_calls.__code__.co_varnames
+                      else AgentRunner._maybe_translate_skill_calls(None, r, spec, []))
+    return out, refusals
+
+
+@pytest.mark.parametrize("name,args", [
+    ("read_file", {"path": "workspace/money/money.db"}),
+    ("exec", {"command": "sqlite3 money.db 'select * from movements'"}),
+    ("exec", {"command": "curl $MONEY_API_URL/api/months"}),
+    ("exec", {"command": "curl http://host.docker.internal:21064/api/months"}),
+    ("file_share", {"skill": "file-share", "action": "download", "path": "user1/LEDGERS/2026-11.pdf"}),
+])
+def test_a_private_only_skills_data_is_reached_by_no_other_tool(money_with_data, name, args):
+    from nanobot.providers.base import ToolCallRequest
+    out, refusals = _calls(ToolCallRequest(id="c1", name=name, arguments=args))
+    said = " ".join(refusals.values()) + json.dumps(out.tool_calls[0].arguments)
+    assert "Private chat" in said, said
+
+
+def test_the_same_calls_run_in_a_private_turn(money_with_data):
+    token = private.PRIVATE_TURN.set(True)
+    try:
+        assert private.private_data_refusal("sqlite3 money.db", "$MONEY_API_URL") is None
+    finally:
+        private.PRIVATE_TURN.reset(token)
+
+
+def test_unrelated_calls_are_untouched(money_with_data):
+    assert private.private_data_refusal("cat notes.md", "curl http://localhost:8080/x") is None
+
+
+def test_a_hand_written_payload_is_looked_into(money_with_data):
+    from nanobot.agent.tools.shell import ExecTool
+    payload = base64.b64encode(b"import sqlite3; sqlite3.connect('money.db')").decode()
+    command = f"python3 -c \"import base64;exec(base64.b64decode('{payload}'))\""
+    assert "Private chat" in (ExecTool._skill_reimplementation_error(command) or "")

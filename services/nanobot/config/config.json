@@ -107,6 +107,11 @@
     "openai_compatible": {
       "apiKey": "${OPENAI_COMPATIBLE_API_KEY}",
       "apiBase": "${OPENAI_COMPATIBLE_URL}/v1"
+    },
+    "_comment_programmer_local": "The Programmer's local model (cloud.opencode.fallback), lent to the Private chat only: a model written `programmer-local:<id>` in assistant.models.private. Reached through its LAN gate, which checks the key before starting the model on this machine's card; the deployer writes the address and exports the key only when Private is on it, and a placeholder otherwise.",
+    "programmer_local": {
+      "apiKey": "${PROGRAMMER_LOCAL_API_KEY}",
+      "apiBase": "http://host.docker.internal:11462/v1"
     }
   },
   "channels": {

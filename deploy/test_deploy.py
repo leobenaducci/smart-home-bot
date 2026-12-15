@@ -1561,6 +1561,48 @@ for _local, _prov in (("ollama:gemma4:e4b", "ollama"), ("ollama-vision:qwen3-vl:
         {"assistant": {"models": {"private": _local}}}))["agents"]["defaults"]
     check(f"  {_local} accepted, on {_prov}",
           _p["providerProfiles"].get("private") == _prov, _p["providerProfiles"].get("private"))
+# The Programmer's local model, lent to Private (2026-12-15): reached through
+# its LAN gate from the assistants' network, with its own derived key.
+_pl_cfg = {"hosts": {"hub": {"address": "127.0.0.1", "from_container": "host.docker.internal"}},
+           "cloud": {"opencode": {"fallback": {"model": "ornith:9b", "lan": "demand",
+                                               "omp_sampling": {"presence_penalty": 1.0}}}},
+           "assistant": {"models": {"private": "programmer-local:programmer-local"}}}
+_pl = _json.loads(D.apply_model_choices(
+    (D.ROOT / "services/nanobot/config/config.json").read_text(encoding="utf-8"), _pl_cfg))
+check("  programmer-local: is accepted for private, on its own provider",
+      _pl["agents"]["defaults"]["providerProfiles"].get("private") == "programmer_local"
+      and _pl["agents"]["defaults"]["modelProfiles"].get("private") == "programmer-local",
+      _pl["agents"]["defaults"].get("providerProfiles"))
+_plp = _pl["providers"].get("programmer_local") or {}
+check("  reached through the LAN gate, with its key by name and Qwen4's sampling",
+      _plp.get("apiBase") == f"http://host.docker.internal:{D.OPENCODE_FALLBACK_LAN_PORT}/v1"
+      and _plp.get("apiKey") == "${PROGRAMMER_LOCAL_API_KEY}"
+      and _plp.get("extraBody", {}).get("presence_penalty") == 1.0
+      and _plp.get("extraBody", {}).get("temperature") == 1.0, _plp)
+_plcfg = copy.deepcopy(CFG)
+_plcfg.setdefault("cloud", {}).setdefault("opencode", {})["fallback"] = \
+    _pl_cfg["cloud"]["opencode"]["fallback"]
+_plcfg.setdefault("assistant", {}).setdefault("models", {})["private"] = "programmer-local:programmer-local"
+_pldv = D.derive(_plcfg, {"PROXY_SHARED_SECRET": "s"})["derived"].get("programmer_local_api_key")
+_plcfg["assistant"]["models"]["private"] = "ollama:x"
+_plno = D.derive(_plcfg, {"PROXY_SHARED_SECRET": "s"})["derived"].get("programmer_local_api_key")
+check("  and the key is given only when Private is on it",
+      _pldv == D.derive_programmer_local_key("s") and _plno == "disabled", (_pldv[:6], _plno))
+for _bad, _why in (({**_pl_cfg, "assistant": {"models": {"everyday": "programmer-local:x"}}},
+                    "lent to the Private chat only"),
+                   ({**_pl_cfg, "cloud": {"opencode": {"fallback": {"model": "ornith:9b"}}}},
+                    "LAN gate"),
+                   ({**_pl_cfg, "cloud": {}}, "sets no local model")):
+    try:
+        D.apply_model_choices(
+            (D.ROOT / "services/nanobot/config/config.json").read_text(encoding="utf-8"), _bad)
+        check(f"  refused: {_why}", False, "written")
+    except SystemExit as _e:
+        check(f"  refused: {_why}", _why in str(_e), _e)
+_plain = _json.loads(D.apply_model_choices(
+    _json.dumps(_pl), {"assistant": {"models": {"private": "ollama:gemma4:e4b"}}}))
+check("  moved back to Ollama, the provider block is taken out",
+      "programmer_local" not in _plain["providers"], sorted(_plain["providers"]))
 _shipped = _json.loads((D.ROOT / "services/nanobot/config/config.json").read_text(encoding="utf-8"))
 check("  with none set, the shipped config names no private model (the turn refuses)",
       _shipped["agents"]["defaults"]["modelProfiles"].get("private") == "")
