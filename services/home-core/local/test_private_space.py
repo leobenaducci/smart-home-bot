@@ -1,18 +1,17 @@
-"""The private chat keeps no record, and its turns only run on a local model.
+"""The private chat is kept, and nothing of it leaves the house.
 
 Run: python local/test_private_space.py   (needs Flask; skips loudly without it)
 
-docs/private-space.md, fix request #10. Pinned here, on the portal's side:
+docs/private-space.md, fix request #10. Until 2026-12-15 it was incognito; the
+household changed it to "kept, local only". Pinned here, on the portal's side:
 
-- a private turn leaves nothing on disk: no history file, no `.conv`, no
-  location, no title, no problem report, no background task -- checked by
-  walking the whole scratch tree for a marker taken from the message;
-- every door that files or copies a conversation refuses it (the page's
-  history POST, PUT, feedback, report, branch, queue, delegation into it);
-- the durable relay drops what is addressed to a private chat;
-- it is not offered to other chats;
-- what the assistant is sent: the `private` profile, `no_escalate`, and the
-  transcript the tab sent, inside the turn's own text.
+- it is filed like any chat: history, its own `.conv`, the queue;
+- the doors that carry a conversation to something that may be hosted refuse
+  it: feedback and problem reports (the Programmer reads them), branching,
+  delegation into it, uploaded documents, titles;
+- a push about a private answer says there is one, never what it says;
+- what the assistant is sent: the `private` profile and `no_escalate`, and no
+  transcript (the assistant keeps the conversation now).
 """
 import json
 import os
@@ -89,48 +88,51 @@ def traces(root=tmp):
 
 print("the space")
 check("private is a space", A._valid_space("private") == "private")
-check("it is marked as keeping no record", A.PRIVATE_SPACES == ("private",))
+check("it is marked local only", A.PRIVATE_SPACES == ("private",))
 check("not offered to other chats", "`private`" not in A._build_professions_hint_block())
-try:
-    A._history_dir(USER, "private")
-    check("_history_dir raises for private", False, "no exception")
-except A._NoRecord:
-    check("_history_dir raises for private", True)
-check("load returns nothing", A.load_user_history(USER, DAY, "private") == [])
-check("append files nothing",
-      A.append_user_history(USER, {"role": "user", "text": MARK, "ts": 1}, DAY, "private") is False)
-check("no day stems", A._history_day_stems(USER, space="private") == [])
-conv, fresh = A._conv_resolve(USER, DAY, None, "private")
-check("a conversation id without a sidecar", conv > 0 and fresh)
+check("append files it",
+      A.append_user_history(USER, {"role": "user", "text": "kept " + MARK,
+                                 "ts": int(time.time() * 1000)}, DAY, "private"))
+check("load reads it back",
+      any(MARK in m.get("text", "") for m in A.load_user_history(USER, DAY, "private")))
+check("its day is listed", DAY in A._history_day_stems(USER, space="private"))
+check("filed under its own folder",
+      os.path.isdir(os.path.join(A.HISTORY_DIR, USER, "private")))
+# The titler may be a hosted model (CHAT_TITLE_URL), so a private chat is
+# never handed to it.
+check("not offered for titling",
+      MARK not in json.dumps(A._title_pending(USER, int(time.time() * 1000)), default=str))
 
-print("doors that file or copy a conversation")
+print("doors that would carry it out of the house")
 body = {"role": "user", "text": MARK, "ts": 1, "conv": 1, "date": DAY, "space": "private"}
+r = client.post("/chat/history", json=body, headers=H)
+check("POST /chat/history files it", r.status_code == 200, r.status_code)
 for method, url, payload in [
-        ("post", "/chat/history", body),
-        ("put", "/chat/history", {"messages": [body], "date": DAY, "space": "private"}),
         ("post", "/chat/feedback", {"ts": 1, "rating": "up", "date": DAY, "space": "private"}),
         ("post", "/chat/report", {"date": DAY, "space": "private", "note": MARK}),
         ("post", "/chat/fork", {"ts": 1, "date": DAY, "space": "private"})]:
     r = getattr(client, method)(url, json=payload, headers=H)
     check(f"{method.upper()} {url} refused", r.status_code == 403, r.status_code)
-r = client.post("/chat/queue", json={"content": MARK, "space": "private", "date": DAY, "conv": 5},
-                headers=H)
-check("queueing refused", r.status_code == 400, r.status_code)
 check("no problem report row",
       not os.path.exists(A.PROBLEM_REPORTS_DB_PATH)
       or sqlite3.connect(A.PROBLEM_REPORTS_DB_PATH).execute(
           "select count(*) from problem_reports").fetchone()[0] == 0)
 
-print("the durable relay")
-for ev in ({"type": "message", "text": MARK},
-           {"type": "task", "event": "start", "task_id": "t1", "label": MARK}):
-    r = client.post("/chat/agent-event",
-                    json={**ev, "chat_id": f"homeweb:{USER}:{DAY}:private:123"},
-                    headers={"X-Proxy-Secret": "p" * 32, "X-Proxy-User": USER})
-    data = r.get_json(silent=True) or {}
-    check(f"agent-event {ev['type']} dropped, answered 200",
-          r.status_code == 200 and data.get("recorded") is False,
-          (r.status_code, data))
+print("a push says there is an answer, never what it says")
+pushed = []
+A.send_ntfy = lambda topic, message, **kw: pushed.append(message) or True
+A._ntfy_topic = lambda u: "topic"
+A._user_watching = lambda u: False
+A._turn_deliver({"user": USER, "text": "secret " + MARK, "day": DAY, "space": "private",
+                 "conv": 7, "id": "t"})
+check("the reply was filed",
+      any(MARK in m.get("text", "") and m.get("role") == "bot"
+          for m in A.load_user_history(USER, DAY, "private")))
+check("the push carries no text", pushed and all(MARK not in m for m in pushed), pushed)
+pushed.clear()
+A._turn_deliver({"user": USER, "text": "ordinary " + MARK, "day": DAY, "space": None,
+                 "conv": 7, "id": "t2"})
+check("an ordinary push still quotes it", pushed and MARK in pushed[0], pushed)
 
 print("a private turn")
 sent = {}
@@ -178,14 +180,10 @@ check("the turn streamed", r.status_code == 200 and "reply" in stream, (r.status
 check("profile is private", sent.get("profile") == "private", sent.get("profile"))
 check("no_escalate is sent", sent.get("no_escalate") is True)
 content = json.dumps(sent.get("messages"))
-check("the transcript rides in the turn", "earlier question" in content and "earlier answer" in content)
+check("no transcript rides in the turn", "earlier question" not in content)
 check("chat_id names the private scope", ":private" in (sent.get("chat_id") or ""), sent.get("chat_id"))
-time.sleep(0.5)
-hits = traces()
-check("nothing on disk carries the conversation", not hits, hits)
-hist = os.path.join(A.HISTORY_DIR, USER)
-check("no private folder was made",
-      not os.path.isdir(os.path.join(hist, "private")))
+geo = [h for h in traces() if "geo" in h]
+check("no location was stored from it", not geo, geo)
 
 print("usage")
 check("a private turn's usage is counted as private", A._usage_scope("private") == "private")
@@ -196,7 +194,7 @@ print("the page")
 page = client.get("/chat/private")
 html = page.get_data(as_text=True)
 check("/chat/private renders", page.status_code == 200, page.status_code)
-check("it says nothing is saved", "private-banner" in html)
+check("it shows its banner", "private-banner" in html)
 check("no report button", 'id="report-btn"' not in html)
 check("images only, no documents", 'accept="image/*"' in html)
 check("the page knows it is private", "const PRIVATE = SPACE === 'private';" in html)
@@ -213,15 +211,6 @@ if shutil.which("node"):
     check("its inline scripts parse", not bad, bad)
 normal = client.get("/chat/legal").get_data(as_text=True)
 check("another space keeps its report button", 'id="report-btn"' in normal)
-
-print("the transcript")
-seed = A._private_seed([{"role": "user", "text": "a"}, {"role": "bot", "text": "b"},
-                        {"role": "system", "text": "ignored"}, "junk"])
-check("roles kept, junk ignored", seed and "You: a" in seed and "Alfred: b" in seed
-      and "ignored" not in seed)
-big = [{"role": "user", "text": "x" * 2000}] * 40
-check("held to its size", len(A._private_seed(big)) < A.PRIVATE_SEED_CHARS + 400)
-check("nothing to carry is None", A._private_seed([]) is None and A._private_seed("no") is None)
 
 shutil.rmtree(tmp, ignore_errors=True)
 if failures:

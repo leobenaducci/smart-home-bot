@@ -262,3 +262,17 @@ async def test_a_failed_tool_carries_its_own_words_into_the_turn(posts):
         await hook.before_execute_tool(None, bad, None, {})
         await hook.on_execute_tool_error(None, bad, None, {}, "Error: File not found:\nMORNING.md")
     assert span.take()["errors"] == ["tool read_file: Error: File not found: MORNING.md"]
+
+
+@pytest.mark.asyncio
+async def test_a_private_turn_reports_no_error_words(posts):
+    import asyncio
+
+    for key, expect in (("private:c:0123456789abcdef0123456789abcdef", False),
+                        ("api:homeweb:999000111:2026-12-08", True)):
+        with PROFILER.span("turn", "t9") as span:
+            span.error("tool read_file: no such file /share/tomi/statement.pdf")
+            usage_report.report_usage(key, "m", {"total_tokens": 3}, span=span)
+        await asyncio.sleep(0)
+        assert ("errors" in posts[-1]["turn"]) is expect, posts[-1]
+    assert posts[0]["session_key"] == "private"

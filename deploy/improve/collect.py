@@ -156,9 +156,9 @@ def _errors(db: Path, turn_ids: set[str]) -> dict[str, list[str]]:
     return out
 
 
-# The private chat keeps no record, so it has no folder; if one ever appears it
-# is a bug, and the review is the last place its words should go (it is
-# written by a hosted model). Second lock, by name (docs/private-space.md).
+# The private chat is kept (`<login>/private/`), and never read here: the
+# review is written by a hosted model, and nothing of a private chat leaves
+# the house (docs/private-space.md). Its usage rows carry no words either.
 NO_RECORD_FOLDERS = frozenset({"private"})
 
 

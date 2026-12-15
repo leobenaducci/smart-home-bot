@@ -628,7 +628,7 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
 
     session_key = _session_key_for(_channel, _chat_id, session_id)
     # The key /v1/stop derives from the same request; a private turn runs
-    # under a throwaway key of its own but is still stoppable by this one.
+    # under a key of its own but is still stoppable by this one.
     run_key = session_key
     # household: the Private space (household.private). Held to it if either
     # the profile or the chat_id says so; never escalated, never logged with
@@ -642,8 +642,9 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
         profile = household_private.PRIVATE
         powerful = False
         no_escalate = True
+        # Its own key, kept: the conversation's when the chat_id names one.
+        session_key = household_private.session_key(_chat_id)
         _channel, _chat_id = "api", household_private.PRIVATE
-        session_key = household_private.session_key()
     session_locks: dict[str, asyncio.Lock] = request.app["session_locks"]
     session_lock = session_locks.setdefault(session_key, asyncio.Lock())
 

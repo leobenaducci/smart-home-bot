@@ -1,13 +1,13 @@
-"""household: the Private space -- a conversation that leaves nothing behind
-and never leaves this machine (fix request #10, docs/private-space.md).
+"""household: the Private space -- a conversation that never leaves this
+house (fix request #10, docs/private-space.md).
 
-The portal keeps the conversation in the browser tab and sends the earlier
-transcript inside each turn's one user message, so this side keeps nothing
-between turns:
+Until 2026-12-15 it was also incognito (the tab held it, nothing was kept);
+the household changed that: it is kept like any chat, only on this machine,
+with a memory of its own (``household.private_memory``):
 
-- a fresh, non-persistent session per request (``SessionPolicy(persist=False,
-  log_content=False)``, nanobot's own "temporary chat" policy): no session
-  row, no memory journal, nothing for consolidation or Dream;
+- a durable session per conversation, under an opaque key
+  (``SessionPolicy(persist=True, log_content=False)``): kept in the session
+  store, never written to a log, compacted into the *private* journal;
 - the model is ``modelProfiles.private`` on a *local* provider, built without
   the household's fallback chain and never replaced by the default model. If
   it is missing, not local, or does not answer, the turn ends with
@@ -82,13 +82,19 @@ _PRIVATE_SIGNALS: set[str] = set()
 _MIN_SIGNAL = 4
 PRIVATE_DATA_REFUSAL = (
     "Error: this reaches '{signal}', which belongs to '{skill}' and is only read in "
-    "the Private chat, where only this house's own model sees it and nothing is kept. "
+    "the Private chat, where only this house's own model sees it. "
     "Do not try another way. Tell the person in one short sentence to ask in the "
     "Private chat.")
 _SIGNAL_OWNER: dict[str, str] = {}
+# The Private chat's own data, a signal whatever the skills say: its memory
+# directory and the store its sessions are kept in (household.private_memory).
+_CHAT_OWNER = "the Private chat"
+_STATIC_SIGNALS = {"private-memory": _CHAT_OWNER, "sessions.sqlite3": _CHAT_OWNER}
+_PRIVATE_SIGNALS.update(_STATIC_SIGNALS)
+_SIGNAL_OWNER.update(_STATIC_SIGNALS)
 PRIVATE_ONLY_REFUSAL = (
     "'{skill}' only answers in the Private chat, where only this house's own model "
-    "reads it and nothing is kept. Tell the person that in one short sentence and "
+    "reads it. Tell the person that in one short sentence and "
     "suggest they ask it there. Do not try another way to get the same information.")
 
 # Set for the length of a private turn, read by skill translation.
@@ -119,9 +125,19 @@ def refusal(profile: Any, chat_id: Any) -> str | None:
     return None
 
 
-def session_key() -> str:
-    """A key no other turn shares and nothing can find again."""
-    return f"{PRIVATE}:{uuid.uuid4().hex}"
+def session_key(chat_id: Any = None) -> str:
+    """The conversation's durable key (``household.private_memory``), or, for a
+    request that names no conversation, a key no other turn shares."""
+    from nanobot.household.private_memory import durable_key
+
+    return durable_key(chat_id) or f"{PRIVATE}:{uuid.uuid4().hex}"
+
+
+def is_durable(key: Any) -> bool:
+    """A private conversation's key, as opposed to a throwaway one."""
+    from nanobot.household.private_memory import is_durable as durable
+
+    return durable(key)
 
 
 def is_local_provider(name: str | None) -> bool:
@@ -180,6 +196,9 @@ def tools(registry: ToolRegistry) -> ToolRegistry:
         tool = registry.get(name)
         if tool is not None and not reg.has(name):
             reg.register(tool)
+    from nanobot.household.private_memory import PrivateMemoryTool
+
+    reg.register(PrivateMemoryTool())  # the private memory: here and nowhere else
     return reg
 
 
@@ -210,8 +229,9 @@ def note_private_only(skills: Any) -> None:
     _PRIVATE_ONLY.update(found)
     _SIGNAL_OWNER.clear()
     _SIGNAL_OWNER.update(owners)
+    _SIGNAL_OWNER.update(_STATIC_SIGNALS)
     _PRIVATE_SIGNALS.clear()
-    _PRIVATE_SIGNALS.update(owners)
+    _PRIVATE_SIGNALS.update(_SIGNAL_OWNER)
 
 
 def _signals_of(flag: dict) -> list[str]:

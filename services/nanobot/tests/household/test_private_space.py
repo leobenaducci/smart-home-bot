@@ -1,7 +1,8 @@
-"""The Private space leaves nothing behind and never leaves this machine.
+"""The Private space never leaves this machine.
 
 docs/private-space.md, fix request #10. Each test is one of its promises:
-no trace of the conversation anywhere on disk; no hosted model reached, even
+the conversation is kept in the session store and nowhere a hosted model or
+Dream reads (it was incognito until 2026-12-15); no hosted model reached, even
 when the local one fails; the tools that write or send are not offered; the
 skills that do are refused; the log has no text; pictures are deleted; and a
 private conversation sent with another space's profile is refused.
@@ -29,6 +30,11 @@ from nanobot.household.runtime import RUNTIME
 from nanobot.providers.base import LLMResponse
 
 CHAT_ID = "homeweb:999000111:2026-12-08:private"
+
+
+@pytest.fixture(autouse=True)
+def _private_memory_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("NANOBOT_PRIVATE_MEMORY_DIR", str(tmp_path / "private-memory"))
 
 
 @pytest_asyncio.fixture
@@ -141,12 +147,13 @@ def _hits(roots: list[Path], marker: str) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_a_private_turn_leaves_no_trace(tmp_path, client_for, private_config, local_model):
+async def test_a_private_conversation_is_kept_only_where_no_hosted_model_reads(
+        tmp_path, client_for, private_config, local_model):
     built, holder = local_model
     marker = f"secret-{uuid.uuid4().hex}"
     holder["provider"], seen_local = _scripted(f"I heard {marker}", name="ollama_bolt")
     hosted, seen_hosted = _scripted("never")
-    loop = make_loop(tmp_path, provider=hosted)
+    loop = make_loop(tmp_path / "ws", provider=hosted)
     client = await client_for(create_app(loop, model_name="test-model"))
 
     resp = await _post(client, f"remember {marker} please")
@@ -156,8 +163,54 @@ async def test_a_private_turn_leaves_no_trace(tmp_path, client_for, private_conf
     await asyncio.sleep(0.3)  # anything that saves after the stream has had its chance
 
     assert seen_local and not seen_hosted
-    assert _hits(_roots(tmp_path), marker) == []
-    assert not any(k.startswith("private:") for k in loop._session_locks)
+    store = loop.sessions._store.path.parent
+    hits = _hits([*_roots(tmp_path), store], marker)
+    # Kept: in the session store, under the conversation's own key.
+    assert hits and all(h.startswith(str(store)) for h in hits), hits
+    # And nowhere in the workspace, which Dream and hosted turns read.
+    assert _hits([tmp_path / "ws"], marker) == []
+    kept = await loop.sessions.state.get(private.session_key(CHAT_ID))
+    assert any(marker in str(m.get("content")) for m in kept.messages)
+
+
+@pytest.mark.asyncio
+async def test_the_next_turn_continues_the_conversation(tmp_path, client_for, private_config, local_model):
+    built, holder = local_model
+    marker = f"secret-{uuid.uuid4().hex}"
+    holder["provider"], seen_local = _scripted("noted", name="ollama_bolt")
+    loop = make_loop(tmp_path / "ws", provider=_scripted("never")[0])
+    client = await client_for(create_app(loop, model_name="test-model"))
+    chat = CHAT_ID + ":1787544867402"
+    await (await _post(client, f"my code is {marker}", chat_id=chat)).text()
+    await (await _post(client, "what was my code?", chat_id=chat)).text()
+    assert marker in json.dumps(seen_local[-1]["messages"], default=str)
+    # Another conversation is another session.
+    await (await _post(client, "hello", chat_id=CHAT_ID + ":1787544867999")).text()
+    assert marker not in json.dumps(seen_local[-1]["messages"], default=str)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_naming_no_conversation_is_still_a_throwaway(
+        tmp_path, client_for, private_config, local_model):
+    built, holder = local_model
+    marker = f"secret-{uuid.uuid4().hex}"
+    holder["provider"], _ = _scripted(f"I heard {marker}", name="ollama_bolt")
+    loop = make_loop(tmp_path / "ws", provider=_scripted("never")[0])
+    client = await client_for(create_app(loop, model_name="test-model"))
+    await (await _post(client, f"hi {marker}", chat_id="")).text()
+    await asyncio.sleep(0.3)
+    assert _hits([*_roots(tmp_path), loop.sessions._store.path.parent], marker) == []
+
+
+def test_the_conversation_key():
+    key = private.session_key(CHAT_ID)
+    assert key == private.session_key(CHAT_ID) and private.is_durable(key)
+    assert "999000111" not in key and "2026-12-08" not in key  # it is in debug logs
+    assert private.session_key(CHAT_ID + ":17875") != key
+    assert private.session_key("homeweb:999000111:2026-12-08:private:0") == key
+    throwaway = private.session_key("")
+    assert throwaway.startswith("private:") and not private.is_durable(throwaway)
+    assert private.usage_key(private.session_key(CHAT_ID)) == "private"
 
 
 @pytest.mark.asyncio
@@ -242,7 +295,8 @@ def test_the_tools_offered():
     reg = private.tools(full)
     offered = sorted(d["function"]["name"] for d in reg.get_definitions())
     assert offered == sorted(["read_file", "describe_image", "mcp_devices_find", "mcp_devices_set",
-                              "mcp_homeassistant_intent__HassTurnOn", "mcp_crawl4ai_md"])
+                              "mcp_homeassistant_intent__HassTurnOn", "mcp_crawl4ai_md",
+                              "private_memory"])
     assert reg.has("exec")  # skill calls still run, hidden from the model
 
 
