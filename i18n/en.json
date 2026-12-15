@@ -2484,5 +2484,19 @@
   "admin.services.immich_desc": "each person's photo library. The assistant searches, shows and files their own photos with their own key, set on their page under Personal keys.",
   "admin.services.immich_url": "Immich address",
   "admin.services.immich_help": "Where the assistants reach it, with its port, for example http://photos.example:2283. Deploy the assistants after saving.",
-  "admin.services.immich_bad_url": "Give Immich's address as http://host:port to switch it on."
+  "admin.services.immich_bad_url": "Give Immich's address as http://host:port to switch it on.",
+  "usage_report.title": "Weekly usage",
+  "usage_report.head": "Assistant tokens and cost, {since} to {until}:",
+  "usage_report.total": "Total: {cost}{change} · {turns} turns · {prompt} in ({cached} cached) · {completion} out",
+  "usage_report.change": " (week before {before}, {pct})",
+  "usage_report.local": "On this house's own models, free: {pct} of turns",
+  "usage_report.people": "By person:",
+  "usage_report.models": "Most expensive models:",
+  "usage_report.turn_one": "{n} turn",
+  "usage_report.turns": "{n} turns",
+  "usage_report.month": "This month so far (warning at {soft}, paused at {hard}):",
+  "usage_report.state_warned": "warned",
+  "usage_report.state_blocked": "paused",
+  "usage_report.unpriced": "{n} turns ran on a model with no price, so they are not in the total.",
+  "usage_report.push": "This week's assistants cost {cost}{change}. The details are in your chat."
 }

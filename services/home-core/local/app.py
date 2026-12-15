@@ -13908,6 +13908,10 @@ def _tasks_daily_worker():
                 conn.close()
         except Exception:
             pass
+        try:
+            _usage_send_weekly_report(now, today)
+        except Exception:
+            app.logger.exception('usage: weekly report failed')
         time.sleep(300)
 
 
@@ -22481,6 +22485,120 @@ def _usage_add(b, r):
         b['unpriced'] += 1
     else:
         b['cost'] += c
+
+
+# --- The weekly usage report -----------------------------------------------
+# Sunday morning, to the admins: what the assistants cost in the week that
+# just ended (the seven days ending yesterday, as the chores report counts),
+# against the week before, by person and by model, and where each person
+# stands against the month's spend limits. Plain text built here, filed in the
+# admin's chat and pushed: not handed to Alfred to word, as the chores report
+# is, because a model retelling a bill is a model that can change a number.
+USAGE_REPORT_WEEKDAY = int(os.environ.get('USAGE_REPORT_WEEKDAY', '6'))   # Sunday
+USAGE_REPORT_HOUR = int(os.environ.get('USAGE_REPORT_HOUR', '9'))
+USAGE_REPORT_TOP_MODELS = 5
+
+
+def _usage_week(conn, since, until):
+    rows = conn.execute(
+        'SELECT username, day, scope, model, prompt_tokens, cached_tokens, '
+        'completion_tokens, reasoning_tokens, tools, tool_names, cost_usd, '
+        'tier, label, route_source, provider '
+        'FROM token_usage WHERE day >= ? AND day <= ?',
+        (since.isoformat(), until.isoformat())).fetchall()
+    total, people, models, local = _usage_bucket(), {}, {}, 0
+    for r in rows:
+        _usage_add(total, r)
+        _usage_add(people.setdefault(r[0], _usage_bucket()), r)
+        label = r[3] or '?'
+        if r[14]:
+            label += f' ({_usage_provider_label(r[14])[0]})'
+        _usage_add(models.setdefault(label, _usage_bucket()), r)
+        if _usage_free(r[14], r[3]):
+            local += 1
+    return total, people, models, local
+
+
+def _usage_tokens(n):
+    if n >= 1_000_000:
+        return f'{n / 1_000_000:.1f}M'
+    if n >= 1_000:
+        return f'{n / 1_000:.0f}k'
+    return str(n)
+
+
+def _usage_report_text(login, conn, today):
+    """The report as `login` reads it, or None when the week had no usage."""
+    until = today - timedelta(days=1)
+    since = today - timedelta(days=7)
+    total, people, models, local = _usage_week(conn, since, until)
+    if not total['turns']:
+        return None
+    before = _usage_week(conn, since - timedelta(days=7), until - timedelta(days=7))[0]
+    T = lambda key, **kw: t_for(login, f'usage_report.{key}', **kw)  # noqa: E731
+    lines = [T('head', since=since.strftime('%d/%m'), until=until.strftime('%d/%m'))]
+    change = ''
+    if before['cost'] > 0:
+        pct = (total['cost'] - before['cost']) / before['cost'] * 100
+        change = T('change', before=_spend_money(before['cost']), pct=f'{pct:+.0f}%')
+    lines.append(T('total', cost=_spend_money(total['cost']), change=change,
+                   turns=f"{total['turns']:,}", prompt=_usage_tokens(total['prompt']),
+                   cached=_usage_tokens(total['cached']),
+                   completion=_usage_tokens(total['completion'])))
+    lines.append(T('local', pct=f"{local * 100 // total['turns']}%"))
+    lines.append('')
+    lines.append(T('people'))
+    for who, b in sorted(people.items(), key=lambda kv: -kv[1]['cost']):
+        lines.append(f"- {_spend_name(who)}: {_spend_money(b['cost'])} · "
+                     + T('turns' if b['turns'] != 1 else 'turn_one', n=f"{b['turns']:,}"))
+    lines.append('')
+    lines.append(T('models'))
+    for label, b in sorted(models.items(), key=lambda kv: -kv[1]['cost'])[:USAGE_REPORT_TOP_MODELS]:
+        lines.append(f"- {label}: {_spend_money(b['cost'])} · " + T('turns' if b['turns'] != 1 else 'turn_one', n=f"{b['turns']:,}"))
+    if SPEND_SOFT_USD or SPEND_HARD_USD:
+        lines.append('')
+        lines.append(T('month', soft=_spend_money(SPEND_SOFT_USD or 0),
+                       hard=_spend_money(SPEND_HARD_USD or 0)))
+        for who in sorted(people, key=_spend_name):
+            st = _spend_state(conn, who)
+            lines.append(f"- {_spend_name(who)}: {_spend_money(st['used'])}"
+                         + (f" ({T('state_' + st['state'])})" if st['state'] in ('warned', 'blocked') else ''))
+    if total['unpriced']:
+        lines.append('')
+        lines.append(T('unpriced', n=total['unpriced']))
+    return '\n'.join(lines), T('push', cost=_spend_money(total['cost']), change=change)
+
+
+def _usage_send_weekly_report(now, today):
+    if today.weekday() != USAGE_REPORT_WEEKDAY or now.hour < USAGE_REPORT_HOUR:
+        return
+    tconn = _tasks_conn()
+    try:
+        row = tconn.execute("SELECT value FROM tasks_meta WHERE key = 'last_usage_report'").fetchone()
+        if row and row[0] == today.isoformat():
+            return
+        # Stamped before sending, as the chores report is: a second tick must
+        # not send it twice while this one is still going out.
+        tconn.execute("INSERT INTO tasks_meta (key, value) VALUES ('last_usage_report', ?) "
+                      'ON CONFLICT(key) DO UPDATE SET value = excluded.value', (today.isoformat(),))
+        tconn.commit()
+    finally:
+        tconn.close()
+    conn = _usage_conn()
+    try:
+        for admin in ADVANCED_USERS:
+            built = _usage_report_text(admin, conn, today)
+            if built is None:
+                app.logger.info('usage: weekly report skipped, no usage this week')
+                return
+            text, push = built
+            append_user_history(admin, {'role': 'bot', 'text': text,
+                                        'ts': int(time.time() * 1000)}, today.isoformat())
+            _notify_user(admin, push, title=t_for(admin, 'usage_report.title'),
+                         tags=['bar_chart'], click=chat_link(date=today.isoformat()))
+        app.logger.info('usage: weekly report sent to %d admins', len(ADVANCED_USERS))
+    finally:
+        conn.close()
 
 
 @app.route('/stats/api/summary')
