@@ -293,10 +293,48 @@ class ConsolidatorRouter:
             session, *args, **kwargs)
 
 
+# Idle compaction (``idleCompactAfterMinutes``) is what feeds the ordinary
+# memory: a quiet conversation is summarised into the journal and Dream folds
+# it into MEMORY.md. Two kinds of session are left out of it:
+# - a private one: it would start the private local model unasked, on a card
+#   other work has priority on; it is compacted in its own turns instead;
+# - one untouched for longer than this: turning the feature on would otherwise
+#   summarise months of old chats in one burst, against the spend limits.
+IDLE_MAX_AGE_S = float(os.environ.get("NANOBOT_IDLE_COMPACT_MAX_AGE_S", str(2 * 86400)))
+
+
+def _idle_resolver(resolve_runtime: Any) -> Any:
+    async def resolve(session: Any) -> Any:
+        if is_private_key(getattr(session, "key", None)):
+            raise ValueError("a private session is not compacted while idle")
+        updated = getattr(session, "updated_at", None)
+        if updated is not None:
+            from datetime import datetime
+
+            try:
+                age = (datetime.now() - updated).total_seconds()
+            except TypeError:
+                age = 0.0
+            if age > IDLE_MAX_AGE_S:
+                raise ValueError("too old to summarise now")
+        return await resolve_runtime(session)
+    return resolve
+
+
 def install(loop: Any) -> None:
-    """Route the loop's consolidation by session key, everywhere it is held."""
+    """Route the loop's consolidation by session key, everywhere it is held,
+    and keep private and stale sessions out of idle compaction."""
     router = ConsolidatorRouter(loop.consolidator, loop)
     loop.consolidator = router
     for holder in (getattr(loop, "auto_compact", None), getattr(loop, "subagents", None)):
         if holder is not None and hasattr(holder, "consolidator"):
             holder.consolidator = router
+    auto = getattr(loop, "auto_compact", None)
+    if auto is not None:
+        check = auto.check_expired
+
+        async def check_expired(schedule_background: Any, resolve_runtime: Any,
+                                *args: Any, **kwargs: Any) -> Any:
+            return await check(schedule_background, _idle_resolver(resolve_runtime), *args, **kwargs)
+
+        auto.check_expired = check_expired

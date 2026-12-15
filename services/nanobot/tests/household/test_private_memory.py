@@ -184,3 +184,38 @@ async def test_a_private_session_is_never_compacted_on_the_default_model(tmp_pat
     sentinel = object()
     monkeypatch.setattr(private, "runtime", lambda _loop, config=None: sentinel)
     assert await loop.runtime_for_session(session) is sentinel
+
+
+# -- idle compaction, which feeds the ordinary memory ---------------------------
+
+@pytest.mark.asyncio
+async def test_idle_compaction_leaves_private_and_stale_sessions_alone(tmp_path):
+    from datetime import datetime, timedelta
+
+    loop = _loop(tmp_path)
+    asked: list[str] = []
+
+    async def resolve(session):
+        asked.append(session.key)
+        return "rt"
+
+    resolve_idle = private_memory._idle_resolver(resolve)
+    fresh = SimpleNamespace(key="api:homeweb:999000111:2026-12-15", updated_at=datetime.now())
+    assert await resolve_idle(fresh) == "rt"
+    for session in (SimpleNamespace(key=KEY, updated_at=datetime.now()),
+                    SimpleNamespace(key="api:homeweb:999000111:2026-08-01",
+                                    updated_at=datetime.now() - timedelta(days=30))):
+        with pytest.raises(ValueError):
+            await resolve_idle(session)
+    assert asked == [fresh.key]
+    # And the loop's own idle scan goes through it.
+    seen = []
+
+    async def fake_check(schedule, resolve_runtime, *a, **kw):
+        seen.append(resolve_runtime)
+
+    loop.auto_compact.check_expired = fake_check
+    private_memory.install(loop)
+    await loop.auto_compact.check_expired(None, resolve)
+    with pytest.raises(ValueError):
+        await seen[0](SimpleNamespace(key=KEY, updated_at=datetime.now()))

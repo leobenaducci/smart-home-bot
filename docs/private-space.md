@@ -39,7 +39,7 @@ conversation and sent the transcript with every turn; that is gone.
 | Background tasks, cron, sub-agents, plans | not offered in a private turn (below) |
 | nanobot session | **kept**, one per conversation, under an opaque key (`private:c:<keyed hash>`, the key file in `private-memory/.key`): the session key reaches debug logs, and a private turn's log carries no login and no date. `log_content=False`, so no text is logged |
 | nanobot memory | **two**: the ordinary MEMORY.md, read as in any turn, and the private one (`household/private_memory.py`) -- read only by private turns, never mixed back |
-| Compaction of a long private session | to the *private* journal (`ConsolidatorRouter`), on the private runtime; `/new`, `/compact` and idle compaction get the private runtime or nothing (`runtime_for_session`) |
+| Compaction of a long private session | to the *private* journal (`ConsolidatorRouter`), on the private runtime; `/new` and `/compact` get the private runtime or nothing (`runtime_for_session`), and idle compaction leaves private sessions out, so the private model is never started unasked |
 | Dream | never sees it: it reads the shared journal and the workspace, and the private memory is in neither |
 | A hosted turn's tools reaching it (`read_file`, `exec`, a skill's call) | refused: `private-memory` and `sessions.sqlite3` are private-data signals (`private_data_refusal`) |
 | Uploaded images (`media/api/`) | deleted when the turn ends |
