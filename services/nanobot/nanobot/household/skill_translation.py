@@ -320,6 +320,21 @@ async def maybe_translate_skill_calls(
         )
 
         python_code = _static_skill_translation(invocation, python_guide)
+        from nanobot.household.private import PRIVATE_TURN as _PRIVATE_TURN
+
+        if not python_code and _PRIVATE_TURN.get():
+            # household: the translator is the main runtime's model, which is
+            # usually hosted, and a private turn reaches nothing hosted. The
+            # fixed mapping covers every correctly named action; anything else
+            # is refused here with the actions that exist (household.private).
+            actions = re.findall(r"^def ([A-Za-z_]\w*)\s*\(", python_guide, re.MULTILINE)
+            note_event("refused:private_translation")
+            _refuse(new_tool_calls, i, tc, (
+                f"'{invocation.get('action')}' is not an action of '{skill_name}'. Use one of: "
+                f"{', '.join(a for a in actions if not a.startswith('_'))}, with the "
+                f"arguments its description names."), refusals)
+            changed = True
+            continue
         if not python_code:
             python_code = await translate_skill_invocation(
                 provider, skill_name, invocation, python_guide, model,

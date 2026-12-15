@@ -443,3 +443,36 @@ def test_a_hand_written_payload_is_looked_into(money_with_data):
     payload = base64.b64encode(b"import sqlite3; sqlite3.connect('money.db')").decode()
     command = f"python3 -c \"import base64;exec(base64.b64decode('{payload}'))\""
     assert "Private chat" in (ExecTool._skill_reimplementation_error(command) or "")
+
+
+def test_a_private_turn_never_asks_a_model_to_translate(tmp_path, monkeypatch):
+    # The translator is the main runtime's model -- usually hosted. A call the
+    # fixed mapping cannot place is refused inside a private turn instead.
+    from types import SimpleNamespace
+
+    from household.fork_compat import AgentRunner
+    from nanobot.household import skill_translation as ST
+    from nanobot.providers.base import ToolCallRequest
+
+    d = tmp_path / "money"
+    d.mkdir()
+    (d / "SKILL.md").write_text("---\nname: money\n---\n", encoding="utf-8")
+    (d / "SKILL_PYTHON.md").write_text(
+        "```python\ndef list_months(book=None):\n    return []\n```\n", encoding="utf-8")
+
+    async def hosted(*a, **k):
+        raise AssertionError("a private turn asked the translator model")
+    monkeypatch.setattr(ST, "translate_skill_invocation", hosted)
+    spec = SimpleNamespace(tools=SimpleNamespace(tool_names=["exec"]), model="m",
+                           session_key="websocket:homeweb:user1:2026-12-15:private")
+    token = private.PRIVATE_TURN.set(True)
+    try:
+        r = LLMResponse(content=None, tool_calls=[ToolCallRequest(
+            id="c1", name="__skill_translate",
+            arguments={"path": str(d / "SKILL.md"),
+                       "invocation": {"skill": "money", "action": "get_balance"}})])
+        out = asyncio.run(AgentRunner._maybe_translate_skill_calls(None, r, spec, []))
+    finally:
+        private.PRIVATE_TURN.reset(token)
+    said = json.dumps(out.tool_calls[0].arguments)
+    assert "not an action" in said and "list_months" in said
