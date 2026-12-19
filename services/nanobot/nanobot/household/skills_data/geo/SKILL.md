@@ -81,14 +81,20 @@ admins only: `target_user` is who arrives, `notify_user` who gets told.
 
 - `get_location` -- last saved fix, does not wake the phone. Exists only if
   somebody ran `locate`/`track` before; otherwise `where_is` is all there is.
-- `locate` -- position now: wakes the phone, ~12s.
+- `locate` -- position now: wakes the phone for a GPS fix, up to ~25s; a
+  locked phone answers too when the app may use location "all the time". "Update her location", "where exactly", "turn it on and find
+  it" are `locate`. If `fresh` is false, the phone has not answered yet: give
+  the position you got **with its age**, and say asking again in a minute shows
+  the new one.
 - `track` -- follow somebody for `minutes`; stops itself. **Updates arrive on
   their own.** Say you will keep them posted and **never poll in a loop**. If
   they ask again meanwhile, answer now with `where_is`.
 - `share_location` -- **the other direction**: sharing MY location with
   somebody. It is **not admin-only**, it is my own phone. For "let X see where I
   am" use this, **never `track`**, which points at someone else's phone.
-- `ring_phone` -- make a phone ring even **on silent**, for "I can't find my
+- `ring_phone` -- **only when the person asks for sound** ("make it ring",
+  "hazlo sonar", "que suene"). Never as a way to wake, refresh or turn on a
+  phone: that is `locate`. Make a phone ring even **on silent**, for "I can't find my
   phone". `stop_ring` quiets it.
 - `find_phone` -- **which room of the house** a phone is in, for "where is my
   phone / Mora's phone in the house", "I lost my phone at home". The phone
@@ -98,7 +104,10 @@ admins only: `target_user` is who arrives, `notify_user` who gets told.
   "it does not answer". Then paste `card` **verbatim on its own line**: it is a
   meter in the chat that rises as they walk toward the phone, for five
   minutes, and shows its room as it comes in. `url` opens the same on the
-  floor plan, for whoever asks for the map. Offer `ring_phone` alongside.
+  floor plan, for whoever asks for the map. Offer `ring_phone` alongside;
+  don't run it unasked. Always say the `confidence`: with `low`, say
+  "probablemente en …". Follow `note` when there is one: it says when a room
+  is too old to name. Pass `target_user` as the person's name or member id.
   Call it **once**: it takes ~15 s, and asking again while it runs is the same
   search.
 

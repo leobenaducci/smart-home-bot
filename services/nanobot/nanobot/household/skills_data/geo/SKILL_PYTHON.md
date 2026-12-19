@@ -25,7 +25,14 @@ def _curl(method, path, data=None, params=None, max_time=10):
     cmd.append(url)
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=max_time + 5)
     try: return json.loads(r.stdout)
-    except Exception: return r.stdout.strip() or r.stderr.strip()
+    except Exception: pass
+    # Never an empty string: that read as "the phone gave no position".
+    out = r.stdout.strip() or r.stderr.strip()
+    if out:
+        return out
+    if r.returncode == 28:
+        return {"error": f"HomeCore did not answer within {max_time}s (timed out). Nothing is known yet; say so."}
+    return {"error": f"HomeCore could not be reached (curl exit {r.returncode})."}
 
 def _map_md(res):
     # Markdown for the map image of a GPS result. HomeCore renders the map
@@ -111,11 +118,13 @@ def get_location(target_user=None):
     return _with_map(_curl("GET", path))
 
 def locate(target_user=None):
-    # FRESH "where are you right now": wakes the phone for one new fix and waits
-    # ~12s. Self, or another person (admin only). Returns {found, fresh, lat,
-    # lng, ts, age_s, place, map}. Use this when the user wants the CURRENT
-    # location; use get_location for the last known one without waking the phone.
-    return _with_map(_curl("POST", "locate", {"user": _uid(target_user)} if target_user else {}))
+    # FRESH "where are you right now": wakes the phone (locked too, when the app
+    # may use location all the time) for one new GPS fix and waits up to ~25s. Self, or another person (admin only).
+    # Returns {found, fresh, lat, lng, acc, ts, age_s, place, map, note?}. Use
+    # this when the user wants the CURRENT location; use get_location for the
+    # last known one without waking the phone. max_time is above the portal's
+    # wait: at 10 s curl gave up first and the answer was an empty string.
+    return _with_map(_curl("POST", "locate", {"user": _uid(target_user)} if target_user else {}, max_time=40))
 
 def track(target_user, minutes=30, interval_s=60):
     # Follow someone for a while: their phone reports a fix every interval_s

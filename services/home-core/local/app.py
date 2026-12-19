@@ -620,6 +620,9 @@ FAMILY_FOLDER = 'familia'
 
 # login id -> personal folder on the share
 FILES_FOLDERS = {}
+# member id (`user2`) -> login id. The assistant's skills name people by member
+# id, so a request carrying one is converted here, at the edge.
+LOGIN_BY_MEMBER = {}
 # Logins that may reach every folder, and every other adult-only page.
 FILES_ADMINS = ADVANCED_USERS
 FILES_ALL_FOLDERS = []
@@ -676,16 +679,19 @@ def _refresh_people(force=False):
     if key == _people_key and not force:
         return
     _people_key = key
-    folders, admins = {}, set()
+    folders, admins, logins = {}, set(), {}
     for user in load_users():
         login, member = user.get('username'), _member_of(user)
         if not login:
             continue
         folders[login] = MEMBER_FOLDERS.get(member, member)
+        logins[member] = login
         if member in MEMBER_ADMINS:
             admins.add(login)
     FILES_FOLDERS.clear()
     FILES_FOLDERS.update(folders)
+    LOGIN_BY_MEMBER.clear()
+    LOGIN_BY_MEMBER.update(logins)
     ADVANCED_USERS.clear()
     ADVANCED_USERS.update(admins)
     # Every member's folder, not only the folders of accounts that exist: an
@@ -12657,6 +12663,8 @@ def _resolve_assignee(name):
     raw = str(name).strip()
     if raw in FILES_FOLDERS:            # already a login id
         return raw
+    if raw in LOGIN_BY_MEMBER:          # a member id, as the skills send it
+        return LOGIN_BY_MEMBER[raw]
     return _TASKS_ALIAS_TO_ID.get(raw.lower())
 
 
@@ -18245,7 +18253,20 @@ def geo_event():
 # never a continuous stream. Alfred triggers these; watching ANOTHER person is
 # admin-only. Silent for kids; adults are notified when someone watches them.
 # ---------------------------------------------------------------------------
-GEO_LOCATE_WAIT_S = 12          # how long a locate long-polls for a fresh fix
+# How long a locate long-polls for a fresh fix. A locked phone wakes on the
+# push, asks for a high-accuracy fix and posts it; 12 s was shorter than that
+# often takes, and shorter than nothing -- the skill gave up at 10 s.
+GEO_LOCATE_WAIT_S = 25
+# A room placement older than this is history, not where the phone is: it is
+# what the floor plan already hides (home-devices PEOPLE_MAX_AGE_S).
+FIND_LAST_SEEN_MAX_S = 2 * 3600
+# A locate asked again while the phone is still answering the last one waits
+# for that answer: no second wake-up, no second "X looked at your location".
+# Alfred's shell backgrounds a slow call and the model tends to repeat it
+# (find-phone, 2026-12-06).
+GEO_LOCATE_REPEAT_S = 60
+_locate_active: dict = {}        # (target, requester) -> when the wake-up went out
+_locate_active_lock = threading.Lock()
 GEO_TRACK_DEFAULT_MIN = 30
 GEO_TRACK_MAX_MIN = 180
 GEO_TRACK_INTERVAL_S = 60
@@ -18313,6 +18334,31 @@ def _geo_notify_shared(sharer, recipient, until):
     _notify_user(recipient, msg, title='Ubicacion', tags='round_pushpin', click=chat_link(f'Where is {who}?'))
 
 
+class _GeoUnknownPerson(Exception):
+    pass
+
+
+def _geo_target(data, me):
+    """Whose phone a geo request is about: `user` in the body, or the caller.
+
+    A name that matches nobody is an error, never the caller. Falling back to
+    the caller searched the asker's own phone when Alfred named somebody by
+    member id (2026-12-19), and the answer read like the other person's.
+    """
+    raw = data.get('user')
+    if not raw:
+        return me
+    target = _resolve_assignee(raw)
+    if not target:
+        raise _GeoUnknownPerson(str(raw))
+    return target
+
+
+@app.errorhandler(_GeoUnknownPerson)
+def _geo_unknown_person(exc):
+    return jsonify(error=f'Nobody in the household is called "{exc}". Use their name or member id.'), 404
+
+
 def _geo_location_payload(target, loc, prev_ts=None):
     conn = _geo_conn()
     try:
@@ -18351,20 +18397,37 @@ def geo_locate():
     another person (admin only)."""
     me = session['user']
     data = request.get_json(silent=True) or {}
-    target = (_resolve_assignee(data.get('user')) if data.get('user') else me) or me
+    target = _geo_target(data, me)
     if target != me and not _tasks_is_admin(me):
         return jsonify(error='Solo un administrador puede ubicar a otra persona'), 403
     prev = _get_last_location(target)
-    prev_ts = prev['ts'] if prev else 0
+    now = time.time()
+    with _locate_active_lock:
+        started = _locate_active.get((target, me))
+        repeat = bool(started and now - started < GEO_LOCATE_REPEAT_S)
+        if not repeat:
+            _locate_active[(target, me)] = now
+    # A repeat is fresh against the first ask, not this one. Fixes are stored in
+    # whole seconds: one in the same second as the ask is its answer.
+    prev_ts = int(started) - 1 if repeat else (prev['ts'] if prev else 0)
     ev = _geo_report_event(target)
-    _geo_push_control(target, 'location_request')
-    _geo_notify_watched(me, target, 'locate')
-    ev.wait(timeout=GEO_LOCATE_WAIT_S)
+    if not repeat:
+        _geo_push_control(target, 'location_request')
+        _geo_notify_watched(me, target, 'locate')
+    if not (repeat and prev and prev['ts'] > prev_ts):
+        ev.wait(timeout=GEO_LOCATE_WAIT_S)
     loc = _get_last_location(target)
     if not loc:
         return jsonify(found=False, requested=True,
-                       error='El telefono no respondio a tiempo y no hay ubicacion previa'), 200
-    return jsonify(_geo_location_payload(target, loc, prev_ts))
+                       note='The phone did not answer in time and there is no earlier position. The '
+                            'request stays with the phone: asking again in a minute shows its answer.'), 200
+    out = _geo_location_payload(target, loc, prev_ts)
+    if not out.get('fresh'):
+        minutes = max(1, round(out['age_s'] / 60))
+        out['note'] = (f'The phone has not answered yet: this is its previous position, {minutes} min old. '
+                       'Say how old it is. The request stays with the phone: asking again in a minute '
+                       'shows the new one if it answers.')
+    return jsonify(out)
 
 
 GEO_RING_DEFAULT_S = 45
@@ -18384,7 +18447,7 @@ def geo_ring():
     """
     me = session['user']
     data = request.get_json(silent=True) or {}
-    target = (_resolve_assignee(data.get('user')) if data.get('user') else me) or me
+    target = _geo_target(data, me)
     if target != me and not _tasks_is_admin(me):
         return jsonify(error=t('geo.ring_admin_only')), 403
     if not _ntfy_topic(target):
@@ -18409,7 +18472,7 @@ def geo_ring_stop():
     notification)."""
     me = session['user']
     data = request.get_json(silent=True) or {}
-    target = (_resolve_assignee(data.get('user')) if data.get('user') else me) or me
+    target = _geo_target(data, me)
     if target != me and not _tasks_is_admin(me):
         return jsonify(error=t('geo.ring_admin_only')), 403
     _geo_push_control(target, 'ring_phone_stop')
@@ -18481,7 +18544,7 @@ def _find_first_fix(tok, finder):
 def geo_find_phone():
     me = session['user']
     data = request.get_json(silent=True) or {}
-    target = (_resolve_assignee(data.get('user')) if data.get('user') else me) or me
+    target = _geo_target(data, me)
     if target != me and not _tasks_is_admin(me):
         return jsonify(error=t('geo.find_admin_only')), 403
     if not _ntfy_topic(target):
@@ -18511,14 +18574,22 @@ def geo_find_phone():
            'card': f':::find\nsearch: {tok}\n:::'}
     if fix and fix.get('room'):
         out.update(room=fix.get('room'), confidence=fix.get('confidence'), age_s=fix.get('age_s'))
+        if fix.get('confidence') == 'low':
+            out['note'] = (f"Low confidence: the phone is probably in {fix['room']}, but the house's rooms "
+                           "are hard to tell apart from what it hears. Say it that way.")
     else:
-        if fix and fix.get('last_seen'):
-            ls = fix['last_seen']
+        ls = (fix or {}).get('last_seen')
+        if ls and ls.get('age_s', 0) <= FIND_LAST_SEEN_MAX_S:
             out['last_seen'] = ls
             minutes = max(1, round(ls['age_s'] / 60))
-            out['note'] = (f"The phone has not placed itself yet (a locked phone hears little). Its last "
-                           f"known place in the house: {ls['room']}, {minutes} min ago. Say that, and that "
-                           "the meter card below keeps looking for five minutes.")
+            out['note'] = (f"The phone has not placed itself yet. Its last place in the house: {ls['room']} "
+                           f"({ls.get('confidence', 'low')} confidence), {minutes} min ago. Say that, and that "
+                           "the meter card below keeps looking for five minutes; asking again shows what it found.")
+        elif ls:
+            # Days-old is not a location. Say there is none rather than name a room (2026-12-19).
+            out['note'] = ('The phone has not placed itself yet and there is no recent placement in the house. '
+                           'Do not name a room. Offer `locate` for its GPS position, and say the meter card '
+                           'below keeps looking for five minutes; asking again shows what it found.')
         else:
             out['note'] = ('The phone has not answered yet: it may be off, out of the house or '
                            'without the app running. The meter card below keeps looking for five minutes.')
@@ -18577,7 +18648,7 @@ def geo_track_start():
             return jsonify(error='Sharing your location with yourself does nothing'), 400
         target, requester = me, recipient
     else:
-        target = (_resolve_assignee(data.get('user')) if data.get('user') else me) or me
+        target = _geo_target(data, me)
         requester = me
         if target != me and not _tasks_is_admin(me):
             return jsonify(error='Solo un administrador puede rastrear a otra persona'), 403
@@ -18621,7 +18692,7 @@ def geo_track_start():
 def geo_track_stop():
     me = session['user']
     data = request.get_json(silent=True) or {}
-    target = (_resolve_assignee(data.get('user')) if data.get('user') else me) or me
+    target = _geo_target(data, me)
     if target != me and not _tasks_is_admin(me):
         return jsonify(error='Solo un administrador puede detener el rastreo'), 403
     conn = _geo_conn()

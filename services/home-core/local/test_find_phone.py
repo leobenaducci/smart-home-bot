@@ -31,7 +31,8 @@ os.environ.pop("HOME_DEVICES_LOCAL_URL", None)
 
 ADMIN, MEMBER, OTHER = "999000111", "999000222", "999000333"
 with open(os.path.join(dst, "users.json"), "w", encoding="utf-8") as f:
-    f.write('[{"username": "%s"}, {"username": "%s"}, {"username": "%s"}]' % (ADMIN, MEMBER, OTHER))
+    f.write('[{"username": "%s"}, {"username": "%s", "member": "user2"}, {"username": "%s"}]'
+            % (ADMIN, MEMBER, OTHER))
 
 sys.path.insert(0, dst)
 import app as A  # noqa: E402
@@ -111,8 +112,63 @@ try:
     pushed_before = len(pushed)
     body = post(ADMIN, "/geo/api/find-phone", {"user": OTHER}).get_json()
     check("a phone that has not placed itself still gets its last known room in the answer",
-          body.get("last_seen", {}).get("room") == "Oficina" and "Oficina, 70 min ago" in body["note"]
-          and "room" not in body, body)
+          body.get("last_seen", {}).get("room") == "Oficina" and "Oficina (medium confidence), 70 min ago"
+          in body["note"] and "room" not in body, body)
+
+    # Days old is history, not a location: no room is named (2026-12-19).
+    A._find_first_fix = lambda tok, finder: {"last_seen": {"room": "Quincho", "confidence": "medium",
+                                                           "age_s": 600000}}
+    A._find_active.clear()
+    body = post(ADMIN, "/geo/api/find-phone", {"user": OTHER}).get_json()
+    check("a placement days old is not passed on as where the phone is",
+          "last_seen" not in body and "room" not in body and "Quincho" not in body["note"]
+          and "Do not name a room" in body["note"], body)
+
+    # A low-confidence placement is still an answer, labelled as one.
+    A._find_first_fix = lambda tok, finder: {"room": "Lavadero", "confidence": "low", "age_s": 3}
+    A._find_active.clear()
+    body = post(ADMIN, "/geo/api/find-phone", {"user": OTHER}).get_json()
+    check("a low-confidence room is given, and said to be low confidence",
+          body.get("room") == "Lavadero" and body.get("confidence") == "low"
+          and "probably in Lavadero" in body.get("note", ""), body)
+
+    # Who: a member id is the person it names, and a name that matches nobody
+    # is refused -- it used to search the asker's own phone (2026-12-19).
+    A._find_active.clear()
+    pushed.clear()
+    r = post(ADMIN, "/geo/api/find-phone", {"user": "user2", "wait": False})
+    check("a member id finds that member's phone", r.status_code == 200
+          and r.get_json()["user"] == MEMBER and pushed[0][0] == MEMBER, (r.get_json(), pushed))
+    pushed.clear()
+    for path in ("/geo/api/find-phone", "/geo/api/ring", "/geo/api/ring/stop", "/geo/api/locate",
+                 "/geo/api/track", "/geo/api/track/stop"):
+        r = post(ADMIN, path, {"user": "nobody-here", "wait": False})
+        check(f"{path}: an unknown name is refused, not turned into the asker",
+              r.status_code == 404 and "nobody-here" in (r.get_json() or {}).get("error", ""), r.get_json())
+    check("and no phone is told anything", not pushed, pushed)
+
+    # locate: the phone has not answered within the wait -> the old fix, said to be old.
+    A.GEO_LOCATE_WAIT_S = 0.05
+    old_ts = int(time.time()) - 600       # fixed: a lambda re-reading the clock looked fresh across a second
+    A._get_last_location = lambda u: {"lat": -33.4, "lng": -70.6, "acc": 100, "ts": old_ts}
+    A._place_for_location = lambda conn, lat, lng: None
+    pushed.clear()
+    body = post(ADMIN, "/geo/api/locate", {"user": "user2"}).get_json()
+    check("locate asks the named member's phone for a fix", pushed and pushed[0][:2] == (MEMBER, "location_request"),
+          pushed)
+    check("a stale fix comes back marked stale, with its age",
+          body.get("found") and body.get("fresh") is False and "10 min old" in body.get("note", ""), body)
+    pushed.clear()
+    body = post(ADMIN, "/geo/api/locate", {"user": "user2"}).get_json()
+    check("asking again within a minute does not wake the phone or notify again", not pushed, pushed)
+    A._get_last_location = lambda u: {"lat": -33.4, "lng": -70.6, "acc": 9, "ts": int(time.time())}
+    body = post(ADMIN, "/geo/api/locate", {"user": "user2"}).get_json()
+    check("and a fix that arrived since the first ask is fresh", body.get("fresh") is True and not pushed,
+          (body, pushed))
+    A._locate_active.clear()
+    A._get_last_location = lambda u: None
+    body = post(ADMIN, "/geo/api/locate", {"user": MEMBER}).get_json()
+    check("no fix at all says so, never an empty answer", body.get("found") is False and body.get("note"), body)
 
     pushed.clear()
     r = post(OTHER, "/geo/api/find-phone/stop", {"token": tok})

@@ -257,3 +257,67 @@ def test_an_old_placement_is_not_shown(tmp_path):
     loc = Locator(tmp_path / "locate.json")
     loc.doc["people"] = {"999000111": {"room": "Living", "confidence": "high", "at": 0}}
     assert loc.people() == {}
+
+
+
+def _two_rooms(tmp_path):
+    loc = Locator(tmp_path / "locate.json")
+    for tv, bulb in ((-45, -85), (-50, -82), (-48, -88)):
+        loc.add_fingerprint("Living", scan(tv, bulb))
+    for tv, bulb in ((-84, -48), (-80, -52), (-86, -45)):
+        loc.add_fingerprint("Oficina", scan(tv, bulb))
+    return loc
+
+
+def _ranked_low(monkeypatch):
+    # A real house's low: the rooms disagree, but the scan is of this house.
+    import home_devices.locate as L
+    low = ([("Oficina", 0.45), ("Living", 0.4)], "low")
+    monkeypatch.setattr(L, "table_rank", lambda *a, **k: low)
+    monkeypatch.setattr(L, "knn_rank", lambda *a, **k: low)
+
+
+def test_a_low_confidence_placement_is_kept_as_the_last_seen_room(tmp_path, monkeypatch):
+    # Keeping only high/medium left a days-old room standing in for a morning
+    # of low-confidence answers (2026-12-19). A placement carries its confidence.
+    loc = _two_rooms(tmp_path)
+    _ranked_low(monkeypatch)
+    loc.doc["people"]["999000111"] = {"room": "Quincho", "confidence": "medium", "at": 0}
+    out = loc.locate(scan(-66, -66), by="999000111")
+    assert out["confidence"] == "low" and out["match"] == "room", out
+    kept = loc.doc["people"]["999000111"]
+    assert kept["room"] == out["room"] and kept["confidence"] == "low" and kept["at"] > 0, kept
+    # A calibration's check is still not a sighting.
+    loc.locate(scan(-82, -50), by="999000222", record=False)
+    assert "999000222" not in loc.doc["people"]
+
+
+def test_a_low_listen_does_not_replace_a_recent_good_placement(tmp_path, monkeypatch):
+    loc = _two_rooms(tmp_path)
+    assert loc.locate(scan(-47, -86), by="999000111")["confidence"] == "high"
+    _ranked_low(monkeypatch)
+    loc.locate(scan(-66, -66), by="999000111")                     # a locked phone's thin listen
+    assert loc.doc["people"]["999000111"]["room"] == "Living"
+    assert loc.doc["people"]["999000111"]["confidence"] == "high"
+    # Once it is old, a low one is the newest evidence and replaces it.
+    loc.doc["people"]["999000111"]["at"] -= 3600
+    loc.locate(scan(-66, -66), by="999000111")
+    assert loc.doc["people"]["999000111"]["confidence"] == "low"
+
+
+def test_a_scan_like_no_room_is_shown_low_but_never_kept(tmp_path):
+    # Somewhere else entirely: none of the house's transmitters, only strangers.
+    loc = _two_rooms(tmp_path)
+    away = {"ble": [{"addr": "d0:00:00:00:00:%02x" % i, "rssi": -50} for i in range(6)],
+            "wifi": [{"bssid": "d0:00:00:00:01:%02x" % i, "rssi": -60} for i in range(6)]}
+    out = loc.locate(away, by="999000111")
+    assert out["match"] == "none" and out["confidence"] == "low", out
+    assert "999000111" not in loc.doc["people"]
+
+
+def test_one_known_transmitter_is_still_a_low_answer(tmp_path):
+    # A locked phone with Bluetooth off may hear only the house's router: that
+    # is a weak answer, not "nowhere", and the person asked for one.
+    loc = _two_rooms(tmp_path)
+    out = loc.locate({"wifi": [{"bssid": AP, "rssi": -70}]}, by="999000111")
+    assert out["room"] and out["match"] == "room", out

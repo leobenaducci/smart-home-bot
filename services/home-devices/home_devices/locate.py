@@ -279,7 +279,7 @@ def table_rank(sig: dict, table: dict, gps: list | None = None) -> tuple[list[tu
     ranked = sorted(((r, w / total) for r, w in weights.items()), key=lambda x: -x[1])
     share = ranked[0][1]
     if best < -3.0:
-        conf = "low"            # nothing here looks like any room learned
+        conf = "low"            # nothing here looks much like any room learned
     elif share >= 0.75:
         conf = "high"
     elif share >= 0.5:
@@ -287,6 +287,19 @@ def table_rank(sig: dict, table: dict, gps: list | None = None) -> tuple[list[tu
     else:
         conf = "low"
     return ranked, conf
+
+
+# A scan that hears none of the transmitters the house has ever heard: the
+# phone is most likely not in the house. A weak match is still "low" and still
+# an answer -- the person asked for one (2026-12-19); this is only "nowhere". It reaches a person as "low" with `match:
+# "none"`, and it is never recorded as where somebody is nor offered as the room
+# of a lost phone -- "probably in the Living" for a phone at school sends the
+# family searching the house.
+FAR = "far"
+# A low placement does not replace a high or medium one younger than this: a
+# locked phone's thin listen a minute after a good one is noise, not a move.
+KEEP_BETTER_S = 10 * 60
+MIN_KNOWN_KEYS = 1
 
 
 class Locator:
@@ -331,6 +344,9 @@ class Locator:
             self._save()
         return {"room": room, "heard": len(sig), "samples": self.rooms().get(room, 0)}
 
+    def _known_keys(self) -> set:
+        return {k for f in self.doc["fingerprints"] for k in f["sig"]}
+
     def rooms(self) -> dict[str, int]:
         out: dict[str, int] = {}
         for f in self.doc["fingerprints"]:
@@ -353,13 +369,23 @@ class Locator:
             method = self.quality()["method"]
             ranked, conf = (table_rank(sig, build_table(fps), gps_of(scan)) if method == "table"
                             else knn_rank(sig, fps))
+            # Not one transmitter the house has ever heard: somewhere else.
+            if len(sig.keys() & self._known_keys()) < MIN_KNOWN_KEYS and not gps_of(scan):
+                conf = FAR
             if ranked:
-                out.update(room=ranked[0][0], confidence=conf, method=method,
+                out.update(room=ranked[0][0], confidence="low" if conf == FAR else conf, method=method,
+                           match="none" if conf == FAR else "room",
                            candidates=[{"room": r, "share": round(v, 2)} for r, v in ranked])
         # Where this person's phone was last placed: what the plan shows an
-        # admin. Only a placement worth showing, and only a real scan (not a
-        # calibration's check).
-        placed = record and by and out["room"] and out["confidence"] in ("high", "medium")
+        # admin, and what "where is her phone" falls back to. Any placement,
+        # low confidence included -- it carries its confidence, and keeping only
+        # high/medium left a days-old room standing in for this morning's
+        # answers (2026-12-19). Only a real scan, not a calibration's check.
+        placed = record and by and out["room"] and out.get("match") == "room"
+        if placed and out["confidence"] == "low":
+            prev = self.doc["people"].get(by) or {}
+            if prev.get("confidence") in ("high", "medium") and time.time() - prev.get("at", 0) < KEEP_BETTER_S:
+                placed = False
         if placed:
             self.doc["people"][by] = {"room": out["room"], "confidence": out["confidence"],
                                       "at": time.time()}
