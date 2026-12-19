@@ -2188,6 +2188,42 @@ def whisper_gpu_device(cfg: dict) -> str:
     return str(conf.get("gpu_device", "all"))
 
 
+def clip_review(cfg: dict, endpoints: dict, local_url: str) -> tuple[str, str]:
+    """(model, server) the camera wall reviews clips with.
+
+    The vision role's, unless `services.home-cameras.review_model` names
+    another. The two jobs want different things: the reviewer answers a fixed
+    JSON question about a dozen frames, where a small model that names the kind
+    of clip right is all it takes, while the assistant's pictures are receipts,
+    whiteboards and questions in the household's language. Measured 2026-12-19
+    on this house's clips: LFM2.5-VL 3B named 11 of 12 and was 2.4 times
+    faster than Qwen3-VL 4B, and refused 14 of 15 camera stills it was asked
+    to describe.
+
+    The review model is sent to the server its own prefix names, so it does
+    not have to sit beside the vision role's, and moving that role elsewhere
+    does not break it. The reviewer speaks Ollama's native API, so the prefix
+    must be one of this house's Ollama servers; anything else is refused here
+    rather than answered 404 under every recording. Only while the camera wall
+    is on: a stale setting in a service that is off must not refuse deploys of
+    everything else.
+    """
+    vision = ((cfg.get("assistant") or {}).get("models") or {}).get("vision", "")
+    default = (split_model(vision)[0], _vision_url(cfg, endpoints, local_url))
+    conf = (cfg.get("services") or {}).get("home-cameras")
+    if not isinstance(conf, dict) or not conf.get("enabled", True):
+        return default
+    own = str(conf.get("review_model") or "").strip()
+    if not own:
+        return default
+    model, provider = split_model(own)
+    if not ollama_instances.is_local_provider(provider) or provider not in endpoints:
+        raise SystemExit(
+            f"services.home-cameras.review_model is {own!r}: the reviewer speaks Ollama, so "
+            f"name a model on one of this house's Ollama servers, e.g. ollama-vision:<model>")
+    return model, endpoints[provider][0]
+
+
 def derive(cfg: dict, secrets: dict) -> dict:
     """Config plus the values the manifest interpolates but nobody types.
 
@@ -2507,6 +2543,11 @@ def derive(cfg: dict, secrets: dict) -> dict:
         # contract section of CLAUDE.md is about.
         "vision_model": split_model(
             ((cfg.get("assistant") or {}).get("models") or {}).get("vision", ""))[0],
+        # The camera reviewer's own model, when the household gives it one
+        # (`services.home-cameras.review_model`); the vision role's otherwise.
+        "clip_review_model": clip_review(cfg, endpoints, local_url)[0],
+        # And the server it is asked on: the one its own prefix names.
+        "clip_review_url": clip_review(cfg, endpoints, local_url)[1],
         # `assistant.models.titles`, for home-core. The URL is the full chat
         # completions endpoint because that is what the titler POSTs to.
         "title_model": title_name if title_base else "",

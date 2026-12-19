@@ -469,6 +469,12 @@ services:
     # has nothing to take. Turn it off to give the card to something else
     # without giving up the recordings.
     clip_review: true
+    # The model that reviews clips, when it should not be the vision role's
+    # (assistant.models.vision). Asked on the Ollama server its prefix names,
+    # so it must be one of this house's (`ollama:` or `ollama-<id>:`). A small
+    # model that names the kind of clip right is enough here, e.g.
+    #   review_model: ollama-vision:hf.co/LiquidAI/LFM2.5-VL-3B-GGUF:Q4_K_M
+    review_model: ""
     gpu: false
     # Which card the detectors run on: an index, a GPU-xxxx uuid, or `all`.
     gpu_device: all
