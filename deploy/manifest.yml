@@ -1305,7 +1305,9 @@ services:
           # the same thing to the camera wall as it does to the assistants.
           # It reached nanobot and stopped there, and this reviewer kept its
           # own hardcoded 8b -- a setting that never reached a container.
-          CLIP_REVIEW_MODEL: "{derived.vision_model}"
+          # Unless `services.home-cameras.review_model` gives the reviewer its
+          # own: see clip_review().
+          CLIP_REVIEW_MODEL: "{derived.clip_review_model}"
           # Whether clips are reviewed at all. `services.home-cameras.
           # clip_review: false` frees the card for something else and keeps
           # every recording -- off is not a purge, and clip_review.py says so
@@ -1342,8 +1344,10 @@ services:
           #
           # The vision endpoint: clip review asks a VLM what is in a frame, so
           # it belongs with the other image work rather than competing with the
-          # text roles for their slots.
-          OLLAMA_URL: "{derived.ollama_vision_url}"
+          # text roles for their slots. When the reviewer has a model of its
+          # own (`services.home-cameras.review_model`), the server that
+          # model's prefix names.
+          OLLAMA_URL: "{derived.clip_review_url}"
           OLLAMA_API_KEY: "{derived.ollama_api_key}"
           # The broker the wall publishes camera events to. Same failure as
           # OLLAMA_URL above and it outlived the fix: the compose default is

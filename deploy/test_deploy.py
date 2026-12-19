@@ -1507,6 +1507,30 @@ _left = sorted(r for r, m in (_after.get("modelProfiles") or {}).items() if m !=
 check("  every profession the config declares moved too", not _left,
       f"{_left} kept the shipped model -- they are unsettable from the site config")
 
+print("\nthe camera reviewer's model")
+_eps = {"ollama": ("http://127.0.0.1:11434", "ollama"), "ollama_vision": ("http://127.0.0.1:11435", "ollama")}
+_v = {"assistant": {"models": {"vision": "ollama-vision:qwen3-vl:4b-instruct"}}}
+check("  the vision role's, on its server, when none is set",
+      D.clip_review(_v, _eps, "http://127.0.0.1:11434") == ("qwen3-vl:4b-instruct", "http://127.0.0.1:11435"))
+_v["services"] = {"home-cameras": {"review_model": "ollama-vision:hf.co/LiquidAI/LFM2.5-VL-3B-GGUF:Q4_K_M"}}
+check("  its own, on the server its prefix names",
+      D.clip_review(_v, _eps, "") == ("hf.co/LiquidAI/LFM2.5-VL-3B-GGUF:Q4_K_M", "http://127.0.0.1:11435"))
+_v["services"]["home-cameras"]["review_model"] = "ollama:gemma4:e4b"
+check("  a model on another of the house's servers is asked there",
+      D.clip_review(_v, _eps, "") == ("gemma4:e4b", "http://127.0.0.1:11434"))
+_v["assistant"]["models"]["vision"] = "nanogpt:some-hosted-vl"
+check("  and does not depend on where the vision role went",
+      D.clip_review(_v, _eps, "")[1] == "http://127.0.0.1:11434")
+for _bad in ("nanogpt:some-hosted-vl", "qwen3-vl:4b", "ollama-media:x"):
+    _v["services"]["home-cameras"]["review_model"] = _bad
+    try:
+        D.clip_review(_v, _eps, "")
+        check(f"  {_bad!r} is refused: not one of the house's Ollama servers", False, "accepted")
+    except SystemExit as _e:
+        check(f"  {_bad!r} is refused: not one of the house's Ollama servers", "review_model" in str(_e), _e)
+_v["services"]["home-cameras"]["enabled"] = False
+check("  a stale setting while the camera wall is off refuses nothing",
+      D.clip_review(_v, _eps, "")[0] == "some-hosted-vl")
 print("\nthe speech-to-text engine")
 # The speech-to-text engine is a directory compose builds, checked before a
 # deploy removes the running container.
