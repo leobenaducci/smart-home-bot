@@ -1507,6 +1507,43 @@ _left = sorted(r for r, m in (_after.get("modelProfiles") or {}).items() if m !=
 check("  every profession the config declares moved too", not _left,
       f"{_left} kept the shipped model -- they are unsettable from the site config")
 
+print("\nthe speech-to-text engine")
+# The speech-to-text engine is a directory compose builds, checked before a
+# deploy removes the running container.
+for _engine in ("whisper", "parakeet"):
+    D.check_stt_engine({"services": {"faster-whisper": {"engine": _engine}}})
+    check(f"  stt engine {_engine} accepted", True)
+for _engine in ("Parakeet", "parakeet ", "", "kokoro"):
+    try:
+        D.check_stt_engine({"services": {"faster-whisper": {"engine": _engine}}})
+        check(f"  stt engine {_engine!r} refused", False, "accepted")
+    except SystemExit as _e:
+        check(f"  stt engine {_engine!r} refused", "faster-whisper.engine" in str(_e), _e)
+try:
+    D.check_stt_engine({"locale": {"default": "ja"}, "services": {"faster-whisper": {"engine": "parakeet"}}})
+    check("  parakeet refused for a language it does not hear", False, "accepted")
+except SystemExit as _e:
+    check("  parakeet refused for a language it does not hear", "'ja'" in str(_e), _e)
+D.check_stt_engine({"locale": {"default": "ja"}, "services": {"faster-whisper": {"engine": "whisper"}}})
+D.check_stt_engine({"locale": {"default": "es-CL"}, "services": {"faster-whisper": {"engine": "parakeet"}}})
+D.check_stt_engine({"locale": {"default": "pt_BR"}, "services": {"faster-whisper": {"engine": "parakeet"}}})
+check("  whisper hears ja, parakeet hears es-CL and pt_BR", True)
+try:
+    D.check_stt_engine({"locale": {"default": "es"}, "members": [{"id": "user3", "locale": "zh-CN"}],
+                        "services": {"faster-whisper": {"engine": "parakeet"}}})
+    check("  a member parakeet cannot hear is refused", False, "accepted")
+except SystemExit as _e:
+    check("  a member parakeet cannot hear is refused", "user3" in str(_e), _e)
+D.check_stt_engine({"locale": {"default": "ja"},
+                    "services": {"faster-whisper": {"engine": "parakeet", "enabled": False}}})
+check("  a switched-off service refuses nothing", True)
+check("  parakeet asks for no card",
+      D.whisper_gpu_device({"services": {"faster-whisper": {"engine": "parakeet", "gpu_device": "0"}}}) == "void")
+check("  whisper keeps its card",
+      D.whisper_gpu_device({"services": {"faster-whisper": {"engine": "whisper", "gpu_device": "0"}}}) == "0")
+check("  each engine has a directory to build",
+      all((D.ROOT / "services/faster-whisper-server" / e / "Dockerfile").is_file() for e in D.STT_ENGINES))
+
 # Driven by the file, so a profession added there needs no edit here, and the
 # instance that declares none gets none written into it.
 _house = _json.loads(D.apply_model_choices(

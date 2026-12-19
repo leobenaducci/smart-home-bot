@@ -2139,6 +2139,55 @@ def _check_one_fallback(value: str, entries: list, models: dict) -> None:
         )
 
 
+STT_ENGINES = ("whisper", "parakeet")
+# NVIDIA's model card for Parakeet-TDT-0.6B-v3.
+PARAKEET_LANGUAGES = frozenset(
+    "bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro sk sl es sv ru uk".split())
+
+
+def check_stt_engine(cfg: dict) -> None:
+    """`services.faster-whisper.engine` is a directory name: compose builds
+    `./<engine>`. Checked here, before a deploy removes the running container,
+    because a value with no directory behind it (`Parakeet`, a trailing space)
+    otherwise leaves the house with no speech to text until somebody notices."""
+    conf = (cfg.get("services") or {}).get("faster-whisper")
+    # A service that is off is not deployed, and a stale setting in its block
+    # must not refuse deploys of everything else.
+    if not isinstance(conf, dict) or not conf.get("enabled", True):
+        return
+    engine = conf.get("engine", "whisper")
+    if engine not in STT_ENGINES:
+        raise SystemExit(f"services.faster-whisper.engine is {engine!r}: "
+                         f"one of {', '.join(STT_ENGINES)}")
+    # Parakeet-TDT-0.6B-v3 hears 25 European languages and cannot be told which
+    # one: the `language` every caller sends is ignored. A household speaking
+    # anything else gets confident text in some other language, with a 200.
+    # Every member's language too: the portal sends each phone's own.
+    if engine != "parakeet":
+        return
+    wanted = [("locale.default", (cfg.get("locale") or {}).get("default") or "en")]
+    wanted += [(f"members {m.get('id', '?')}", m.get("locale"))
+               for m in (cfg.get("members") or []) if isinstance(m, dict) and m.get("locale")]
+    for where, loc in wanted:
+        lang = str(loc).strip().lower().replace("_", "-").split("-")[0]
+        if lang not in PARAKEET_LANGUAGES:
+            raise SystemExit(f"services.faster-whisper.engine is parakeet, which does not hear "
+                             f"{lang!r} ({where}). Use engine: whisper.")
+
+
+def whisper_gpu_device(cfg: dict) -> str:
+    """NVIDIA_VISIBLE_DEVICES for the speech-to-text container.
+
+    `void` under parakeet: it runs on the CPU, and on a host whose Docker
+    default runtime is nvidia a container that names a card it cannot have --
+    a broken driver, a card taken out -- never starts. That is the very host a
+    household moves to parakeet on."""
+    conf = (cfg.get("services") or {}).get("faster-whisper") or {}
+    if conf.get("engine") == "parakeet":
+        return "void"
+    return str(conf.get("gpu_device", "all"))
+
+
 def derive(cfg: dict, secrets: dict) -> dict:
     """Config plus the values the manifest interpolates but nobody types.
 
@@ -2160,6 +2209,7 @@ def derive(cfg: dict, secrets: dict) -> dict:
     check_models_reachable(cfg, enabled_providers(cfg, secrets, endpoints))
     check_fallback_model(cfg)
     check_direct_models(cfg)
+    check_stt_engine(cfg)
 
     local_url, local_key = endpoints.get("ollama", ("", "ollama"))
     # The two models on the Models page that nanobot never reads. Resolved to
@@ -2213,6 +2263,7 @@ def derive(cfg: dict, secrets: dict) -> dict:
     opencode_url = opencode_servers(cfg)
     budget = ((cfg.get("assistant") or {}).get("spend_budget") or {})
     cfg["derived"] = {
+        "whisper_gpu_device": whisper_gpu_device(cfg),
         # What the household has decided it wants to spend, per trailing
         # window, in dollars. Derived rather than interpolated straight out of
         # the config because `interpolate` hard-fails on a key that is not
@@ -5706,6 +5757,9 @@ CONFIG_DEFAULTS = {
     "services.faster-whisper.device": "cuda",
     "services.faster-whisper.compute_type": "float16",
     "services.faster-whisper.model": "large-v3-turbo",
+    # The engine behind the speech-to-text port. whisper is what every config
+    # written before the setting had.
+    "services.faster-whisper.engine": "whisper",
     # Which card, when on cuda. `all` is what the compose file said before it
     # had a setting, so an upgrade changes nothing.
     "services.faster-whisper.gpu_device": "all",

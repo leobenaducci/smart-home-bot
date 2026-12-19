@@ -1,6 +1,8 @@
 services:
   whisper:
-    build: ./whisper
+    # Which engine answers: ./whisper (faster-whisper, CUDA image) or
+    # ./parakeet (NVIDIA Parakeet on the CPU). Same port, same /transcribe.
+    build: ./${STT_ENGINE:-whisper}
     container_name: faster-whisper
     restart: unless-stopped
     environment:

@@ -24,7 +24,7 @@ async def health():
     Reporting the model name makes a rebuild distinguishable from a container
     that never advanced -- the two look identical from outside otherwise.
     """
-    return {"status": "ok", "model": MODEL, "device": DEVICE}
+    return {"status": "ok", "model": MODEL, "device": DEVICE, "engine": "whisper"}
 
 
 @app.post("/transcribe")
