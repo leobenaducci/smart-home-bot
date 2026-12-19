@@ -356,8 +356,8 @@ class App:
 
     def _fix(self, scan: dict, by: str) -> dict | None:
         loc = self.locator.locate(scan, by=by)
-        if not loc.get("room"):
-            return None
+        if not loc.get("room") or loc.get("match") == "none":
+            return None             # resembles no room: not in the house, most likely
         at = finder.place(signature(scan), loc["room"], self.plans.docs(), self.anchors()) or {}
         return {**at, "room": loc["room"], "confidence": loc["confidence"], "at": time.time()}
 
