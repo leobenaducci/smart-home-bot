@@ -7905,8 +7905,9 @@ def _tenant_choice(cfg: dict, svc: str) -> str:
     conf = (cfg.get("services") or {}).get(svc) or {}
     if svc == "audio-cpp" and conf.get("gpu") is False:
         return "cpu"
-    if svc == "faster-whisper" and str(conf.get("device") or "cuda") == "cpu":
-        return "cpu"
+    if svc == "faster-whisper" and (str(conf.get("device") or "cuda") == "cpu"
+                                    or conf.get("engine") == "parakeet"):
+        return "cpu"            # parakeet is a CPU engine whatever `device` says
     dev = conf.get("gpu_device")
     return str(dev) if dev not in (None, "") else "all"
 
@@ -7920,6 +7921,11 @@ def _set_tenant(conf: dict, svc: str, pick: str) -> None:
         # outright (config/home-stack.example.yml says how).
         conf["device"], conf["compute_type"] = (("cpu", "float32") if pick == "cpu"
                                                 else ("cuda", "float16"))
+        # Parakeet only runs on the CPU, so a card picked for speech to text
+        # means whisper. Left alone, the pick was saved, never reached a
+        # container, and the selector jumped back to CPU.
+        if pick != "cpu":
+            conf["engine"] = "whisper"
     if pick != "cpu":
         conf["gpu_device"] = pick
 

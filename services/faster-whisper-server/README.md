@@ -115,3 +115,25 @@ already in use" conflict), then `docker compose up -d --build`.
 ├── docker-compose.yml
 └── Jenkinsfile
 ```
+
+## Two engines, one port
+
+`services.faster-whisper.engine` picks what answers on this port:
+
+- `whisper` (default): `whisper/`, faster-whisper on CUDA or the CPU, any
+  language, honours `language` and `initial_prompt`.
+- `parakeet`: `parakeet/`, NVIDIA Parakeet-TDT-0.6B-v3 through onnx-asr on the
+  CPU. A ~2.5 GB fp32 model, no card. 25 European languages; it detects the
+  language itself and ignores `language` and `initial_prompt`. Clips over 20 s
+  are split by Silero VAD, which is where `segments` and their times come from.
+
+Both answer `POST /transcribe` (`file`, optional `language`, `initial_prompt`)
+with `{language, text, segments: [{start, end, text}]}` and `GET /health`, so
+nothing that calls this port changes when the engine does.
+
+Measured 2026-12-19 on 150 Spanish FLEURS clips and 24 synthesized household
+commands: large-v3-turbo on a GPU and parakeet on eight CPU threads scored the
+same (3.39% and 7.14% WER) at about the same speed (0.044 vs 0.05 s of compute
+per second of audio). The int8 parakeet export returned empty text with
+onnxruntime 1.32, which is why fp32 is the default; see
+`parakeet/requirements.txt`.

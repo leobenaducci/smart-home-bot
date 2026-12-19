@@ -3568,7 +3568,7 @@ def _clean_transcript(text, drop_hallucinations=True):
     return t
 
 
-def _whisper_transcribe(fileobj, filename, mimetype, language=None):
+def _whisper_transcribe(fileobj, filename, mimetype, language=None, timeout=110):
     """POST an audio clip to the whisper server. Single place that call is made.
 
     Passes `language` (default WHISPER_LANGUAGE) and, if configured, an
@@ -3587,7 +3587,11 @@ def _whisper_transcribe(fileobj, filename, mimetype, language=None):
         WHISPER_URL,
         files={'file': (filename, fileobj, mimetype)},
         data=data,
-        timeout=30,
+        # A WhatsApp voice note can run for minutes, and a CPU engine
+        # (parakeet) takes ~0.09 s per second of a long one: 30 s cut a
+        # five-minute note off. Under the bridge's own 120 s. A caller whose
+        # client gives up sooner passes its own (see /chat/voice).
+        timeout=timeout,
     )
 
 
@@ -3718,8 +3722,11 @@ def chat_voice():
         if not f:
             return jsonify(error='no file'), 400
         try:
+            # Under the phone's own 45 s (AssistActivity's callTimeout): past
+            # it the app has already shown a failure, the person says it again,
+            # and a transcript saved here after that runs the command twice.
             r = _whisper_transcribe(f.stream, f.filename or 'audio.m4a', f.mimetype,
-                                    language=request.form.get('lang'))
+                                    language=request.form.get('lang'), timeout=40)
             text = _clean_transcript((r.json() or {}).get('text')) if r.ok else ''
         except Exception as e:
             return jsonify(error=str(e)), 502

@@ -598,6 +598,20 @@ services:
     # small is the CPU pairing -- large-v3-turbo on cpu is not wrong, only slow
     # enough that a voice turn stops feeling like a reply. base is faster still.
     model: small
+    # Which engine answers on this port, for every caller (voice panels, chat
+    # dictation, WhatsApp voice notes, the Studio):
+    #
+    #   whisper   faster-whisper with `model`/`device` above. Any language.
+    #   parakeet  NVIDIA Parakeet-TDT-0.6B-v3 on the CPU, ~2.5 GB of RAM and no
+    #             card. 25 European languages, Spanish and English among them;
+    #             it detects the language itself and cannot be told one.
+    #
+    # Measured on Spanish read speech: parakeet on eight CPU threads matched
+    # large-v3-turbo on a GPU (3.4% WER each) at about the same speed, and
+    # beats `small` on the CPU by a wide margin. On a house that speaks only
+    # European languages it is the better choice without a GPU and frees one
+    # with it.
+    engine: whisper
   home-voice:    # What Alfred speaks with, chosen on the admin page under "the house's
     # voice". `piper` is the gateway's own, baked into its image and always
     # available; `audiocpp` needs services.audio-cpp switched on.

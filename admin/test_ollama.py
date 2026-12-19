@@ -163,12 +163,22 @@ _g = {g["index"]: [t["owner"] for t in g["tenants"]] for g in A._gpus_with_tenan
 check("  audio on the CPU is on no card", not any("audio" in o for v in _g.values() for o in v), _g)
 check("  the choice reads back", A._tenant_choice(_cfg, "audio-cpp") == "cpu"
       and A._tenant_choice(_cfg, "home-cameras") == "0")
+check("  parakeet is on the CPU whatever `device` still says",
+      A._tenant_choice({"services": {"faster-whisper": {"device": "cuda", "gpu_device": "0",
+                                                        "engine": "parakeet"}}}, "faster-whisper") == "cpu")
 _w = {"device": "cuda", "gpu_device": "all"}
 A._set_tenant(_w, "faster-whisper", "cpu")
 check("  speech to text on the CPU: float32, not int8", _w["device"] == "cpu" and _w["compute_type"] == "float32", _w)
 A._set_tenant(_w, "faster-whisper", "0")
 check("  and back on a card: cuda, float16, that card",
-      _w == {"device": "cuda", "compute_type": "float16", "gpu_device": "0"}, _w)
+      _w == {"device": "cuda", "compute_type": "float16", "gpu_device": "0", "engine": "whisper"}, _w)
+_w = {"engine": "parakeet", "device": "cpu"}
+A._set_tenant(_w, "faster-whisper", "cpu")
+check("  the CPU keeps parakeet", _w["engine"] == "parakeet", _w)
+A._set_tenant(_w, "faster-whisper", "1")
+check("  a card picked under parakeet means whisper, and reads back as that card",
+      _w["engine"] == "whisper" and A._tenant_choice({"services": {"faster-whisper": _w}},
+                                                      "faster-whisper") == "1", _w)
 check("  a service on any card stays where the host saw it",
       "container audio-cpp" in [t["owner"] for g in A._gpus_with_tenants(
           {"services": {"audio-cpp": {"gpu": True, "gpu_device": "all"}}}) for t in g["tenants"]])

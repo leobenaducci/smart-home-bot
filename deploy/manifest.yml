@@ -1421,19 +1421,29 @@ services:
           # driver that is not a slow start, it is an import-time crash loop,
           # so this is a setting rather than something to discover from logs.
           WHISPER_DEVICE: "{services.faster-whisper.device}"
-          WHISPER_GPU_DEVICE: "{services.faster-whisper.gpu_device}"
+          # `void` under parakeet (CPU only): see whisper_gpu_device().
+          WHISPER_GPU_DEVICE: "{derived.whisper_gpu_device}"
           WHISPER_COMPUTE_TYPE: "{services.faster-whisper.compute_type}"
           WHISPER_MODEL: "{services.faster-whisper.model}"
+          # whisper (the model above, CUDA or CPU) or parakeet (NVIDIA
+          # Parakeet-TDT-0.6B-v3 on the CPU; device/model are then unused).
+          STT_ENGINE: "{services.faster-whisper.engine}"
         state:
           # Downloaded model weights: gigabytes, and re-fetched on first use.
           # Backing them up costs a lot and buys nothing.
           - { path: "{paths.state}/faster-whisper/hf_cache", mount: /cache/huggingface,
               env: WHISPER_CACHE_DIR, backup: skip }
         verify:
+          # Which engine answers, not merely that one does: both report it, and
+          # a rebuild that kept the old container is otherwise indistinguishable.
           - http: "http://127.0.0.1:{services.faster-whisper.port}/health"
-            status_only: "upstream image; /health is bare and the fallback is the root"
-            fallback_http: "http://127.0.0.1:{services.faster-whisper.port}/"
+            expect_json: { engine: "{services.faster-whisper.engine}" }
             timeout: 300     # model load on first boot
+          # Real speech in, words out. A model that loads and transcribes every
+          # clip as "" answers /health exactly like one that works.
+          - script: test/check.py
+            args: ["{services.faster-whisper.port}", "{services.faster-whisper.engine}"]
+            timeout: 330
 
   audio-cpp:
     description: One C++ runtime for speech to text and text to speech.

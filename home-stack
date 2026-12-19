@@ -155,13 +155,24 @@ status_lines() {
 #
 # Written into the config rather than passed to a deploy, because a deploy-time
 # override is invisible the next time somebody looks at why whisper is slow.
+# The config deploys read: the deployed copy once there is one, the checkout's
+# seed before that -- deploy.py's _config_path(), which this asks rather than
+# repeats. Editing the seed after the first deploy changes nothing a deploy does.
+config_file() {
+    HOME_STACK_QUIET=1 "$ROOT/.venv/bin/python" -c \
+        'import sys; sys.path.insert(0, "deploy"); import deploy; print(deploy.CONFIG)' 2>/dev/null \
+        || echo config/home-stack.yml
+}
+
 gpu_state() {
     have_config || { echo unknown; return; }
-    "$ROOT/.venv/bin/python" - config/home-stack.yml <<'GPU_PY' 2>/dev/null || echo unknown
+    "$ROOT/.venv/bin/python" - "$(config_file)" <<'GPU_PY' 2>/dev/null || echo unknown
 import sys, yaml
 cfg = yaml.safe_load(open(sys.argv[1])) or {}
 svc = cfg.get("services") or {}
-w = (svc.get("faster-whisper") or {}).get("device", "cuda")
+fw = svc.get("faster-whisper") or {}
+# Parakeet is a CPU engine whatever `device` says.
+w = "cpu" if fw.get("engine") == "parakeet" else fw.get("device", "cuda")
 c = (svc.get("home-cameras") or {}).get("gpu", True)
 print("on" if (w == "cuda" or c) else "off")
 GPU_PY
@@ -177,7 +188,9 @@ set_gpu() {
             printf '  ./home-stack gpu on    use the NVIDIA card\n'; return 0 ;;
         *) die "./home-stack gpu on|off" ;;
     esac
-    "$ROOT/.venv/bin/python" - config/home-stack.yml "$want" <<'SET_PY'
+    local stt cfg_file
+    cfg_file=$(config_file)
+    stt=$("$ROOT/.venv/bin/python" - "$cfg_file" "$want" <<'SET_PY'
 import sys
 from ruamel.yaml import YAML
 y = YAML(); y.preserve_quotes = True
@@ -186,7 +199,8 @@ cfg = y.load(open(path))
 svc = cfg.setdefault("services", {})
 w = svc.setdefault("faster-whisper", {})
 if want == "off":
-    w["device"], w["compute_type"] = "cpu", "int8"
+    # float32, as the admin page writes: int8 mis-heard the voice round trip.
+    w["device"], w["compute_type"] = "cpu", "float32"
     # large-v3-turbo on a CPU is not wrong, only slow enough that a voice turn
     # stops feeling like a reply.
     if w.get("model") in (None, "large-v3", "large-v3-turbo"):
@@ -197,14 +211,24 @@ else:
         w["model"] = "large-v3-turbo"
 svc.setdefault("home-cameras", {})["gpu"] = (want == "on")
 y.dump(cfg, open(path, "w"))
+# What speech to text will actually run, for the lines below. The engine is
+# the household's choice and this does not move it: Parakeet stays on the CPU.
+if w.get("engine") == "parakeet":
+    print("parakeet on the CPU (services.faster-whisper.engine; whisper's settings are kept for when it returns)")
+else:
+    print(f"whisper: {w['device']} / {w['compute_type']} / {w.get('model')}")
 SET_PY
+    ) || die "could not write $cfg_file"
+    printf '     in %s\n' "$cfg_file"
     if [ "$want" = "off" ]; then
         ok "everything set to run on the CPU"
-        printf '     whisper: cpu / int8 / small, camera wall: no GPU reservation\n'
+        printf '     speech to text: %s\n' "$stt"
+        printf '     camera wall: no GPU reservation\n'
         printf '     the TTS bench never needed a setting -- it is opt-in already\n'
     else
         ok "GPU use switched on"
-        printf '     whisper: cuda / float16 / large-v3-turbo, camera wall: reserved\n'
+        printf '     speech to text: %s\n' "$stt"
+        printf '     camera wall: reserved\n'
         printf '     this needs an NVIDIA driver on the machine that runs them\n'
     fi
     warn "saved, not applied -- ./home-stack deploy faster-whisper home-cameras"
