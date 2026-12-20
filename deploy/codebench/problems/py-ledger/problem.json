@@ -1,0 +1,11 @@
+{
+  "title": "A ledger that does not add up",
+  "language": "Python",
+  "kind": "fix",
+  "about": "A double-entry ledger across six modules with a written specification in README.md and bugs in most of them: rounding mode, minor units, floats, allocation, double rounding in conversion, per-currency balancing, idempotent posting, account containment and the report.",
+  "task": "The tests in this repository fail. README.md is the specification of this package: make the code under ledger/ do everything it says -- every rule in it, not only what the tests check. `python -m pytest -q` runs the tests. Do not edit anything under tests/ or README.md. Stop when the tests pass and the package follows README.md.",
+  "check": "python -m pytest -q -p no:cacheprovider",
+  "hidden": "python -m pytest -q -p no:cacheprovider tests/test_ledger_hidden.py",
+  "protected": ["tests/", "README.md"],
+  "timeout": 1500
+}

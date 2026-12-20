@@ -43,6 +43,10 @@
          tablet" is. Granted by a person in Settings, never at install; without
          it the app arrives as a notification to tap (DeviceCommands). -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Every calendar on the phone (each Google account, Outlook, Samsung's),
+         read so Alfred knows what is on and the widget can show it
+         (calendar/CalendarSync). Read only: no WRITE_CALENDAR. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -168,13 +172,17 @@
 
         <!-- The family chat, native and offline-first: its own launcher entry,
              with its own icon, so it can be opened when the chat page cannot
-             load and is not mistaken for a second copy of the app. -->
+             load and is not mistaken for a second copy of the app. Its own
+             task, as Casa has: sharing Alfred's put the chat under whatever
+             Alfred opened next, and Back from a page opened by the widget
+             landed in the family chat. -->
         <activity
             android:name=".family.FamilyActivity"
             android:exported="true"
             android:label="Familia Chat"
             android:icon="@mipmap/ic_family"
             android:roundIcon="@mipmap/ic_family"
+            android:taskAffinity="com.chat.app.family"
             android:windowSoftInputMode="adjustResize"
             android:launchMode="singleTop">
             <intent-filter>
@@ -182,6 +190,70 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Casa: the house's lights and devices, a card a room and a tile a
+             device, the everyday screen a lights app gives, on the house's
+             own device service. Its own launcher entry, like Familia Chat. -->
+        <activity
+            android:name=".casa.CasaActivity"
+            android:exported="true"
+            android:label="Casa"
+            android:icon="@mipmap/ic_casa"
+            android:roundIcon="@mipmap/ic_casa"
+            android:taskAffinity="com.chat.app.casa"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- The home-screen widget: one row of the app's doors. -->
+        <receiver
+            android:name=".widget.AlfredWidget"
+            android:label="${assistantName}"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/alfred_widget_info" />
+        </receiver>
+        <!-- The widget's +: a reminder or an event from a sentence, a
+             dictation or a photo. A sheet over whatever was on screen, in a
+             task of its own so it never brings Alfred's along. -->
+        <activity
+            android:name=".widget.QuickAddActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="com.chat.app.quickadd"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- "Recordatorio" in the share sheet: the same sheet, opened with what
+             was shared — a WhatsApp message or a stretch of a chat, one or more
+             screenshots, a voice note — for Alfred to make a reminder from.
+             An alias, so the sheet itself stays unexported and the widget's +
+             is unchanged. Beside "Alfred" (ShareActivity), which takes documents
+             into the chat; this one is only ever a reminder. -->
+        <activity-alias
+            android:name=".widget.ShareAsReminder"
+            android:targetActivity=".widget.QuickAddActivity"
+            android:exported="true"
+            android:label="Recordatorio"
+            android:icon="@mipmap/ic_launcher"
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="application/ogg" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity-alias>
         <!-- "Posponer 5 min" on a family message alert. -->
         <receiver
             android:name=".family.FamilyAlert$ActionReceiver"

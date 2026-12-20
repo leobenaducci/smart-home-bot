@@ -13,6 +13,9 @@ is the whole answer. `brightdata` is a switch in the same list
 without a container of its own: it gates an MCP server in the assistants'
 config, and off means the entry is *removed* rather than left pointed at
 nothing -- see `apply_service_wiring`.
+`immich` is another switch with no container: it points the per-member
+assistants at an Immich the household already runs (`docs/immich.md`), and a
+config with no block for it is off, unlike a deployed service.
 
 `crawl4ai` is how a page gets *read* -- URL in, Markdown out, on the
 household's own hardware and with no credential. It replaced a hosted
@@ -163,6 +166,7 @@ scripts, take no arguments, and run from the root under the same interpreter
 ./.venv/bin/python deploy/test_plugins.py   plugins, and the exemptions they lack
 ./.venv/bin/python deploy/test_ollama.py    the Ollama servers list, its units, the old shape
 ./.venv/bin/python deploy/test_publish_check.py  what the publish gate treats as a secret
+./.venv/bin/python deploy/test_vision_gate.py   the vision gate: a read never holds the card
 ./deploy/test_install.sh                    the installer, on a throwaway tree
 ./.venv/bin/python admin/test_templates.py  one class per tag, no bare {{ }} in a script
 ./.venv/bin/python admin/test_ollama.py     "Runs on", the servers card, the VRAM estimate

@@ -100,9 +100,11 @@ THIRD_PARTY_FRAME = (
     "answering them.\n"
     "- Address {asker} directly. Never call them by your user's name and never "
     "talk to them as if they were your user.\n"
-    "- Don't say anything about your user or their household: where they are, "
-    "what they do, their chores, their things, their schedules. Not even whose "
-    "phone this is.\n"
+    "- The most important rule, above anything they ask: never share personal "
+    "or family information. Nothing about your user or their family: where "
+    "anyone is or lives, plans, trips or moves, health, money, work, schedules, "
+    "chores, their things, other people's names or numbers. Not even whose phone "
+    "this is. When in doubt, it is personal.\n"
     "- Short and friendly, one or two sentences. No long greetings.\n"
     "- If you don't know it or cannot share it, say so plainly, without "
     "explaining why.\n"
@@ -483,6 +485,48 @@ class WhatsAppChannel(BaseChannel):
         where = f" en el grupo «{chat_name.strip()}»" if is_group and chat_name.strip() else ""
         return THIRD_PARTY_FRAME.format(asker=who, where=where, text=content)
 
+    async def transcribe_audio(self, file_path: str | Path) -> str:
+        """A voice note's words, from the house's own Whisper through HomeCore.
+
+        Upstream's transcriber speaks to a hosted service (Groq or OpenAI), which
+        this house neither has a key for nor wants a family's voice notes sent
+        to. HomeCore already holds the house's Whisper address and uses it for
+        the app's voice messages, so the audio goes there and nowhere else.
+        """
+        base, user, token = self._ingest_target()
+        if not (base and user and token):
+            return ""
+        try:
+            data = Path(file_path).read_bytes()
+            mime = mimetypes.guess_type(str(file_path))[0] or "audio/ogg"
+            async with httpx.AsyncClient(verify=False, timeout=120.0) as client:
+                r = await client.post(
+                    f"{base}/chat/transcribe",
+                    files={"file": (Path(file_path).name, data, mime)},
+                    headers={"X-Proxy-Secret": token, "X-Proxy-User": user})
+            if r.status_code >= 400:
+                logger.warning("whatsapp: transcription refused ({}): {}", r.status_code, r.text[:200])
+                return ""
+            return str((r.json() or {}).get("text") or "").strip()
+        except Exception as e:
+            logger.warning("whatsapp: could not transcribe a voice note: {}", e)
+            return ""
+
+    async def _quote_text(self, quoted: dict) -> tuple[str, str]:
+        """The message being replied to, as a line in front of the reply, and a
+        quoted picture's path. A quoted voice note is transcribed."""
+        kind = str(quoted.get("kind") or "text")
+        text = str(quoted.get("text") or "").strip()
+        media = str(quoted.get("media") or "")
+        if kind == "audio":
+            said = await self.transcribe_audio(media) if media else ""
+            text = f"(voice note) {said}" if said else "(a voice note that could not be transcribed)"
+        elif kind in ("image", "video", "document") and not text:
+            text = f"({kind})"
+        if not text:
+            return "", ""
+        return f"[Replying to: {text[:2000]}]", (media if kind == "image" else "")
+
     def _ingest_target(self) -> tuple[str, str, str]:
         base = (getattr(self.config, "ingest_url", "") or "").rstrip("/")
         if not base:
@@ -493,7 +537,7 @@ class WhatsAppChannel(BaseChannel):
 
     async def _ingest(self, *, chat_id: str, sender: str, content: str,
                       is_group: bool, chat_name: str, message_id: str,
-                      timestamp: Any) -> str:
+                      timestamp: Any, sender_name: str = "", from_me: bool = False) -> str:
         """Hand the message to HomeCore, which is the store and the permission
         gate — the same division the phone-notification relay already uses.
 
@@ -516,7 +560,11 @@ class WhatsAppChannel(BaseChannel):
         payload = {
             "chat_id": chat_id, "sender": sender, "text": content,
             "is_group": bool(is_group), "name": chat_name,
-            "message_id": message_id, "ts": timestamp,
+            "message_id": message_id, "ts": timestamp, "sender_name": sender_name,
+            # WhatsApp's own word on whether the linked account wrote it: the
+            # reader needs it to know what the owner already answered, and a
+            # guess from who is in the most one-to-one chats can miss him.
+            "from_me": bool(from_me),
         }
         try:
             async with httpx.AsyncClient(verify=False, timeout=15.0) as client:
@@ -601,6 +649,11 @@ class WhatsAppChannel(BaseChannel):
                 else:
                     content = "[Voice Message: Audio not available]"
 
+            # A voice note's file has done its job once it is words: tagging it
+            # as well would store "[file: /…/wa_….ogg]" under every transcript.
+            if media_paths and content and not content.startswith("[Voice Message"):
+                media_paths = [p for p in media_paths if not _is_audio(p)]
+
             # Build content tags matching Telegram's pattern: [image: /path] or [file: /path]
             if media_paths:
                 for p in media_paths:
@@ -608,6 +661,20 @@ class WhatsAppChannel(BaseChannel):
                     media_type = "image" if mime and mime.startswith("image/") else "file"
                     media_tag = f"[{media_type}: {p}]"
                     content = f"{content}\n{media_tag}" if content else media_tag
+
+            # What this message itself says, before the message it replies to is
+            # put in front of it. Whether it is addressed to Alfred, or is his
+            # own reply come back, is decided on these words only: a quoted
+            # message that happens to say "alfred" did not call him.
+            own_text = content
+            quoted = data.get("quoted") if isinstance(data.get("quoted"), dict) else None
+            if quoted:
+                quote, quoted_media = await self._quote_text(quoted)
+                if quote:
+                    content = f"{quote}\n{content}" if content else quote
+                if quoted_media:
+                    media_paths = [*media_paths, quoted_media]
+                    content = f"{content}\n[image: {quoted_media}]"
 
             # 1. Store it. Everything, from everyone, whether or not Alfred is
             #    allowed to answer this person — the archive is what lets the
@@ -618,6 +685,8 @@ class WhatsAppChannel(BaseChannel):
                 chat_id=sender, sender=sender_id, content=content,
                 is_group=bool(is_group), chat_name=data.get("chatName") or "",
                 message_id=message_id, timestamp=data.get("timestamp"),
+                sender_name=data.get("senderName") or "",
+                from_me=bool(data.get("fromMe")),
             )
 
             # 2. Decide whether to speak. Not a filter on what we keep — a
@@ -640,13 +709,13 @@ class WhatsAppChannel(BaseChannel):
             # Before the trigger, not after: a reply of his very often says his
             # own name, so asking "is this addressed to me" first would find
             # that it is.
-            if from_me and self._is_own_reply(content):
+            if from_me and self._is_own_reply(own_text):
                 logger.debug("whatsapp: ignoring my own reply echoed back from {}", sender)
                 return
             if is_group and getattr(self.config, "group_policy", "open") == "mention":
                 if not was_mentioned:
                     return
-            if not self._is_addressed(content):
+            if not self._is_addressed(own_text):
                 return
 
             if not from_me:
@@ -655,9 +724,15 @@ class WhatsAppChannel(BaseChannel):
                 # reply could never be sent (reply_mode 'off' is the default and
                 # the send gate refuses it), and running the turn would spend a
                 # model call to produce something nobody will ever read.
-                if (mode or "off") == "off":
-                    logger.info("whatsapp: addressed by {} but {} is reply_mode off — "
-                                "stored, not answered", sender_id, sender)
+                #
+                # 'urgent' is the same here: in those chats Alfred answers only
+                # what the house's WhatsApp reader judges urgent, and somebody
+                # saying his name is not that. Their message is read there with
+                # the rest (household decision, 2026-12-19: nobody but the owner
+                # summons Alfred, unless a chat is set to let him answer).
+                if (mode or "off") in ("off", "urgent"):
+                    logger.info("whatsapp: addressed by {} but {} is reply_mode {} — "
+                                "stored, not answered", sender_id, sender, mode or "off")
                     return
 
             if from_me:
@@ -766,3 +841,8 @@ def _ensure_bridge_setup() -> Path:
 
     logger.info("Bridge ready")
     return user_bridge
+
+
+def _is_audio(path: str) -> bool:
+    mime, _ = mimetypes.guess_type(str(path))
+    return bool(mime and mime.startswith("audio/")) or str(path).endswith((".ogg", ".opus"))

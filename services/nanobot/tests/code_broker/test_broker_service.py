@@ -314,7 +314,7 @@ async def test_the_instructions_say_the_shell_cannot_reach_a_remote(client):
     assert "credenciales" in text
     # And what to use instead, which is the half that makes it actionable.
     assert "checkout" in text
-    for action in ("branch", "commit", "push", "pull"):
+    for action in ("branch", "switch", "commit", "push", "pull"):
         assert action in text, f"{action} is a verb now; the instructions must say so"
 
 
@@ -361,13 +361,13 @@ async def test_the_python_guide_reads_the_variables_exec_is_allowed(client):
 # and `commit` has a fourth: the protected paths are the registry's answer, not
 # the agent's, so they have to come from there on every call.
 
-@pytest.mark.parametrize("verb", ["branch", "commit", "push", "pull"])
+@pytest.mark.parametrize("verb", ["branch", "switch", "commit", "push", "pull"])
 @pytest.mark.asyncio
 async def test_a_git_verb_without_a_token_is_refused(client, verb):
     assert (await client.post(f"/v1/projects/demo/{verb}")).status == 401
 
 
-@pytest.mark.parametrize("verb", ["branch", "commit", "push", "pull"])
+@pytest.mark.parametrize("verb", ["branch", "switch", "commit", "push", "pull"])
 @pytest.mark.asyncio
 async def test_a_git_verb_on_a_project_you_cannot_see_is_a_404(client, verb):
     resp = await client.post(f"/v1/projects/demo/{verb}", headers=_as(MEMBER_B),

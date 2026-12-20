@@ -8,11 +8,16 @@ stdin is the job, read whole before anything else runs:
     {"problem": "cpp-lru", "task": "...", "check": "make -s test",
      "hidden": "<command>", "hidden_files": {"tests/x.cpp": "..."},
      "protected": ["tests/", "Makefile"], "base_url": "http://server:8080/v1",
-     "model": "bench", "context": 32768, "timeout": 900}
+     "model": "bench", "context": 32768, "timeout": 900, "thinking": "high",
+     "omp": {"models.yml": "…", "config.yml": "…", "persona.md": "…"}}
+
+`omp` is the Programmer's own harness configuration, written by the deployer's
+functions (admin/codebench.py, `omp_files`): this file renders none of it. An
+`api_key`, when the server wants one, is handed to omp in its environment.
 
 The problem's starting files are in the image (/bench/problems/<id>/start);
 the hidden tests are only ever in this process's memory until grading, after
-opencode has exited -- the model can read the whole filesystem.
+omp has exited -- the model can read the whole filesystem.
 
 stdout is one JSON object per line, for admin/codebench.py to relay:
 
@@ -29,16 +34,20 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 PROBLEMS = Path(os.environ.get("CODEBENCH_PROBLEMS", "/bench/problems"))
 WORK = Path(os.environ.get("CODEBENCH_WORK", "/home/bench/work"))
-OPENCODE = os.environ.get("CODEBENCH_OPENCODE", "opencode")
+OMP = os.environ.get("CODEBENCH_OMP", "omp")
+# What omp-serve gives a Programmer turn (deploy/host/omp-serve.py, TOOLS).
+TOOLS = "read,bash,edit,write,grep,glob,todo"
 CHECK_TIMEOUT = 300
 MAX_STEPS = 400
 CLIP = 600
@@ -71,28 +80,39 @@ def make_repo(start: Path, repo: Path) -> None:
     git(repo, "-c", "user.email=bench@example.org", "-c", "user.name=bench", "commit", "-qm", "start")
 
 
-def opencode_config(base_url: str, model: str, context: int) -> dict:
-    return {
-        "$schema": "https://opencode.ai/config.json",
-        "provider": {"bench": {"npm": "@ai-sdk/openai-compatible", "name": "bench",
-                               "options": {"baseURL": base_url},
-                               "models": {model: {"name": model, "tool_call": True,
-                                                  "limit": {"context": context, "output": OUTPUT_LIMIT}}}}},
-        # Nothing outside the repository, and nothing from the web: the
-        # answer has to come from the model.
-        "permission": {"external_directory": {"*": "deny"}, "webfetch": "deny"},
-        "autoupdate": False,
-        "share": "disabled",
-        "mcp": {},
-    }
+def omp_command(job: dict, repo: Path, agent: Path) -> list[str]:
+    """One print-mode run, with the flags a Programmer turn has (omp-serve.py):
+    no skills, extensions or LSP, the persona appended, the same tools. No
+    guard: it fences a household's files, and there are none in here."""
+    cmd = [OMP, "-p", "--mode", "json", "--no-title", "--no-skills", "--no-extensions", "--no-lsp",
+           "--no-session", "--thinking", str(job.get("thinking") or "off"), "--tools", TOOLS,
+           "--model", f"bench/{job['model']}", "--cwd", str(repo)]
+    if (agent / "persona.md").is_file():
+        cmd += ["--append-system-prompt", str(agent / "persona.md")]
+    return [*cmd, job["task"]]
 
 
-# -- reading opencode's events -------------------------------------------------
+# -- reading omp's events ------------------------------------------------------
+# Stream plumbing: the whole of each is in `message_end` and `tool_execution_end`.
+_QUIET = {"session", "agent_start", "agent_end", "turn_end", "message_start", "message_update",
+          "tool_execution_update", "tool_stream_update"}
+
+
+def _text(result) -> str:
+    """A tool result's text, whatever shape omp gave it."""
+    if isinstance(result, dict):
+        parts = result.get("content")
+        if isinstance(parts, list):
+            return "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
+        return "" if parts is None else str(parts)
+    return "" if result is None else str(result)
+
+
 class Events:
-    """opencode's `--format json` stream, folded into steps and totals.
+    """omp's `--mode json` stream, folded into steps and totals.
 
     Read defensively: an event this does not know is counted, not fatal, so a
-    newer opencode degrades the report rather than the run."""
+    newer omp degrades the report rather than the run."""
 
     def __init__(self, t0: float):
         self.t0 = t0
@@ -106,66 +126,65 @@ class Events:
         self.final_text = ""
         self.stopped = False
         self.cut_off = 0           # replies that ended at the output limit
+        self.pending: dict[str, tuple[float, dict]] = {}   # tool call -> (started, args)
 
-    def feed(self, line: str) -> dict | None:
-        """One line of output; the step it made, if any."""
+    def feed(self, line: str) -> list[dict]:
+        """One line of output; the steps it made (a reply can hold several)."""
         try:
             ev = json.loads(line)
         except ValueError:
-            return None
+            return []
         if not isinstance(ev, dict):
-            return None
+            return []
         kind = str(ev.get("type") or "")
-        part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
         at = round(time.time() - self.t0, 1)
-        step = None
-        if kind == "step_start":
+        made: list[dict] = []
+        if kind == "turn_start":
             self.turns += 1
-        elif kind == "step_finish":
-            tok = part.get("tokens") or {}
-            for k in ("input", "output", "reasoning"):
-                self.tokens[k] += int(tok.get(k) or 0)
-            self.tokens["cache_read"] += int((tok.get("cache") or {}).get("read") or 0)
-            # A reply that ran out of tokens: opencode ends the turn there,
-            # which otherwise reads as the model simply stopping.
-            if str(part.get("reason") or "").lower() in ("length", "max_tokens", "max-tokens"):
-                self.cut_off += 1
-                step = {"at": at, "kind": "error",
-                        "text": f"the reply reached the output limit ({OUTPUT_LIMIT} tokens) and was cut off"}
-        elif kind == "tool_use" or part.get("type") == "tool":
-            state = part.get("state") or {}
-            status = str(state.get("status") or "")
+        elif kind == "tool_execution_start":
+            self.pending[str(ev.get("toolCallId"))] = (time.time(), ev.get("args") or {})
+        elif kind == "tool_execution_end":
+            began, args = self.pending.pop(str(ev.get("toolCallId")), (None, {}))
+            failed = bool(ev.get("isError"))
             self.tools += 1
-            if status == "error":
-                self.tool_errors += 1
-            timing = state.get("time") or {}
-            took = None
-            if timing.get("start") and timing.get("end"):
-                took = round((timing["end"] - timing["start"]) / 1000, 1)
-            step = {"at": at, "kind": "tool", "tool": str(part.get("tool") or "?"),
-                    "title": clip(state.get("title") or "", 200), "status": status,
-                    "input": clip(state.get("input") or ""),
-                    "output": clip(state.get("output") or state.get("error") or ""), "seconds": took}
-        elif kind == "text":
-            text = str(part.get("text") or "").strip()
-            if text:
-                self.final_text = text
-                step = {"at": at, "kind": "text", "text": clip(text, 1500)}
-        elif kind == "reasoning":
-            text = str(part.get("text") or "").strip()
-            if text:
-                step = {"at": at, "kind": "thinking", "text": clip(text, 800)}
-        elif kind == "error":
-            err = ev.get("error") or part
-            msg = clip((err.get("data") or {}).get("message") or err.get("name") or err
-                       if isinstance(err, dict) else err, 400)
-            self.errors.append(msg)
-            step = {"at": at, "kind": "error", "text": msg}
-        else:
+            self.tool_errors += int(failed)
+            title = (args.get("command") or args.get("path") or args.get("pattern") or ""
+                     ) if isinstance(args, dict) else ""
+            made.append({"at": at, "kind": "tool", "tool": str(ev.get("toolName") or "?"),
+                         "title": clip(title, 200), "status": "error" if failed else "completed",
+                         "input": clip(args or ""), "output": clip(_text(ev.get("result"))),
+                         "seconds": round(time.time() - began, 1) if began else None})
+        elif kind == "message_end":
+            msg = ev.get("message") or {}
+            if msg.get("role") != "assistant":
+                return []
+            use = msg.get("usage") or {}
+            for ours, theirs in (("input", "input"), ("output", "output"),
+                                 ("reasoning", "reasoningTokens"), ("cache_read", "cacheRead")):
+                self.tokens[ours] += int(use.get(theirs) or 0)
+            for part in msg.get("content") or []:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "thinking" and str(part.get("thinking") or "").strip():
+                    made.append({"at": at, "kind": "thinking", "text": clip(part["thinking"].strip(), 800)})
+                elif part.get("type") == "text" and str(part.get("text") or "").strip():
+                    self.final_text = part["text"].strip()
+                    made.append({"at": at, "kind": "text", "text": clip(self.final_text, 1500)})
+            reason = str(msg.get("stopReason") or "").lower()
+            # A reply that ran out of tokens otherwise reads as the model
+            # simply stopping.
+            if reason in ("length", "max_tokens"):
+                self.cut_off += 1
+                made.append({"at": at, "kind": "error",
+                             "text": f"the reply reached the output limit ({OUTPUT_LIMIT} tokens) and was cut off"})
+            elif reason == "error":
+                said = clip(msg.get("errorMessage") or "the model failed", 400)
+                self.errors.append(said)
+                made.append({"at": at, "kind": "error", "text": said})
+        elif kind not in _QUIET:
             self.unknown[kind] = self.unknown.get(kind, 0) + 1
-        if step and len(self.steps) < MAX_STEPS:
-            self.steps.append(step)
-        return step
+        self.steps.extend(made[: max(0, MAX_STEPS - len(self.steps))])
+        return made
 
 
 # -- grading -------------------------------------------------------------------
@@ -217,22 +236,23 @@ def attempt(job: dict) -> dict:
     shutil.rmtree(repo, ignore_errors=True)
     WORK.mkdir(parents=True, exist_ok=True)
     make_repo(start, repo)
-    cfg = Path.home() / ".config" / "opencode-bench.json"
-    cfg.parent.mkdir(parents=True, exist_ok=True)
-    cfg.write_text(json.dumps(opencode_config(job["base_url"], job["model"], int(job["context"]))))
-    env = {**os.environ, "OPENCODE_CONFIG": str(cfg), "OPENCODE_DISABLE_AUTOUPDATE": "1",
-           "OPENCODE_DISABLE_LSP_DOWNLOAD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
-    log = WORK / "opencode.log"
+    agent = Path.home() / ".omp-bench"
+    shutil.rmtree(agent, ignore_errors=True)
+    agent.mkdir(parents=True)
+    for name in ("models.yml", "config.yml", "persona.md"):
+        (agent / name).write_text(str((job.get("omp") or {}).get(name) or ""), encoding="utf-8")
+    env = {**os.environ, "PI_CODING_AGENT_DIR": str(agent), "PYTHONDONTWRITEBYTECODE": "1",
+           # The name models.yml gives the key by; any word where none is asked.
+           "PROGRAMMER_LOCAL_API_KEY": str(job.get("api_key") or "none")}
+    log = WORK / "omp.log"
     t0 = time.time()
     events = Events(t0)
     emit({"ev": "started", "problem": pid})
     timed_out = False
     with open(log, "w") as err:
-        proc = subprocess.Popen(
-            [OPENCODE, "run", "--pure", "--thinking", "--dir", str(repo), "-m", f"bench/{job['model']}",
-             "--format", "json", "--print-logs", "--log-level", "WARN", "--auto", job["task"]],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err, text=True,
-            env=env, start_new_session=True)
+        proc = subprocess.Popen(omp_command(job, repo, agent), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=err, text=True, cwd=repo,
+                                env=env, start_new_session=True)
         deadline = t0 + int(job.get("timeout") or 900)
 
         def kill(*_):
@@ -242,31 +262,41 @@ def attempt(job: dict) -> dict:
                 pass
 
         # A stop from the admin page is a SIGTERM to this process (docker
-        # stop): end opencode and still report what happened so far.
+        # stop): end omp and still report what happened so far.
         def stop(*_):
             events.stopped = True
             kill()
 
         signal.signal(signal.SIGTERM, stop)
-        import selectors
-        sel = selectors.DefaultSelector()
-        sel.register(proc.stdout, selectors.EVENT_READ)
+        # Read on a thread of its own: omp writes many lines at once, and
+        # waiting on the pipe's file descriptor misses the ones already
+        # buffered -- the last of them would be lost when the process ends.
+        lines: queue.Queue = queue.Queue()
+
+        def read():
+            for line in proc.stdout:
+                lines.put(line)
+            lines.put(None)
+
+        threading.Thread(target=read, daemon=True).start()
         while True:
             if time.time() > deadline:
                 timed_out = True
                 kill()
                 break
-            if not sel.select(timeout=1):
+            try:
+                line = lines.get(timeout=1)
+            except queue.Empty:
+                # Something omp started may still hold the pipe after it ended.
                 if proc.poll() is not None:
                     break
                 continue
-            line = proc.stdout.readline()
-            if not line:
+            if line is None:
                 break
-            step = events.feed(line)
-            if step:
+            for step in events.feed(line):
                 emit({"ev": "step", **step})
         proc.wait()
+        kill()                      # anything it left running in its group
     seconds = round(time.time() - t0, 1)
     try:
         log_tail = log.read_text(errors="replace")[-3000:]
@@ -296,7 +326,7 @@ def stable_layout() -> None:
     lost cpp-lru that way on 2026-12-03, Haiku its cpp-expr run.
 
     The personality bit is inherited by every child, so setting it here and
-    re-executing covers opencode, every shell it starts and the grading. Docker's
+    re-executing covers omp, every shell it starts and the grading. Docker's
     default seccomp profile refuses this value; admin/codebench.py starts the
     sandbox with seccomp.json, which is that profile plus this one value. Under
     any other profile the call fails and the run goes on as before."""

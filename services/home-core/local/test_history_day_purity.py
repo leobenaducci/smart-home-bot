@@ -105,7 +105,7 @@ check("a millisecond before it does not", A.load_user_history(USER1, DAY) == [])
 print("\nand the legacy file is never read again")
 # This is the whole bug: the fallback handed July to append_user_history, which
 # saved it as today, and every day copied it to the next.
-legacy = A._legacy_history_path(USER1)
+legacy = os.path.join(A.HISTORY_DIR, f"{USER1}.json")
 os.makedirs(os.path.dirname(legacy), exist_ok=True)
 with open(legacy, "w", encoding="utf-8") as f:
     json.dump([{"role": "user", "text": "del archivo viejo", "ts": JULY}], f)
@@ -133,7 +133,7 @@ old_day = (TODAY - timedelta(days=27)).isoformat()
 newer_day = (TODAY - timedelta(days=2)).isoformat()
 write_day(newer_day, [{"role": "user", "text": "el archivo de ese día manda",
                        "ts": A._day_floor_ms(newer_day) + 1000}])
-with open(A._legacy_history_path(USER1), "w", encoding="utf-8") as f:
+with open(os.path.join(A.HISTORY_DIR, f"{USER1}.json"), "w", encoding="utf-8") as f:
     json.dump([
         {"role": "user", "text": "de julio", "ts": JULY + 1000},
         {"role": "bot", "text": "también", "ts": JULY + 2000},
@@ -152,8 +152,8 @@ check("a day that already had a file is untouched",
       [m["text"] for m in A.load_user_history(USER1, newer_day)] == ["el archivo de ese día manda"],
       A.load_user_history(USER1, newer_day))
 check("nothing is deleted, only renamed aside",
-      not os.path.exists(A._legacy_history_path(USER1))
-      and os.path.exists(A._legacy_history_path(USER1) + ".migrated"))
+      not os.path.exists(os.path.join(A.HISTORY_DIR, f"{USER1}.json"))
+      and os.path.exists(os.path.join(A.HISTORY_DIR, f"{USER1}.json") + ".migrated"))
 check("and running it again does nothing", A.migrate_legacy_history() == 0)
 
 print()

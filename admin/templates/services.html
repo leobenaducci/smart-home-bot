@@ -63,6 +63,29 @@
 </div>
 </form>
 
+{# Things the household already runs that the assistants can use. Nothing is
+   installed: on gives each person's assistant the address and the skill, and
+   each person pastes their own key on their page. #}
+<div class="card">
+  <h2>{{ t('admin.services.connected_heading') }}</h2>
+  <p class="intro">{{ t('admin.services.connected_intro') }}</p>
+  <form method="post" class="stack">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="immich">
+    <label class="check-row">
+      <input type="checkbox" name="enabled" {% if immich.enabled %}checked{% endif %}>
+      <span><strong>Immich</strong> — {{ t('admin.services.immich_desc') }}</span>
+    </label>
+    <div class="field">
+      <label for="immich-url">{{ t('admin.services.immich_url') }}</label>
+      <input type="text" id="immich-url" name="url" class="mono"
+             value="{{ immich.url or '' }}" placeholder="http://photos.example:2283">
+      <p class="help">{{ t('admin.services.immich_help') }}</p>
+    </div>
+    <p><button type="submit">{{ t('common.save') }}</button></p>
+  </form>
+</div>
+
 {# The household's own service definitions. A plugin is a directory outside
    this package with a plugin.yml in it, using the manifest's own schema -- so
    what it declares is deployed, verified and backed up like anything shipped.

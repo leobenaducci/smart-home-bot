@@ -1,5 +1,9 @@
-:root { --bg:#f6f5f2; --fg:#1d1d1b; --muted:#6b6a66; --card:#fff; --line:#e3e1dc; --accent:#2f6fde; --warn:#b4572b; }
-@media (prefers-color-scheme: dark) { :root { --bg:#151514; --fg:#ecebe8; --muted:#9a9893; --card:#1f1f1d; --line:#33322f; --accent:#7aa5ff; --warn:#e08a5f; } }
+:root { --bg:#f6f5f2; --fg:#1d1d1b; --muted:#6b6a66; --card:#fff; --line:#e3e1dc; --accent:#2f6fde; --warn:#b4572b; color-scheme:light; }
+/* Dark follows the phone unless the page's own switch (☾ in the header,
+   app.js) chose one: the Alfred app's WebView reports light whatever the
+   phone is set to, so the switch is how the page gets dark there. */
+:root[data-theme=dark] { --bg:#151514; --fg:#ecebe8; --muted:#9a9893; --card:#1f1f1d; --line:#33322f; --accent:#7aa5ff; --warn:#e08a5f; color-scheme:dark; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --bg:#151514; --fg:#ecebe8; --muted:#9a9893; --card:#1f1f1d; --line:#33322f; --accent:#7aa5ff; --warn:#e08a5f; color-scheme:dark; } }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui, sans-serif; }
 header { display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); }
@@ -57,11 +61,24 @@ select.merge { font:inherit; font-size:13px; max-width:11em; padding:3px 4px; bo
   font-size:18px; line-height:34px; text-align:center; pointer-events:auto; touch-action:none;
   background:var(--card); border:2px solid var(--line); box-shadow:0 1px 3px rgba(0,0,0,.25); cursor:pointer; }
 .marker.on { background:#f3c94a; border-color:#d9ad2b; box-shadow:0 0 12px 3px rgba(243,201,74,.7); }
-.marker.missing { opacity:.45; }
+/* No colour of its own: the page's card and ink, so it is black on white in
+   light mode and light on dark in dark mode, and still nothing else on the
+   plan looks like it. */
+.marker.missing { background:var(--card); color:var(--fg); border:2px dashed var(--fg); box-shadow:none; filter:grayscale(1); }
+.marker.missing .missing-glyph { display:block; margin:5px; }
+.marker.missing .missing-glyph .halo { stroke:var(--card); }
+.row.missing .icon { color:var(--fg); }
+.row.missing .icon .missing-glyph { display:block; margin:0 auto; }
+.row.missing .icon .missing-glyph .halo { stroke:var(--card); }
 .marker .label { position:absolute; top:36px; left:50%; transform:translateX(-50%); white-space:nowrap;
   font-size:11px; line-height:1.2; padding:1px 5px; border-radius:6px; background:var(--card); color:var(--fg);
   border:1px solid var(--line); display:none; pointer-events:none; }
 .marker:hover .label, .editing .marker .label { display:block; }
+/* A device's reading (temperature, humidity) sits above the marker, always
+   visible; the name keeps the space below for hover. */
+.marker .reading { position:absolute; bottom:36px; left:50%; transform:translateX(-50%); white-space:nowrap;
+  font-size:11px; line-height:1.2; padding:1px 5px; border-radius:6px; background:var(--card); color:var(--fg);
+  border:1px solid var(--line); pointer-events:none; font-variant-numeric:tabular-nums; }
 .editing .marker { cursor:move; }
 .marker.ghost { position:fixed; z-index:10; pointer-events:none; opacity:.85; }
 .fit { position:absolute; right:8px; bottom:8px; }
@@ -88,7 +105,7 @@ g.sketch .room.sel { fill:rgba(47,111,222,.22); stroke:var(--accent); }
 g.sketch .edge { stroke:var(--accent); opacity:.45; stroke-linecap:butt; cursor:move; }
 g.sketch .edge.v { cursor:ew-resize; }
 g.sketch .edge.h { cursor:ns-resize; }
-g.sketch .vertex { fill:#fff; stroke:var(--accent); stroke-width:.04; cursor:grab; }
+g.sketch .vertex { fill:var(--card); stroke:var(--accent); stroke-width:.04; cursor:grab; }
 g.sketch .vertex.on { fill:var(--accent); }
 g.sketch .name { fill:var(--fg); pointer-events:none; user-select:none; }
 g.sketch .ref { fill:#999; opacity:.7; pointer-events:none; }
@@ -164,3 +181,40 @@ g.sketch .end { fill:var(--accent); cursor:grab; }
 .marker.lost { background:var(--accent); border-color:var(--card); font-size:18px; pointer-events:none; z-index:3; }
 .marker.lost .label { display:block; font-weight:700; }
 .marker.lost.rough { opacity:.75; }
+
+/* -- the Rooms page: a card a room, a tile a device (roomlist.js) ---------- */
+.room-cards { display:grid; gap:12px; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); align-items:start; }
+.room-card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:10px 12px 12px; }
+.room-card.unplaced h2 { color:var(--muted); font-style:italic; }
+.room-card-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px; }
+.room-card-head h2 { margin:0; font-size:1.05rem; }
+.room-reading { color:var(--muted); font-size:.9rem; font-variant-numeric:tabular-nums; }
+.room-card-head .power { margin-left:auto; }
+.tiles { display:grid; gap:8px; grid-template-columns:repeat(auto-fill, minmax(92px, 1fr)); }
+.tile { display:flex; flex-direction:column; align-items:flex-start; gap:2px; text-align:left;
+  padding:8px; border-radius:12px; border:1px solid var(--line); background:var(--bg); color:var(--fg);
+  min-height:84px; font:inherit; }
+button.tile { cursor:pointer; }
+.tile.still { opacity:.9; }
+.tile.on { background:#f3c94a; border-color:#d9ad2b; color:#1d1d1b; }
+.tile.missing { border-style:dashed; color:var(--fg); }
+.tile.missing .missing-glyph { display:block; }
+.tile.missing .missing-glyph .halo { stroke:var(--bg); }
+.tile-icon { font-size:22px; line-height:26px; }
+.tile-name { font-size:.85rem; font-weight:600; overflow:hidden; text-overflow:ellipsis; display:-webkit-box;
+  -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+.tile-state { font-size:.78rem; color:var(--muted); font-variant-numeric:tabular-nums; }
+.tile.on .tile-state { color:#4a3d0f; }
+
+/* The theme switch in the header */
+.theme-btn { font-size:16px; padding:2px 8px; border-radius:99px; }
+/* A lit tile and marker keep their yellow in the dark, a shade lower so it
+   does not glare. */
+:root[data-theme=dark] .tile.on, :root[data-theme=dark] .marker.on, :root[data-theme=dark] button.power.on { filter:brightness(.9); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) .tile.on, :root:not([data-theme=light]) .marker.on,
+  :root:not([data-theme=light]) button.power.on { filter:brightness(.9); } }
+
+/* Inside the app's Casa screen (?embed=1): Casa has the header and the switch
+   between rooms and plan, so the page keeps only what is under them. */
+:root[data-embed] header, :root[data-embed] .page-tabs { display:none; }
+:root[data-embed] #plan-stage { height:calc(100vh - 140px); }

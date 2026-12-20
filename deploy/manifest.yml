@@ -133,6 +133,8 @@ services:
           # each member's omp-serve when it is omp (docs/opencode-programmer.md).
           PROGRAMMER_LOCAL_HARNESS: "{derived.programmer_local_harness}"
           OMP_SERVERS: "{derived.omp_servers}"
+          PROGRAMMER_CLOUD_OMP_MODEL: "{derived.programmer_cloud_omp_model}"
+          PROGRAMMER_OMP_ONLY: "{derived.programmer_omp_only}"
           # The host side of the dashboard mount, and the same path
           # `portal_dashboard:` above writes. The compose file carried a
           # default for it and nothing exported it, so the two agreed only on
@@ -179,6 +181,10 @@ services:
           CHAT_TITLE_MODEL: "{derived.title_model}"
           CHAT_TITLE_URL: "{derived.title_url}"
           CHAT_TITLE_KEY: "{derived.title_key}"
+          # "1" when the notifications role is local: Alfred judges every
+          # notification, with no rule-word filter in front (deploy.py).
+          NOTIF_JUDGE_ALL: "{derived.notif_judge_all}"
+          CHAT_TITLE_LOCAL: "{derived.title_local}"
           HOMECORE_PUBLIC_URL: "https://{dns.portal}:{services.home-core.port}"
           # What the household budgets per trailing window, in dollars, for the
           # /stats page to draw spend against. Empty means no ceiling, which is
@@ -252,6 +258,9 @@ services:
           # already in the backup inventory and already covered by
           # guard_state_paths(); a second declaration would be one more thing
           # to keep in docs/backups.md for no gain.
+          # The private chat's history is here (`<login>/private/`) and is
+          # backed up like the rest: off-site copies are encrypted before they
+          # leave, which the household accepted for it (docs/private-space.md).
           - { path: "{paths.state}/home-core/history", mount: /app/history,
               env: HOMECORE_HISTORY_DIR, renamed_from: "{paths.state}/home-web/history" }
           - { path: "{paths.state}/home-core/certs", mount: /certs,
@@ -647,6 +656,12 @@ services:
           # container is not deployed, and nanobot dials whatever is listed.
           crawl4ai:
             disable_mcp: [crawl4ai]
+          # Each person's own photo library, in an Immich the household runs
+          # itself -- never installed by this stack. Off unless switched on:
+          # a config with no `services.immich` block has no Immich.
+          immich:
+            disable_skills: [immich]
+            enabled_default: false
           # The Studio skill only where there is a Studio. Off, its name and
           # description would still enter every prompt, and every "make me a
           # song" would end in the portal's "not configured".
@@ -712,6 +727,9 @@ services:
           # skips a row whose rewrite target is absent.
           TASKS_API_URL: "https://{dns.portal}:{services.home-core.port}/tasks/api"
           PAPERLESS_URL: "http://{dns.paperless}:{services.home-paperless.port}"
+          # An Immich the household already runs (`services.immich`). Empty
+          # when that is off; the skill is disabled then too (below).
+          IMMICH_URL: "{derived.immich_url}"
           # The camera wall's API. Nothing carried this address, so the
           # camera-feed skill and the exec guard both fell back to a host
           # written into their own source -- and to :5000, the port *inside*
@@ -780,6 +798,9 @@ services:
           OPENAI_COMPATIBLE_API_KEY: "{derived.openai_compatible_api_key}"
           # Everyday Alfred's local model (cloud.everyday_local), the key it asks for.
           EVERYDAY_LOCAL_API_KEY: "{derived.everyday_local_api_key}"
+          # The Programmer's local model, when a role is lent it
+          # (`programmer-local:`); `disabled` otherwise.
+          PROGRAMMER_LOCAL_API_KEY: "{derived.programmer_local_api_key}"
           # A serving engine on the household's own hardware, pointed at rather
           # than deployed -- the same relationship the stack has with Ollama.
           # Its own slot, so `openai-compatible:` stays free for whatever else
@@ -928,9 +949,9 @@ services:
                  # `--check-contract` exists for. Empty is fine for an
                  # endpoint that answers whoever asks.
                  IMAGE_API_KEY,
-                 OPENROUTER_API_KEY, OPENAI_API_KEY, NANOGPT_API_KEY]
+                 OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, NANOGPT_API_KEY]
       per_member: ["NANOBOT_API_SECRET_{M}", "HOMECORE_PROXY_TOKEN_{M}",
-                   "PAPERLESS_API_TOKEN_{M}"]
+                   "PAPERLESS_API_TOKEN_{M}", "IMMICH_API_KEY_{M}"]
 
   nanobot-house:
     description: The shared room-facing assistant. House credentials only.
@@ -1075,6 +1096,9 @@ services:
           OPENAI_COMPATIBLE_API_KEY: "{derived.openai_compatible_api_key}"
           # Everyday Alfred's local model (cloud.everyday_local), the key it asks for.
           EVERYDAY_LOCAL_API_KEY: "{derived.everyday_local_api_key}"
+          # The Programmer's local model, when a background role runs on it
+          # (its card its own, 2026-12-19): notifications, events, heartbeat.
+          PROGRAMMER_LOCAL_API_KEY: "{derived.programmer_local_api_key}"
           # A serving engine on the household's own hardware, pointed at rather
           # than deployed -- the same relationship the stack has with Ollama.
           # Its own slot, so `openai-compatible:` stays free for whatever else
@@ -1114,7 +1138,7 @@ services:
           # green.
           - container_env_absent:
               container: nanobot-house
-              pattern: "^(HOMECORE_PROXY_TOKEN|FILE_SHARE_PASSWORD|PAPERLESS_API_TOKEN)="
+              pattern: "^(HOMECORE_PROXY_TOKEN|FILE_SHARE_PASSWORD|PAPERLESS_API_TOKEN|IMMICH_API_KEY)="
               fail_message: "the shared assistant holds per-member credentials it must not have"
     secrets:
       required: [OPENCODE_API_KEY, NANOBOT_API_SECRET_HOUSE, NANOBOT_DEBUG_SECRET]
@@ -1127,7 +1151,7 @@ services:
       # exporting it.
       optional: [HOMEASSISTANT_TOKEN, VOICE_GATEWAY_TOKEN, NTFY_CREDENTIALS,
                  TOGETHER_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY,
-                 IMAGE_API_KEY, NANOGPT_API_KEY]
+                 ANTHROPIC_API_KEY, IMAGE_API_KEY, NANOGPT_API_KEY]
       # Deliberately no per_member block. `docker compose up` re-interpolates
       # the whole environment, so anything absent here is blank in the
       # container, which for this service is the point.
@@ -1580,11 +1604,18 @@ services:
         build: true
         pre_remove_containers: [home-studio]
         pre_create_networks: [nanobot-net]
+        # cloud.vision_gate: the house's vision model borrows this card per
+        # picture; its gate is installed with the Studio (deploy.py).
+        vision_gate: true
         env:
           STUDIO_PORT: "{services.home-studio.port}"
           # One card, and nothing else on it: the manager owns it.
           STUDIO_GPU_DEVICE: "{services.home-studio.gpu_device}"
           STUDIO_IDLE_S: "{services.home-studio.idle_s}"
+          # What the card holds when nobody has reserved it: more than this is
+          # somebody else. 1500 alone on its card; more on one it shares with
+          # residents (speech, cameras) that never reserve.
+          STUDIO_FOREIGN_MB: "{services.home-studio.foreign_mb}"
           STUDIO_MEM_LIMIT: "{services.home-studio.mem_limit}"
           # Where "done" goes: the portal tells the person on their phone.
           STUDIO_NOTIFY_URL: "https://{dns.portal}:{services.home-core.port}/studio/api/notify"

@@ -196,3 +196,83 @@ async def test_a_cancelled_sub_agent_still_bills_what_it_spent(tmp_path, posts, 
     row = posts[-1]
     assert row["session_key"] == "sub:5491100000000" and row["stop_reason"] == "cancelled"
     assert row["usage"]["prompt_tokens"] == 700
+
+
+# 2026-12-13: six replies to a morning greeting failed with a 400 that named
+# its cause, and the nightly review read "llm_error, cause unclear" -- the
+# words stayed in a log. The span now carries the first few, redacted.
+_UNBOUND = ('{"type":"error","error":{"type":"invalid_request_error","message":'
+            '"messages.12.content.0: Invalid `signature` in `thinking` block. The block '
+            'is bound to a different conversation"}}')
+
+
+def test_a_failed_call_carries_its_own_words_into_the_turn(posts):
+    with PROFILER.span("turn", "t5") as span:
+        failed = LLMResponse(content=f"Error: {_UNBOUND}", finish_reason="error",
+                             error_status_code=400, error_type="invalid_request_error")
+        for _ in range(3):  # the same failure, retried, is one line
+            with telemetry.response_shape(failed):
+                telemetry.observe_call(_record("error"))
+    turn = span.take()
+    assert turn["call_errors"] == 3
+    assert turn["errors"] == ["model m: 400 invalid_request_error: messages.12.content.0: "
+                              "Invalid `signature` in `thinking` block. The block is bound "
+                              "to a different conversation"]
+    assert span.take()["errors"] == []  # drained, like the events
+
+
+def test_error_words_are_redacted_capped_and_few(posts, monkeypatch):
+    from nanobot.household.profiling import ERROR_CHARS, ERRORS_MAX
+    monkeypatch.setenv("SOME_API_KEY", "homegrown-credential-123")
+    with PROFILER.span("turn", "t6") as span:
+        with telemetry.response_shape(LLMResponse(
+                content="Error: rejected homegrown-credential-123 (Bearer abcdefghijklmnop)",
+                finish_reason="error")):
+            telemetry.observe_call(_record("error"))
+        leak = LLMResponse(content="Error calling LLM: 401 bad key sk-ant-api03-" + "x" * 90,
+                           finish_reason="error")
+        with telemetry.response_shape(leak):
+            telemetry.observe_call(_record("error"))
+        for i in range(ERRORS_MAX + 2):
+            with telemetry.response_shape(LLMResponse(content=f"Error: boom {i} " + "y" * 400,
+                                                      finish_reason="error")):
+                telemetry.observe_call(_record("error"))
+    errors = span.take()["errors"]
+    assert len(errors) == ERRORS_MAX
+    assert "[redacted:SOME_API_KEY]" in errors[0] and "abcdefghijklmnop" not in errors[0]
+    assert "sk-ant-api03" not in errors[1] and "xxxxxxxxxxxx" not in errors[1]
+    assert all(len(e) <= ERROR_CHARS + len("model m: ") for e in errors)
+
+
+def test_a_successful_call_carries_no_words(posts):
+    with PROFILER.span("turn", "t7") as span:
+        with telemetry.response_shape(LLMResponse(content="Error: this is just the answer")):
+            telemetry.observe_call(_record())
+    assert span.take()["errors"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_tool_carries_its_own_words_into_the_turn(posts):
+    from nanobot.household.hooks import ToolTimingHook
+    from nanobot.providers.base import ToolCallRequest
+
+    hook = ToolTimingHook()
+    bad = ToolCallRequest(id="c3", name="read_file", arguments={})
+    with PROFILER.span("turn", "t8") as span:
+        await hook.before_execute_tool(None, bad, None, {})
+        await hook.on_execute_tool_error(None, bad, None, {}, "Error: File not found:\nMORNING.md")
+    assert span.take()["errors"] == ["tool read_file: Error: File not found: MORNING.md"]
+
+
+@pytest.mark.asyncio
+async def test_a_private_turn_reports_no_error_words(posts):
+    import asyncio
+
+    for key, expect in (("private:c:0123456789abcdef0123456789abcdef", False),
+                        ("api:homeweb:999000111:2026-12-08", True)):
+        with PROFILER.span("turn", "t9") as span:
+            span.error("tool read_file: no such file /share/tomi/statement.pdf")
+            usage_report.report_usage(key, "m", {"total_tokens": 3}, span=span)
+        await asyncio.sleep(0)
+        assert ("errors" in posts[-1]["turn"]) is expect, posts[-1]
+    assert posts[0]["session_key"] == "private"

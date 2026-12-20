@@ -285,10 +285,11 @@ newer than it understands rather than half-merging it. The failure this whole
 deployer is written against is "green deploy, nothing happened"; a plugin the
 deployer silently half-read is that failure with a new cause.
 
-Current contract: **3**. A plugin declaring 1 or 2 loads exactly as before; one
+Current contract: **4**. A plugin declaring 1, 2 or 3 loads exactly as before; one
 that declares `mounts:` must say 2, so an older deployer refuses it rather than
 deploying the service and silently leaving its pages unreachable, and one that
-contributes `mcp_servers:` must say 3, for the same reason about its tools.
+contributes `mcp_servers:` must say 3, for the same reason about its tools, and
+one that declares `member_secrets:` must say 4.
 
 ## Failing loudly
 
@@ -426,6 +427,40 @@ contributes:
   one two plugins both contribute, is an error.
 - **Every tool it lists is in every prompt.** Trim with `enabledTools`, or
   offer a small index tool and a call tool, as `crawl4ai` was trimmed to `md`.
+
+### Each person's own key
+
+Some services the house already runs issue a credential per account -- a photo
+library, say -- and the stack cannot mint one. Contract **4**:
+
+```yaml
+contract: 4
+contributes:
+  nanobot:
+    env:
+      PHOTOS_URL: "http://{dns.photos}:2283"
+    allowed_env_keys: [PHOTOS_URL]
+    member_secrets:
+      - name: PHOTOS_API_KEY
+        label: Photo library key           # shown on the person's admin page
+        help: Made in the library's account settings, signed in as them.
+    skills:
+      - name: photos
+        floor: skill                       # no `env:`: the floor is the skill
+```
+
+- **Pasted on the person's admin page**, under "Keys for extensions", and
+  never shown back. Stored as `PHOTOS_API_KEY_USER_<n>`, listed under the
+  person on the secrets page, and deleted when they are removed.
+- **Their own assistant receives it as `PHOTOS_API_KEY`**, and may read it
+  through exec without listing it again. `nanobot` only: declared under any
+  other assistant it is refused, because `nanobot-house` answers whoever is in
+  the room, and one person's key there is their account answering everybody.
+- **A name is UPPER_SNAKE without the member suffix**, it cannot be one of
+  the core's own per-member keys, and two plugins cannot declare the same one.
+- **A skill with no `env:`** is one no service answers `/skill` for --
+  instructions for something the house runs elsewhere. Its `floor:` is then
+  required and is the whole skill.
 
 ### The address to use
 

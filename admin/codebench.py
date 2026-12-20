@@ -1,8 +1,8 @@
-"""The coding benchmark: local models solving the same five problems, on the Studio's card.
+"""The coding benchmark: local models solving the same problems, on the Studio's card.
 
 A model is served on the card the Studio owns -- the one the Programmer's local
 model borrows -- by the engine picked for it (Ollama, llama.cpp or PrismML's
-fork), and opencode drives it through each problem exactly as the Programmer
+fork), and omp (oh-my-pi) drives it through each problem as the Programmer
 would: read, edit, run the tests, repeat. Every attempt is graded by the
 problem's visible tests and by hidden ones the model never saw, and what it did
 on the way is kept -- each tool call, its text, its turns, its tokens, its time.
@@ -12,7 +12,7 @@ Three kinds of container, all started here through the docker socket:
   codebench-server        the model, on the card: llama-server from the house's
                           own build (deploy/llamacpp.py), or the host's Ollama
                           binary over its store, read-only
-  codebench-run-<run>-<p> one attempt at one problem: opencode and a toolchain,
+  codebench-run-<run>-<p> one attempt at one problem: omp and a toolchain,
                           nothing of the house's mounted (deploy/codebench/)
   the network `codebench` between them; the server is also published on the
                           host's loopback, which is how this page watches it
@@ -23,7 +23,7 @@ to the queue -- and given back when the queue is empty. Anything else holding
 the card (the Programmer's local model) is waited for, never evicted.
 
 Runs one queue entry at a time: an entry is one model, one engine, one window
-and the problems to give it -- all five, or one, so a problem can be re-run on
+and the problems to give it -- all of them, or one, so a problem can be re-run on
 its own. Results are files in the state directory, one per entry.
 """
 from __future__ import annotations
@@ -54,7 +54,6 @@ DEFAULT_CONTEXT = 32768
 NETWORK = "codebench"
 SERVER = "codebench-server"
 RUN_PREFIX = "codebench-run-"
-CACHE_VOLUME = "codebench-opencode-cache"
 IMAGE_REPO = "home-stack-codebench"
 HOST_PORT = 11483                       # the server, on the host's loopback
 # The host's Ollama, mounted read-only into the server container: the binary,
@@ -89,8 +88,27 @@ def problems(root: Path) -> list[dict]:
     return out
 
 
+def omp_files(deploy, fallback: dict, agent_md: str, base_url: str, model: str, context: int) -> dict:
+    """What solve.py needs to run omp as the Programmer does: its `models.yml`,
+    `config.yml` and persona, rendered by the deployer's own functions with the
+    household's thinking level, sampling and compaction, pointed at the model
+    under test. `deploy` is the deployer module; `fallback` is
+    `cloud.opencode.fallback`, checked, or {}."""
+    fb = {**fallback, "provider": "bench", "port": 0, "context": context,
+          # Compaction where the household runs it, never past the window.
+          "omp_compact_at": min(int(fallback.get("omp_compact_at") or 160000), context * 5 // 8)}
+    models = json.loads(deploy.build_omp_models(fb))
+    provider = models["providers"]["bench"]
+    provider["baseUrl"] = base_url
+    provider["models"][0].update(id=model, name=model)
+    return {"thinking": fb.get("omp_thinking") or "off",
+            "omp": {"models.yml": json.dumps(models), "config.yml": deploy.build_omp_settings(fb),
+                    "persona.md": deploy.build_omp_persona(agent_md)}}
+
+
 def job_for(root: Path, pid: str, base_url: str, model: str, context: int) -> dict:
-    """What solve.py reads on stdin: the task, the checks and the hidden tests."""
+    """What solve.py reads on stdin: the task, the checks and the hidden tests.
+    The harness's own settings are added by the caller (`omp_files`)."""
     d = root / "problems" / pid
     meta = json.loads((d / "problem.json").read_text())
     hidden = {str(f.relative_to(d / "hidden")): f.read_text() for f in sorted((d / "hidden").rglob("*"))
@@ -217,11 +235,11 @@ class Runner:
     def __init__(self, root: Path, state: Path, *, gpu: Callable[[], int | None],
                  studio: Callable[[], tuple[str, str]], ollama_url: Callable[[], str],
                  build_dir: Callable[[str], Path], models_dir: str, server_image: str,
-                 docker: str = "docker"):
+                 harness: Callable[[str, str, int], dict], docker: str = "docker"):
         self.root, self.state = root, state
         self.gpu, self.studio, self.ollama_url = gpu, studio, ollama_url
         self.build_dir, self.models_dir, self.server_image = build_dir, models_dir, server_image
-        self.docker = docker
+        self.harness, self.docker = harness, docker
         self.results = state / "results"
         self.results.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -531,7 +549,7 @@ class Runner:
         return path.split("/blobs/")[0]
 
     def _start_server(self, entry: dict, gpu: int) -> tuple[str, str]:
-        """Start the model on the card; (the model name opencode asks for, the base URL)."""
+        """Start the model on the card; (the model name omp asks for, the base URL)."""
         self._docker("rm", "-f", SERVER)
         if self._docker("network", "inspect", NETWORK).returncode != 0:
             self._docker("network", "create", NETWORK)
@@ -655,7 +673,8 @@ class Runner:
             self._live = {}
 
     def _attempt(self, image: str, run_id: str, pid: str, name: str, base_url: str, context: int) -> dict:
-        job = job_for(self.root, pid, base_url, name, context)
+        job = {**job_for(self.root, pid, base_url, name, context),
+               **self.harness(base_url, name, context)}
         container = f"{RUN_PREFIX}{run_id}-{pid}"[:120]
         self._live.update(problem=pid, container=container, steps=[], started=time.time())
         # seccomp.json is Docker's default profile plus the one personality
@@ -665,7 +684,7 @@ class Runner:
         sec = ["--security-opt", f"seccomp={prof}"] if prof.is_file() else []
         cmd = [self.docker, "run", "--rm", "-i", "--name", container, "--network", NETWORK, *sec,
                "--memory", "6g", "--pids-limit", "1024", "--cpus", str(min(6, os.cpu_count() or 2)),
-               "-v", f"{CACHE_VOLUME}:/home/bench/.cache", image]
+               image]
         result: dict = {}
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True)

@@ -446,7 +446,9 @@ client.post('/chat/usage', headers=_h(), json={
               'classifier_ms': 412, 'escalated': True, 'escalated_from': 'max_iterations'},
     'turn': {'turn_id': 'ABCDEF0123456789', 'latency_ms': 8123, 'call_errors': 1,
              'tool_errors': 2, 'retry_wait_ms': 1500,
-             'events': {'parse:dsml': 2, 'tool_error:exec': 1, '<b>x</b>': 1, 'bad': 'many'}},
+             'events': {'parse:dsml': 2, 'tool_error:exec': 1, '<b>x</b>': 1, 'bad': 'many'},
+             'errors': ['model m: 400 invalid_request_error: Invalid `signature`\nin `thinking` block',
+                        'tool read_file: File not found', 42, 'x' * 900, 'a fourth one']},
 })
 client.post('/chat/usage', headers=_h(), json={
     'session_key': 'x', 'model': 'm', 'usage': {'prompt_tokens': 1},
@@ -466,6 +468,17 @@ check("markup is stripped from a code", 'bxb' in ev and not any('<' in c for c i
 check("a count that is not a number is dropped", 'bad' not in ev, ev)
 capped = db.execute("SELECT COUNT(*) FROM turn_events WHERE turn_id = 'feed'").fetchone()[0]
 check("and one row carries at most forty codes", capped == 40, capped)
+errs = [t for (t,) in db.execute("SELECT text FROM turn_errors WHERE turn_id = 'abcdef0123456789' "
+                                 "ORDER BY id")]
+check("a failure's words are kept beside its codes",
+      errs[0] == 'model m: 400 invalid_request_error: Invalid `signature` in `thinking` block', errs)
+check("one per error, a non-string dropped, at most three looked at",
+      errs[1] == 'tool read_file: File not found' and len(errs) == 2, errs)
+client.post('/chat/usage', headers=_h(), json={
+    'session_key': 'x', 'model': 'm', 'usage': {'prompt_tokens': 1},
+    'turn': {'turn_id': 'feedface', 'errors': ['y' * 900]}})
+long_ = db.execute("SELECT length(text) FROM turn_errors WHERE turn_id = 'feedface'").fetchone()
+check("and none longer than the assistant could have sent", long_ == (300,), long_)
 client.post('/chat/usage', headers=_h(), json={'session_key': 'ev-heartbeat', 'model': 'm',
                                                'usage': {'prompt_tokens': 5}})
 r = db.execute('SELECT stop_reason, turn_id, latency_ms FROM token_usage '

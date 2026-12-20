@@ -1,0 +1,11 @@
+{
+  "title": "When does this cron job run next?",
+  "language": "Python",
+  "kind": "implement",
+  "about": "Parse cron expressions and find the next time one fires, as Vixie cron reads them: steps from a start, names, Sunday as 0 and 7, the either-day rule and its exception, leap years, and a schedule that never fires -- quickly.",
+  "task": "Implement parse() and the Schedule class in cronspec/schedule.py as the module's docstrings specify -- every rule in them, not only what the tests check. `python -m pytest -q` runs the tests. Do not edit anything under tests/. Stop when the tests pass and the implementation follows the docstrings.",
+  "check": "python -m pytest -q -p no:cacheprovider",
+  "hidden": "python -m pytest -q -p no:cacheprovider tests/test_cron_hidden.py",
+  "protected": ["tests/"],
+  "timeout": 1500
+}

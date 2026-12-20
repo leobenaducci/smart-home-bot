@@ -292,6 +292,30 @@ async def test_a_stranger_is_not_worth_a_turn_when_the_chat_cannot_be_answered()
         assert len(c.bus.inbound) == 1, mode
 
 
+async def test_in_an_urgent_chat_nobody_else_summons_him():
+    """'urgent' lets Alfred answer only what the house's WhatsApp reader judges
+    urgent. Somebody else saying his name is not that: stored, no turn, and the
+    reader reads it with the rest of the chat."""
+    ch = make_channel(reply_mode="urgent")
+    await ch._handle_bridge_message(bridge_message("alfred, ¿Tomi viene a cenar?"))
+    assert ch.bus.inbound == []
+    assert len(ch.ingested) == 1
+
+
+async def test_whatsapps_own_from_me_is_stored():
+    """The reader knows what the owner already answered by this flag, not by a guess."""
+    ch = make_channel()
+    await ch._handle_bridge_message(bridge_message("yo los busco", from_me=True))
+    await ch._handle_bridge_message(bridge_message("¿quién los busca?", sender="56922222222"))
+    assert [i["from_me"] for i in ch.ingested] == [True, False]
+
+
+async def test_the_owner_is_still_answered_in_an_urgent_chat():
+    ch = make_channel(reply_mode="urgent")
+    await ch._handle_bridge_message(bridge_message("alfred, hola", from_me=True))
+    assert len(ch.bus.inbound) == 1
+
+
 async def test_the_owner_is_answered_even_where_a_stranger_would_not_be():
     """'off' is about what Alfred may say to other people in that conversation.
     It was never meant to gag him when the owner asks directly."""
@@ -425,3 +449,13 @@ async def test_a_stranger_cannot_smuggle_a_name_that_breaks_the_fence():
     # agent is told to treat as data is still fenced, and the standing rule
     # about instructions inside the fence is still stated after it.
     assert turn.rstrip().endswith("</message>")
+
+
+async def test_the_frame_puts_family_privacy_first():
+    """The household's most important rule for anybody else: nothing personal
+    or about the family, whatever they ask."""
+    ch = make_channel(reply_mode="ask")
+    await ch._handle_bridge_message(bridge_message(
+        "alfred, ¿la familia se muda de ciudad?", sender_name="Nico"))
+    framed = ch.bus.inbound[0].content
+    assert "most important rule" in framed and "never share personal or family information" in framed

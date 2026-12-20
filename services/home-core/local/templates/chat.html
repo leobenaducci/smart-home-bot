@@ -485,6 +485,11 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     .msg:hover .fb button, .fb button:focus-visible { opacity:.75; }
     .fb button[aria-pressed="true"] { opacity:1; filter:none; background:rgba(87,99,63,.12); }
     .fb .fb-reply { font-size:.95rem; font-weight:600; color:var(--ink); }
+    .sess-item { position: relative; }
+    .sess-delete { position:absolute; top:8px; right:8px; background:none; border:0; cursor:pointer;
+                   font-size:.8rem; opacity:0; padding:2px 4px; }
+    .sess-item:hover .sess-delete, .sess-delete:focus-visible { opacity:.75; }
+    @media (hover: none) { .sess-delete { opacity:.6; } }
     .msg.user .fb .fb-reply { color:#fff8ea; }
     .fb button:focus-visible { outline:2px solid var(--olive); outline-offset:1px; }
     .msg.streaming .fb, .msg.from-parent .fb { display:none; }
@@ -668,6 +673,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     #log-text::-webkit-scrollbar-thumb { background:#d8ccb4; border-radius:4px; }
 
     /* ── Files panel ── */
+    .private-banner { margin:8px 16px 0; padding:8px 12px; border:1px solid var(--line); border-radius:10px; background:var(--paper); font-size:.9em; }
     #files-panel {
       display:none; position:absolute; inset:0; z-index:50;
       background:var(--plaster);
@@ -782,6 +788,24 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     #report-dlg .report-actions button { font:inherit; font-size:.82rem; font-weight:600; padding:6px 14px; border-radius:8px; border:1px solid var(--line); background:var(--paper-2); color:var(--ink); cursor:pointer; }
     #report-dlg .report-actions button[type=submit] { background:var(--honey); border-color:var(--honey); color:#fff; }
     #report-dlg .report-status { font-size:.8rem; margin-top:8px; min-height:1em; }
+    #secret-dlg { border:1px solid var(--line); border-radius:14px; background:var(--paper); color:var(--ink); padding:18px; width:min(440px, calc(100vw - 32px)); }
+    #secret-dlg::backdrop { background:rgba(0,0,0,.35); }
+    #secret-dlg h2 { margin:0 0 6px; font-size:1rem; }
+    #secret-dlg p { margin:0 0 10px; font-size:.82rem; color:var(--ink-soft); }
+    #secret-dlg .secret-for { display:flex; align-items:center; gap:8px; font-size:.82rem; margin:0 0 10px; }
+    #secret-dlg select { font:inherit; font-size:.85rem; padding:4px 8px; border:1px solid var(--line); border-radius:8px; background:var(--paper-2); color:var(--ink); }
+    #secret-dlg input { width:100%; box-sizing:border-box; font:inherit; font-size:.9rem; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--paper-2); color:var(--ink); }
+    #secret-dlg .report-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }
+    #secret-dlg .report-actions button { font:inherit; font-size:.82rem; font-weight:600; padding:6px 14px; border-radius:8px; border:1px solid var(--line); background:var(--paper-2); color:var(--ink); cursor:pointer; }
+    #secret-dlg .report-actions button[type=submit] { background:var(--honey); border-color:var(--honey); color:#fff; }
+    #secret-dlg .report-status { font-size:.8rem; margin-top:8px; min-height:1em; }
+    #secret-strip { display:flex; flex-wrap:wrap; gap:6px; padding:6px 12px 0; }
+    #secret-strip[hidden] { display:none; }
+    .secret-chip { display:inline-flex; align-items:center; gap:6px; font-size:.8rem; padding:4px 6px 4px 10px;
+                   border:1px solid var(--line); border-radius:999px; background:var(--paper-2); color:var(--ink); }
+    .secret-chip button { font:inherit; font-size:.78rem; border:0; background:none; cursor:pointer; color:var(--ink); padding:2px 6px; border-radius:999px; }
+    .secret-chip .secret-copy { font-weight:600; color:var(--honey); }
+    .secret-chip .secret-left { color:var(--ink-soft); font-size:.72rem; }
     #apps-btn:hover, #apps-btn.open { border-color:var(--honey-lt); color:var(--honey); background:rgba(198,137,43,.1); }
     /* max-height + scroll so the menu can never grow past the screen again. It
        did: four rows added to the Debug group pushed it off a phone, and every
@@ -1422,7 +1446,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
   </a>
   {% endfor %}
 {% endmacro %}
-      <button id="report-btn" type="button" title="{{ t('chat.report.hint') }}" aria-haspopup="dialog">⚑ <span class="report-label">{{ t('chat.report.button') }}</span></button>
+      {% if space != 'private' %}<button id="report-btn" type="button" title="{{ t('chat.report.hint') }}" aria-haspopup="dialog">⚑ <span class="report-label">{{ t('chat.report.button') }}</span></button>
       <dialog id="report-dlg" aria-labelledby="report-title">
         <form id="report-form" method="dialog">
           <h2 id="report-title">{{ t('chat.report.title') }}</h2>
@@ -1434,7 +1458,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
             <button type="submit" id="report-send">{{ t('chat.report.send') }}</button>
           </div>
         </form>
-      </dialog>
+      </dialog>{% endif %}
       <div class="apps-menu">
         <button id="apps-btn" title="Apps" aria-haspopup="true" aria-expanded="false">▦ {{ t('nav.apps') }}</button>
         <div id="apps-dropdown" class="apps-dropdown" role="menu">
@@ -1523,6 +1547,18 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
             {% endfor %}
           </div>
           </div>
+          {# Advanced: the services a person opens to change how the house
+             works rather than to use it -- Home Assistant is the first. Its
+             own group, so the everyday Casa list stays the things the family
+             reaches for, and absent entirely when nothing asked for it. #}
+          {% if ext_menu.advanced %}
+          <div class="app-sep"></div>
+          <button class="app-item group-btn" data-group="advanced-group" role="menuitem"
+                  aria-expanded="false" title="{{ t('nav.advanced_help') }}">🧰 {{ t('nav.advanced') }} <span class="group-caret">▸</span></button>
+          <div class="menu-group" id="advanced-group">
+            {{ ext_items(ext_menu.advanced) }}
+          </div>
+          {% endif %}
           <div class="app-sep"></div>
           <button class="app-item group-btn" data-group="ajustes-group" role="menuitem"
                   aria-expanded="false" title="{{ t('nav.settings_help') }}">⚙️ {{ t('nav.settings') }} <span class="group-caret">▸</span></button>
@@ -1625,6 +1661,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
       <div class="sa-spinner"></div>
       <div class="sa-text">Alfred is working in the background: <span class="sa-tasks" id="sa-task-list"></span></div>
     </div>
+    {% if space == 'private' %}<div class="private-banner" role="note">🔒 {{ t('chat.private_banner') }}</div>{% endif %}
     <div id="messages"></div>
     <!-- What Alfred is doing and what is waiting behind it. Sits below the
          conversation and above the box, because it is about what happens next
@@ -1653,6 +1690,29 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
                 aria-label="Cancel the reply">&#10005;</button>
       </div>
 
+    <!-- /secret: names only. The values are on the server, in memory, for 30
+         minutes, and come back only to a Copy press (see "Secrets" below). -->
+    <div id="secret-strip" hidden aria-live="polite"></div>
+    <dialog id="secret-dlg" aria-labelledby="secret-title">
+      <form id="secret-form" method="dialog" autocomplete="off">
+        <h2 id="secret-title"></h2>
+        <p>{{ t('chat.secret.explain') }}</p>
+        <label class="secret-for">{{ t('chat.secret.for') }}
+          <select id="secret-to">
+            <option value="">{{ t('chat.secret.me') }}</option>
+            {% for p in secret_people %}<option value="{{ p.login }}">{{ p.name }}</option>{% endfor %}
+          </select>
+        </label>
+        <input id="secret-value" type="password" autocomplete="off" spellcheck="false"
+               aria-label="{{ t('chat.secret.value') }}" placeholder="{{ t('chat.secret.value') }}">
+        <div class="report-status" id="secret-status" role="status"></div>
+        <div class="report-actions">
+          <button type="button" id="secret-cancel">{{ t('chat.report.cancel') }}</button>
+          <button type="submit" id="secret-save">{{ t('chat.secret.save') }}</button>
+        </div>
+      </form>
+    </dialog>
+
     <div id="input-area">
       <button class="tool-btn" id="attach-btn" title="Attach an image or a document" aria-label="Attach an image or a document">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/></svg>
@@ -1660,7 +1720,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
       <!-- Documents are read server-side (/chat/upload-doc) and reach Alfred as
            text; images take the separate vision path. The old .doc/.xls binary
            formats are deliberately absent — see _extract_document_text. -->
-      <input type="file" id="file-input" accept="image/*,.pdf,.docx,.xlsx,.txt,.md,.csv" multiple hidden>
+      <input type="file" id="file-input" accept="{% if space == 'private' %}image/*{% else %}image/*,.pdf,.docx,.xlsx,.txt,.md,.csv{% endif %}" multiple hidden>
 
       <button class="tool-btn" id="camera-btn" title="Camera" aria-label="Open the camera">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>
@@ -2068,6 +2128,24 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
   const perfBtn       = document.getElementById('perf-btn');
 
   let pendingImages = [], nextId = 0, busy = false;
+  /* `busy` is the conversation on screen, not the page. It used to be the
+     page: start a turn in one conversation, press «+ New» while it runs, and
+     what was typed in the new one was queued behind the first -- in a
+     conversation it had nothing to do with -- even though the server runs two
+     conversations side by side. `viewTurn` names the turn the view holds;
+     leaving its conversation lets go of it (`releaseView`), and the turn goes
+     on in the background, filing its own answer where it was asked. A turn
+     only clears `busy` if the view still holds it. */
+  let viewTurn = 0, nextViewTurn = 0;
+  function holdView() { viewTurn = ++nextViewTurn; return viewTurn; }
+  function releaseView() {
+    if (!busy) return;
+    // Forget it was attached, so coming back to that conversation while it is
+    // still running tails it again instead of showing nothing.
+    if (currentTurnId) delete attachedTurns[currentTurnId];
+    busy = false; currentTurnId = null; viewTurn = 0;
+    renderQueue();
+  }
   var lastMsgDay = null;
 
   /* ── History storage ── */
@@ -2097,6 +2175,10 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
      that touches history or the stream has to name it — a request that forgets
      lands in the ordinary chat, which is exactly the mixing we just removed. */
   const SPACE = '{{ space }}';
+  /* The private chat (docs/private-space.md): kept like any chat, answered
+     only by models on this machine. What would carry it out of the house --
+     a rating, a problem report, an uploaded document -- is not offered. */
+  const PRIVATE = SPACE === 'private';
 /* From the server, not a name compared here: this page checked for
    `programador`, which is what the space was called before it was renamed,
    so the selector never loaded. `PROJECT_SPACES` decides. */
@@ -2663,6 +2745,22 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     prev.textContent = s.preview || '—';
     item.appendChild(titleEl); item.appendChild(dateEl); item.appendChild(prev);
     item.addEventListener('click', function() { openSessionEntry(s); });
+    if (PRIVATE) {
+      var del = document.createElement('button'); del.type = 'button'; del.className = 'sess-delete';
+      del.textContent = '🗑'; del.title = DEL_T.conv; del.setAttribute('aria-label', DEL_T.conv);
+      del.addEventListener('click', function(e) {
+        e.stopPropagation();
+        if (!window.confirm(DEL_T.convConfirm)) return;
+        del.disabled = true;
+        postDelete({ date: s.date, conv: s.start })
+          .then(function() {
+            if (s.id === curSessionId) startNewChat();
+            else renderSidebar();
+          })
+          .catch(function(err) { del.disabled = false; window.alert(DEL_T.failed + ' ' + err.message); });
+      });
+      item.appendChild(del);
+    }
     return item;
   }
 
@@ -2762,6 +2860,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
   async function openSessionEntry(s) {
     if (s.id === curSessionId && messagesEl.children.length) { closeSidebarMobile(); return; }
     var epoch = ++viewEpoch;
+    releaseView();       // the turn on screen goes on in its own conversation
     curDay = s.date;
     curSessionId = s.id;
     dayView = false;     // one conversation, not the day it came from
@@ -2882,6 +2981,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
      where a prefill may already be staged, and the button clears it itself. */
   function startNewChat(project) {
     viewEpoch++;         // anything already reading history is now out of date
+    releaseView();       // a turn still running elsewhere carries on without this view
     curDay = TODAY;
     curSessionId = curDay + ':' + Date.now();
     freshChat = true;
@@ -4395,8 +4495,194 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     div.appendChild(timeSpan);
     if (role === 'bot' && !opts.noFeedback) feedbackBar(div, timeSpan, textSpan, ts, opts.feedback);
     else if (role === 'user') replyOnly(timeSpan, textSpan);
+    if (PRIVATE && !opts.fromParent && (role === 'user' || role === 'bot'))
+      deleteButton(div, timeSpan, textSpan, role, ts || now.getTime(), textContent);
     messagesEl.appendChild(div); scrollBottom();
     return { div:div, textSpan:textSpan };
+  }
+
+  /* ── Secrets between your own devices ──
+     `/secret <name>` asks for the value in a password field and hands it to
+     the server, which keeps it in memory for 30 minutes (/chat/secrets). Every
+     page signed in as you shows the name with Copy; the value is fetched only
+     by that press and goes to the clipboard, never into the page's text. None
+     of it reaches Alfred or the history. */
+  var SEC_T = { title: {{ t('chat.secret.title') | tojson }}, copy: {{ t('chat.secret.copy') | tojson }},
+                copied: {{ t('chat.secret.copied') | tojson }}, discard: {{ t('chat.secret.discard') | tojson }},
+                gone: {{ t('chat.secret.gone') | tojson }}, failed: {{ t('chat.secret.failed') | tojson }},
+                usage: {{ t('chat.secret.usage') | tojson }}, minutes: {{ t('chat.secret.minutes') | tojson }},
+                from: {{ t('chat.secret.from') | tojson }}, sent: {{ t('chat.secret.sent') | tojson }} };
+  var secretStrip = document.getElementById('secret-strip');
+  var secretDlg = document.getElementById('secret-dlg');
+  var secretList = [];
+  function secretCommand(raw) {
+    var m = /^\/secret(?:\s+([\s\S]*))?$/i.exec((raw || '').trim());
+    if (!m) return false;
+    var name = (m[1] || '').replace(/\s+/g, ' ').trim();
+    // `/secret wifi @Mora`: the last word, when it starts with @, is who it is for.
+    var to = '', at = /\s@(\S+)$/.exec(' ' + name);
+    if (at) { to = at[1]; name = name.slice(0, name.length - at[0].length + 1).trim(); }
+    if (!name) { addHint(SEC_T.usage); return true; }
+    inputEl.value = ''; autoResize();
+    openSecretDialog(name.slice(0, 60), to);
+    return true;
+  }
+  function chooseRecipient(to) {
+    var sel = document.getElementById('secret-to');
+    Array.prototype.slice.call(sel.querySelectorAll('option[data-typed]')).forEach(function(o) { o.remove(); });
+    sel.value = '';
+    if (!to) return;
+    var low = to.toLowerCase();
+    var hit = Array.prototype.find.call(sel.options, function(o) {
+      return o.value && (o.value === to || o.textContent.toLowerCase() === low
+                         || o.textContent.toLowerCase().split(' ')[0] === low);
+    });
+    if (hit) { sel.value = hit.value; return; }
+    // A nickname the menu does not spell: the server resolves it the way a DM
+    // does, and says so if it is nobody.
+    var o = document.createElement('option'); o.value = to; o.textContent = '@' + to;
+    o.setAttribute('data-typed', ''); sel.appendChild(o); sel.value = to;
+  }
+  function openSecretDialog(name, to) {
+    var val = document.getElementById('secret-value'), status = document.getElementById('secret-status');
+    chooseRecipient(to || '');
+    document.getElementById('secret-title').textContent = SEC_T.title.replace('{name}', name);
+    val.value = ''; status.textContent = '';
+    document.getElementById('secret-save').disabled = false;
+    secretDlg._name = name;
+    if (typeof secretDlg.showModal === 'function') secretDlg.showModal(); else secretDlg.setAttribute('open', '');
+    val.focus();
+  }
+  function closeSecretDialog() {
+    document.getElementById('secret-value').value = '';   // nothing left in the page
+    if (secretDlg.open) secretDlg.close();
+  }
+  document.getElementById('secret-cancel').addEventListener('click', closeSecretDialog);
+  secretDlg.addEventListener('close', function() { document.getElementById('secret-value').value = ''; });
+  document.getElementById('secret-form').addEventListener('submit', function(e) {
+    e.preventDefault();
+    var val = document.getElementById('secret-value'), status = document.getElementById('secret-status');
+    if (!val.value) return;
+    document.getElementById('secret-save').disabled = true;
+    fetch('/chat/secrets', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN },
+      body: JSON.stringify({ name: secretDlg._name, value: val.value,
+                             to: document.getElementById('secret-to').value })
+    }).then(function(r) { return r.json().then(function(d) { if (!r.ok) throw new Error(d.error || r.status); return d; }); })
+      .then(function(d) {
+        closeSecretDialog(); refreshSecrets();
+        if (d.to) addHint(SEC_T.sent.replace('{name}', secretDlg._name).replace('{to}', d.to));
+      })
+      .catch(function(err) {
+        status.textContent = SEC_T.failed + ' ' + err.message;
+        document.getElementById('secret-save').disabled = false;
+      });
+  });
+  function secretValue(id) {
+    return fetch('/chat/secrets/' + encodeURIComponent(id) + '/value', { method: 'POST',
+      headers: { 'X-CSRF-Token': CSRF_TOKEN }, cache: 'no-store' })
+      .then(function(r) { if (!r.ok) throw new Error(SEC_T.gone); return r.text(); });
+  }
+  function copySecret(id) {
+    // Safari keeps the press's permission only if the clipboard write starts
+    // in the press itself, so the write is handed the fetch as a promise.
+    if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+      var blob = secretValue(id).then(function(t) { return new Blob([t], { type: 'text/plain' }); });
+      return navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })])
+        .catch(function() { return secretValue(id).then(writeText); });
+    }
+    return secretValue(id).then(writeText);
+  }
+  function writeText(t) {
+    if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(t);
+    // Plain http on the LAN has no clipboard API: an off-screen field, filled,
+    // copied and emptied in the same breath.
+    var ta = document.createElement('textarea');
+    ta.value = t; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.left = '-9999px';
+    document.body.appendChild(ta); ta.select();
+    var ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+    ta.value = ''; ta.remove();
+    return ok ? Promise.resolve() : Promise.reject(new Error('clipboard'));
+  }
+  function paintSecrets() {
+    var now = Date.now();
+    secretList = secretList.filter(function(s) { return s.expires > now; });
+    secretStrip.innerHTML = '';
+    secretStrip.hidden = !secretList.length;
+    secretList.forEach(function(s) {
+      var chip = document.createElement('span'); chip.className = 'secret-chip';
+      var name = document.createElement('span');
+      name.textContent = '🔑 ' + s.name + (s.from ? ' · ' + SEC_T.from.replace('{name}', s.from) : '');
+      var left = document.createElement('span'); left.className = 'secret-left';
+      left.textContent = SEC_T.minutes.replace('{n}', Math.max(1, Math.ceil((s.expires - now) / 60000)));
+      var copy = document.createElement('button'); copy.type = 'button'; copy.className = 'secret-copy';
+      copy.textContent = SEC_T.copy;
+      copy.addEventListener('click', function() {
+        copySecret(s.id).then(function() {
+          copy.textContent = SEC_T.copied;
+          setTimeout(function() { copy.textContent = SEC_T.copy; }, 2000);
+        }).catch(function(err) { addHint(SEC_T.failed + ' ' + err.message); refreshSecrets(); });
+      });
+      var x = document.createElement('button'); x.type = 'button'; x.textContent = '✕';
+      x.title = SEC_T.discard; x.setAttribute('aria-label', SEC_T.discard + ': ' + s.name);
+      x.addEventListener('click', function() {
+        fetch('/chat/secrets/' + encodeURIComponent(s.id), { method: 'DELETE',
+          headers: { 'X-CSRF-Token': CSRF_TOKEN } }).finally(refreshSecrets);
+      });
+      chip.appendChild(name); chip.appendChild(left); chip.appendChild(copy); chip.appendChild(x);
+      secretStrip.appendChild(chip);
+    });
+  }
+  function refreshSecrets() {
+    return fetch('/chat/secrets', { cache: 'no-store' })
+      .then(function(r) { return r.ok ? r.json() : { secrets: [] }; })
+      .then(function(d) { secretList = d.secrets || []; paintSecrets(); })
+      .catch(function() {});
+  }
+  // Another device's secret shows up within a few seconds while this page is
+  // in front, and at once when it comes back to the front.
+  refreshSecrets();
+  setInterval(function() { if (!document.hidden) refreshSecrets(); }, 5000);
+  document.addEventListener('visibilitychange', function() { if (!document.hidden) refreshSecrets(); });
+
+  /* ── Deleting, in the private chat ──
+     One message, or (from the sidebar) one conversation, gone from the history
+     and from Alfred's own copy of it (/chat/delete). The server asks Alfred
+     first and deletes nothing if Alfred could not forget it, so a bubble that
+     stays after a failure is the truth, not a glitch. */
+  var DEL_T = { label: {{ t('chat.delete.message') | tojson }}, confirm: {{ t('chat.delete.confirm') | tojson }},
+                conv: {{ t('chat.delete.conversation') | tojson }},
+                convConfirm: {{ t('chat.delete.conversation_confirm') | tojson }},
+                failed: {{ t('chat.delete.failed') | tojson }} };
+  function postDelete(body) {
+    return fetch('/chat/delete', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN },
+      body: JSON.stringify(Object.assign({ space: SPACE }, body))
+    }).then(function(r) {
+      return r.json().catch(function() { return {}; }).then(function(d) {
+        if (!r.ok) throw new Error(d.error || r.status);
+        return d;
+      });
+    });
+  }
+  function deleteButton(div, timeSpan, textSpan, role, ts, text) {
+    var bar = timeSpan.querySelector('.fb');
+    if (!bar) { bar = document.createElement('span'); bar.className = 'fb'; timeSpan.appendChild(bar); }
+    var b = document.createElement('button'); b.type = 'button'; b.className = 'fb-delete';
+    b.textContent = '🗑'; b.title = DEL_T.label; b.setAttribute('aria-label', DEL_T.label);
+    b.addEventListener('click', function(e) {
+      e.stopPropagation();
+      if (!window.confirm(DEL_T.confirm)) return;
+      b.disabled = true;
+      postDelete({ date: curDay, ts: ts, role: role, text: textSpan._raw || text || '' })
+        .then(function() {
+          div.remove();
+          allMsgs = allMsgs.filter(function(m) { return m.ts !== ts; });
+          renderSidebar();
+        })
+        .catch(function(err) { b.disabled = false; window.alert(DEL_T.failed + ' ' + err.message); });
+    });
+    bar.appendChild(b);
   }
 
   /* ── Reporting a problem ──
@@ -4454,6 +4740,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     timeSpan.appendChild(bar);
   }
   function feedbackBar(div, timeSpan, textSpan, ts, saved) {
+    if (PRIVATE) return null;   // a rating is filed on the answer; nothing is filed here
     var bar = document.createElement('span'); bar.className = 'fb';
     var state = { rating: (saved && saved.rating) || '' };
     function btn(kind, glyph) {
@@ -5047,6 +5334,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
   async function tailTurn(t) {
     if (busy) return;
     busy = true; currentTurnId = t.id; renderQueue();
+    var held = holdView();
     var ref = addMessage('', 'bot');
     ref.div.classList.add('streaming');
     try {
@@ -5067,7 +5355,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       ref.div.remove();
     } finally {
       ref.div.classList.remove('streaming');
-      busy = false; currentTurnId = null;
+      if (viewTurn === held) { busy = false; currentTurnId = null; viewTurn = 0; }
       pumpQueue();                        // and what the queue does next
       resumeTurns();                      // another may have been queued behind it
     }
@@ -5310,6 +5598,9 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
 
   /* ── Send ── */
   async function send() {
+    // `/secret <name>` is caught before everything, the queue included: it is
+    // never Alfred's, and a busy turn must not file it for him.
+    if (secretCommand(inputEl.value)) return;
     // Before anything else: is it still the day this page was loaded on? The
     // timer catches an idle tab, but somebody who types at 00:00:30 beats it,
     // and everything below — the conversation id, the chat_id, where the
@@ -5318,7 +5609,9 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     // `busy` is no longer a lock on the box. What you type while Alfred is
     // working joins the queue and runs when he is done — which is the whole
     // point, and the reason the input is never disabled below.
-    if (busy) return enqueue();
+    if (busy) {
+      return enqueue();
+    }
     var content = inputEl.value.trim();
     var images = pendingImages.map(function(p){return p.dataUrl;});
     // Sending now would clear the bar and silently drop a document still being
@@ -5336,6 +5629,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     }
 
     busy = true; inputEl.value = ''; autoResize(); renderQueue();
+    var held = holdView();
     clearReply();
     var sentImages = images.slice(); pendingImages = [];
     pendingDocs = []; attachBar.innerHTML = '';
@@ -5399,6 +5693,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       var payload = {content:content, images:sentImages, date:curDay,
                      conv: convStart(), space: SPACE,
                      documents: docs.map(function(d){ return d.docId; })};
+      if (PRIVATE) payload.documents = [];  // read by a role that may be hosted
       var proj = activeProject();
       if (proj) payload.project = proj;
       if (REPLY) payload.reply_to = REPLY;
@@ -5414,7 +5709,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       if (!resp.ok) {
         ref.textSpan.textContent = 'Could not connect to the server.';
       } else {
-        if (resp.headers.get('X-Turn-Id')) {
+        if (resp.headers.get('X-Turn-Id') && viewTurn === held) {
           currentTurnId = resp.headers.get('X-Turn-Id');
           attachedTurns[currentTurnId] = true;
           renderQueue();          // «Detener» has something to aim at now
@@ -5440,7 +5735,9 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       ref.textSpan.textContent = 'Connection error.';
     } finally {
       ref.div.classList.remove('streaming');
-      busy = false; currentTurnId = null; inputEl.focus();
+      // Only if this view still holds the turn: after «+ New» the view
+      // belongs to another conversation, which may have its own turn running.
+      if (viewTurn === held) { busy = false; currentTurnId = null; viewTurn = 0; inputEl.focus(); }
       // Whatever is next in this conversation was started by the server the
       // moment this turn ended; this is the page finding out about it.
       pumpQueue();
@@ -7987,7 +8284,8 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     return data;
   }
 
-  var WA_MODES = [['off', 'no'], ['ask', 'preguntar'], ['auto', 'siempre']];
+  var WA_MODES = [['off', 'no'], ['ask', 'preguntar'],
+                  ['urgent', {{ t('chat.wa.mode_urgent')|tojson }}], ['auto', 'siempre']];
 
   function waChatRow(c) {
     var row = document.createElement('div'); row.className = 'notif-app';
@@ -8011,7 +8309,10 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         loadWa();
       } catch (e) { cb.checked = !cb.checked; addHint('Could not save: ' + e.message); }
     });
-    read.appendChild(cb); read.appendChild(document.createTextNode('leer'));
+    // "leer" read as "let Alfred read this", and unticking it to keep him quiet
+    // stopped the chat being kept at all: answering is the buttons beside it.
+    read.appendChild(cb); read.appendChild(document.createTextNode({{ t('chat.wa.save')|tojson }}));
+    read.title = {{ t('chat.wa.save_hint')|tojson }};
     row.appendChild(read);
 
     // Three states rather than a checkbox: "preguntar" is the middle one that
@@ -8022,6 +8323,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       var btn = document.createElement('button');
       btn.textContent = pair[1];
       btn.setAttribute('aria-pressed', c.reply_mode === pair[0] ? 'true' : 'false');
+      if (pair[0] === 'urgent') btn.title = {{ t('chat.wa.mode_urgent_hint')|tojson }};
       btn.addEventListener('click', async function() {
         try {
           await waApi('chats', 'POST', { chat_id: c.chat_id, reply_mode: pair[0] });

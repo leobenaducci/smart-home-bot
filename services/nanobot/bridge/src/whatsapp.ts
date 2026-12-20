@@ -381,7 +381,20 @@ export class WhatsAppClient {
           fallbackContent = '[Video]';
           const path = await this.downloadMedia(msg, unwrapped.videoMessage.mimetype ?? undefined);
           if (path) mediaPaths.push(path);
+        } else if (unwrapped.audioMessage) {
+          // Downloaded so the channel can have it transcribed. It was not, and
+          // every voice note was stored as "[Voice Message: Audio not
+          // available]" -- a thousand of them before anybody noticed, none of
+          // them searchable, none of them readable by the reminder scout.
+          const path = await this.downloadMedia(msg, unwrapped.audioMessage.mimetype ?? 'audio/ogg');
+          if (path) mediaPaths.push(path);
         }
+
+        // A reply carries the message it answers. "alfred, recordame esto" as a
+        // reply means *that* message, and without it Alfred saw only the four
+        // words. Text is passed as it is; a quoted picture or voice note is
+        // downloaded like any other, the voice note to be transcribed.
+        const quoted = await this.quotedOf(msg, unwrapped);
 
         const finalContent = content || (mediaPaths.length === 0 ? fallbackContent : '') || '';
         if (!finalContent && mediaPaths.length === 0) continue;
@@ -410,6 +423,7 @@ export class WhatsAppClient {
           fromMe: !!msg.key.fromMe,
           ...(isGroup ? { wasMentioned } : {}),
           ...(mediaPaths.length > 0 ? { media: mediaPaths } : {}),
+          ...(quoted ? { quoted } : {}),
         });
       }
     });
@@ -442,6 +456,33 @@ export class WhatsAppClient {
       console.error('Failed to download media:', err);
       return null;
     }
+  }
+
+  /** The message this one replies to: its text, who wrote it, and its picture
+   *  or voice note downloaded. Null when it is not a reply. */
+  private async quotedOf(msg: any, unwrapped: any):
+      Promise<{ text: string; sender: string; kind: string; media?: string } | null> {
+    const ctx = Object.values(unwrapped || {})
+      .map((part: any) => part?.contextInfo)
+      .find((c: any) => c?.quotedMessage);
+    if (!ctx) return null;
+    const inner = baileysExtractMessageContent(ctx.quotedMessage);
+    if (!inner) return null;
+    const kind = inner.imageMessage ? 'image' : inner.audioMessage ? 'audio'
+      : inner.videoMessage ? 'video' : inner.documentMessage ? 'document' : 'text';
+    const text = this.getTextContent(inner) || '';
+    let media: string | undefined;
+    if (kind === 'image' || kind === 'audio') {
+      // downloadMediaMessage reads the media keys off the message itself, so a
+      // stand-in with the quoted content and its id is enough.
+      const standIn = {
+        key: { remoteJid: msg.key.remoteJid, id: ctx.stanzaId, participant: ctx.participant, fromMe: false },
+        message: ctx.quotedMessage,
+      };
+      const mime = kind === 'image' ? inner.imageMessage?.mimetype : (inner.audioMessage?.mimetype ?? 'audio/ogg');
+      media = (await this.downloadMedia(standIn, mime ?? undefined)) ?? undefined;
+    }
+    return { text: text.slice(0, 4000), sender: ctx.participant || '', kind, ...(media ? { media } : {}) };
   }
 
   private getTextContent(message: any): string | null {

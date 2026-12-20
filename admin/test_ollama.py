@@ -207,10 +207,6 @@ check("  the saved model is the one tested: no note",
 _r = A._probe_on_pi("subagent", "ollama-text:qwen3.5:9b")
 check("  a model saved since the deploy: said", any("deploy nanobot" in st["step"] or "desplegá" in st["step"]
                                                   for st in _r["steps"]), _r["steps"])
-_doc.update(model="deepseek-v4-pro", base="https://opencode.ai/zen/v1")
-_r = A._probe_on_pi("subagent_powerful", "opencode-go/deepseek-v4-pro")
-check("  Go picked but Zen still running: said, though the names match",
-      any("deploy nanobot" in st["step"] or "desplegá" in st["step"] for st in _r["steps"]), _r["steps"])
 A.subprocess.run = _sp.run
 
 print("\nsaving: roles and the fallback chain follow their setup")
@@ -359,6 +355,8 @@ check("nor a hosted model, a typed URL or the flat plan",
           "openai-compatible:some-model", "opencode-go/kimi-k2.7-code", "ollama:")))
 check("and the rule is Private's alone: other roles may still go hosted",
       not A._not_local_for("everyday", "gpt-6-luna") and not A._not_local_for("private", ""))
+check("Private may borrow the Programmer's local model, on this machine's card",
+      not A._not_local_for("private", "programmer-local:programmer-local"))
 
 print("\nA hosted benchmark row names its cloud")
 check("a bare model is OpenCode Zen", A._bench_host({}, "deepseek-v4-flash") == "OpenCode Zen")

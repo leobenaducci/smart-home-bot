@@ -246,16 +246,21 @@ def test_a_call_in_the_action_with_too_many_arguments_is_left_alone():
 
 def test_the_history_keeps_the_skill_call_not_its_program():
     # 2026-09-24: the base64 program stayed in history and added ~16k tokens
-    # to every later request of the turn.
-    from household.fork_compat import _history_tool_calls
-    from nanobot.providers.base import LLMResponse, ToolCallRequest
+    # to every later request of the turn. The response hook rewrites the
+    # assistant message before the tools run.
+    import asyncio
+    from types import SimpleNamespace
+
+    from nanobot.agent.tools.registry import ToolRegistry
+    from nanobot.household.hooks import HouseholdResponseHook
     big = "python -c \"import base64; exec(base64.b64decode(b'" + "QUFB" * 5000 + "'))\""
-    r = LLMResponse(content="", tool_calls=[
-        ToolCallRequest(id="1", name="exec", arguments={"command": big}),
-        ToolCallRequest(id="2", name="exec", arguments={"command": "ls"})])
-    r._skills_by_index = {0: "lights"}
-    r._skill_invocations = {0: {"action": "turn_on", "device": "Oficina"}}
-    calls = _history_tool_calls(r)
+    message = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "1", "type": "function", "function": {"name": "exec", "arguments": json.dumps({"command": big})}},
+        {"id": "2", "type": "function", "function": {"name": "exec", "arguments": '{"command": "ls"}'}}]}
+    hook = HouseholdResponseHook(ToolRegistry())
+    hook._skill_calls = {"1": ("lights", {"action": "turn_on", "device": "Oficina"})}
+    asyncio.run(hook.before_execute_tools(SimpleNamespace(messages=[{"role": "user", "content": "x"}, message])))
+    calls = message["tool_calls"]
     # Named after the skill, as the model thinks of the call: copying it back
     # is a skill call the runner rescues, not a shell comment run as a command.
     assert calls[0]["function"]["name"] == "lights"

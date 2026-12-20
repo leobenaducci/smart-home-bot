@@ -109,3 +109,18 @@ async def test_a_missed_deadline_takes_the_fallback_but_is_not_an_outage(monkeyp
     r, _ = await _ask(p)
     assert r.error_code == "first_output_timeout"
     assert outages.FallbackProvider._should_fallback(r) and not outages.outage_shaped(r)
+
+
+def test_out_of_credit_is_an_outage_although_it_is_a_400_invalid_request():
+    """Anthropic's spent balance is a 400 `invalid_request_error`: request-shaped
+    by its markers, but the model is unavailable, so a window must open."""
+    from nanobot.household import outages
+    from nanobot.providers.base import LLMResponse
+    spent = LLMResponse(content="Your credit balance is too low to access the Anthropic API.",
+                        finish_reason="error", error_status_code=400,
+                        error_type="invalid_request_error")
+    assert outages.outage_shaped(spent)
+    bad_image = LLMResponse(content="upstream request failed: [invalid_request_error] invalid image",
+                            finish_reason="error", error_status_code=400,
+                            error_type="invalid_request_error")
+    assert not outages.outage_shaped(bad_image), "a bad request still opens no window"

@@ -118,6 +118,11 @@ def _member(cfg: dict, mid: str) -> dict:
     return {"id": mid}
 
 
+def member_secret_names(cfg: dict) -> list[str]:
+    """The `member_secrets:` the configured plugins declare, by name."""
+    return [r["name"] for r in D.plugin_member_secrets(D.load_plugins(cfg))]
+
+
 def member_env(cfg: dict, mid: str, index: int) -> list[str]:
     """Everything one instance's container is given, derived from `mid`.
 
@@ -144,9 +149,12 @@ def member_env(cfg: dict, mid: str, index: int) -> list[str]:
         "OLLAMA_VISION_URL=${OLLAMA_VISION_URL:-}",
         "OPENAI_COMPATIBLE_API_KEY=${OPENAI_COMPATIBLE_API_KEY:-disabled}",
         "EVERYDAY_LOCAL_API_KEY=${EVERYDAY_LOCAL_API_KEY:-disabled}",
+        # The Programmer's local model, when the Private chat borrows it.
+        "PROGRAMMER_LOCAL_API_KEY=${PROGRAMMER_LOCAL_API_KEY:-disabled}",
         "OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}",
         "NANOGPT_API_KEY=${NANOGPT_API_KEY:-}",
         "OPENAI_API_KEY=${OPENAI_API_KEY:-}",
+        "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}",
         "TOGETHER_API_KEY=${TOGETHER_API_KEY:-}",
         # The two image slots, chosen on the admin page's Models tab and
         # exported by `image_model_env()`. All four are passed even when the
@@ -189,6 +197,10 @@ def member_env(cfg: dict, mid: str, index: int) -> list[str]:
         "NANOBOT_N8N_BASE_URL=${NANOBOT_N8N_BASE_URL:-}",
         f"PAPERLESS_API_TOKEN=${{PAPERLESS_API_TOKEN_{sfx}:-}}",
         "PAPERLESS_URL=${PAPERLESS_URL:-http://paperless.home:21030}",
+        # Their own key to the household's Immich, when it has one
+        # (`services.immich`). Empty, not a name: this stack never runs one.
+        "IMMICH_URL=${IMMICH_URL:-}",
+        f"IMMICH_API_KEY=${{IMMICH_API_KEY_{sfx}:-}}",
         # The camera wall's API. Empty, not a name: the deployer exports the
         # real one from `dns.cameras` and `services.home-cameras.web_port`,
         # and camera-feed's own default was the port inside that container.
@@ -264,6 +276,13 @@ def member_env(cfg: dict, mid: str, index: int) -> list[str]:
         # routes return the agent's commands and their output.
         "NANOBOT_DEBUG_SECRET=${NANOBOT_DEBUG_SECRET:-}",
     ]
+    # Each person's own key to a service a plugin brought along
+    # (`contributes.nanobot.member_secrets:`). Under the plain name inside the
+    # container, from the `_USER_<n>` one -- the same shape as their Paperless
+    # token above, and the reason it is written here rather than into the
+    # shared contributions file: that file is one file for every member.
+    for name in member_secret_names(cfg):
+        env.append(f"{name}=${{{name}_{sfx}:-}}")
     return env
 
 

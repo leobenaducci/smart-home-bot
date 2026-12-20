@@ -39,7 +39,6 @@ import time
 
 from .floorplan import contains
 
-SEARCH_S = 300
 BEACON_UUID = "6f2c1b9e-4d3a-4e8f-9b17-2a5c0d8e7f31"   # this stack's, the same in every house
 BEACON_MAJOR = 4701
 TX_1M = -59            # the beacon's strength at one metre, as the app advertises it

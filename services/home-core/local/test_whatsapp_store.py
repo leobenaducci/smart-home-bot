@@ -176,14 +176,62 @@ def approve(chat_id):
 
 
 JANA = '56911@s.whatsapp.net'          # left in reply_mode 'ask' above
+_pushed, _told = [], []
+A._alfred_notify = lambda username, prompt, **kw: (_told.append(prompt) or 'Tenía una respuesta para Jana. ¿Se la envío?')
+A._ntfy_topic = lambda username: 'topic'
+A._user_watching = lambda username: False
+A.send_ntfy = lambda topic, message, **kw: _pushed.append((message, kw))
 check("with no approval, nothing goes out", outbound(JANA).get('allowed') is False,
       outbound(JANA))
+for _ in range(100):
+    if _pushed:
+        break
+    time.sleep(0.02)
+check("the held reply is put to the user by Alfred", _told and 'ask' in _told[0], _told)
+check("  and a push says a reply is waiting, so the question is not missed",
+      _pushed and _pushed[0][0].startswith('Tenía una respuesta') and 'Jana' in _pushed[0][1].get('title', ''),
+      _pushed)
+check("  and Alfred is given the chat to send to, so a yes cannot go nowhere",
+      _told and f'"chat":"{JANA}"' in _told[0] and f'chat_id "{JANA}"' in _told[0], _told[:1])
+
+_hist = []
+A.append_user_history = lambda username, entry, *a, **kw: _hist.append(entry)
+_pushed.clear()
+r = outbound('homeweb:999:2026-12-19:1', 'para Jana')
+check("a send to something that is not a WhatsApp chat is refused",
+      r.get('allowed') is False, r)
+check("  and the user is told it did not go out",
+      _hist and ('para Jana' in _hist[-1]['text'] or 'send_wrong_target' in _hist[-1]['text'])
+      and _pushed, (_hist, _pushed))
+
+_watch = []
+_real_watch = A._wa_approval_watch
+A._wa_approval_watch = lambda *a, **kw: _watch.append(a)
 r = approve(JANA)
 check("the user can approve one reply", r.status_code == 200 and r.get_json()['ok'],
       r.get_json())
+for _ in range(100):
+    if _watch:
+        break
+    time.sleep(0.02)
+check("  and the approval is watched", len(_watch) == 1 and _watch[0][1] == JANA, _watch)
 check("and then it is allowed", outbound(JANA).get('allowed') is True)
 check("but only once — the approval is consumed by the send",
       outbound(JANA).get('allowed') is False, outbound(JANA))
+
+print("\nan approval nobody used is reported")
+_hist.clear()
+_c = A._wa_conn()
+_c.execute('UPDATE wa_chats SET approved_until = ? WHERE chat_id = ?', (4102444800, JANA))
+_c.commit()
+_c.close()
+_real_watch(_WHO['u'], JANA, 'Jana', 4102444800, wait=0)
+check("still unused after the wait: the user hears it was not sent",
+      _hist and ('Jana' in _hist[-1]['text'] or 'approved_not_sent' in _hist[-1]['text']), _hist)
+_hist.clear()
+_real_watch(_WHO['u'], JANA, 'Jana', 123, wait=0)
+check("used (or replaced by a newer yes): nothing is said", _hist == [], _hist)
+
 
 send('56955@s.whatsapp.net', 'buenas vecino', name='Vecino')
 OFF = '56955@s.whatsapp.net'
@@ -248,6 +296,55 @@ check("nor can she mute one of them",
       r.get('error') is not None, r)
 as_user(USER1)
 check("and Alex's is untouched", len(search('jana')['entries']) == 3, search('jana'))
+
+print("\na Studio picture asked for from a WhatsApp chat goes back there")
+_WHO['u'] = USER1
+_GROUP = '120363000000000000@g.us'
+r = client.post('/chat/whatsapp/studio-reply', headers=_h(), json={'chat_id': _GROUP, 'jobs': ['jb1', '../x']})
+check("the skill registers the job and the chat", r.status_code == 200 and r.get_json().get('jobs') == 1,
+      r.get_json())
+check("  only a WhatsApp chat", client.post('/chat/whatsapp/studio-reply', headers=_h(),
+      json={'chat_id': 'homeweb:x', 'jobs': ['jb1']}).status_code == 400)
+
+
+class _Resp:
+    def __init__(self, content=b'', ok=True):
+        self.content, self.ok, self.status_code, self.text = content, ok, 200 if ok else 500, ''
+
+    def raise_for_status(self):
+        if not self.ok:
+            raise A.requests.HTTPError('500')
+
+
+_handed, _fetched = [], []
+_real_get, _real_post = A.requests.get, A.requests.post
+A.requests.get = lambda url, **kw: (_fetched.append(url) or _Resp(b'\x89PNG fake'))
+
+
+def _assistant(url, json=None, **kw):
+    if url.endswith('/whatsapp/send'):
+        _handed.append(json)
+        _handed.append(outbound(json['chat_id'], json['text']))       # the bridge asks the gate
+        _handed.append(outbound(json['chat_id'], 'y otra'))           # anything after it
+        return _Resp()
+    return _real_post(url, json=json, **kw)
+
+
+A.requests.post = _assistant
+A._nanobot_for = lambda u: ('http://nanobot-test/v1', 'user1')
+A.STUDIO_URL = 'http://studio-test'
+check("the finished job's picture is fetched and handed to the assistant for that chat",
+      A._wa_studio_deliver(USER1, 'jb1', 'p1', ['images/a.mp4', 'images/a.png'], 'un gato')
+      and _fetched == ['http://studio-test/api/projects/p1/file/images/a.png']
+      and _handed[0]['chat_id'] == _GROUP and _handed[0]['media'][0]['name'] == 'a.png'
+      and A.base64.b64decode(_handed[0]['media'][0]['data']) == b'\x89PNG fake', (_fetched, _handed[:1]))
+check("  and the gate lets that one message through, whatever the chat's mode",
+      _handed[1].get('allowed') is True and _handed[1].get('mode') == 'owner', _handed[1])
+check("  and only that one", _handed[2].get('allowed') is False, _handed[2])
+_handed.clear()
+check("a job nobody asked for from WhatsApp sends nothing",
+      not A._wa_studio_deliver(USER1, 'jb1', 'p1', ['images/a.png'], '') and _handed == [], _handed)
+A.requests.get, A.requests.post = _real_get, _real_post
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("\n%d checks failed" % len(failures) if failures else "\nall checks passed")

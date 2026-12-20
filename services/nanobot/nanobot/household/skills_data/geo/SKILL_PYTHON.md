@@ -84,10 +84,14 @@ def where_is(person=None, user=None):
     who = person or user
     return _curl("GET", "whereabouts", params={"user": who} if who else None)
 
-def save_place(name, lat, lng, radius=None):
+def save_place(name, lat, lng, radius=None, shop=None):
     body = {"name": str(name), "lat": float(lat), "lng": float(lng)}
     if radius is not None: body["radius"] = int(radius)
+    if shop is not None: body["shop"] = bool(shop)
     return _curl("POST", "places", body)
+
+def mark_shop(place_id, shop=True):
+    return _curl("POST", f"places/{int(place_id)}/shop", {"shop": bool(shop)})
 
 def list_places():
     return _curl("GET", "places")

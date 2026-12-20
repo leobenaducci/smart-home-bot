@@ -3,7 +3,7 @@
 
 {# The coding benchmark (admin/codebench.py). Separate from the Models page's
    benchmark, which measures the assistant's roles through nanobot: this one
-   gives a local model the Programmer's harness, opencode, and five fixed
+   gives a local model the Programmer's harness, omp, and ten fixed
    problems on the Studio's card, and keeps what it did on the way. #}
 
 <style>
@@ -109,7 +109,7 @@
   .cb-copy-btn { position: absolute; top: 6px; right: 6px; padding: 2px 8px; font-size: .72rem; }
   h2.cb-section { margin-top: var(--s5); }
   h2.cb-section + .intro { max-width: 78ch; color: var(--ink-soft); font-size: .88rem; margin: 4px 0 var(--s3); }
-  /* The score, and five lamps under it: one per problem, lit when passed. */
+  /* The score, and a lamp per problem under it: one per problem, lit when passed. */
   .cb-pips { display: flex; gap: 3px; margin-top: 5px; justify-content: flex-end; }
   .cb-pips i { width: 7px; height: 7px; border-radius: 50%; background: var(--edge); }
   .cb-pips i.on { background: var(--live); }

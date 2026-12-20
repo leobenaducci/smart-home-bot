@@ -114,8 +114,18 @@ def request_shaped(response: LLMResponse) -> bool:
 
 
 def outage_shaped(response: LLMResponse) -> bool:
-    """An error that says the model is unavailable, not that the request was wrong."""
-    return (response.finish_reason == "error" and FallbackProvider._should_fallback(response)
+    """An error that says the model is unavailable, not that the request was wrong.
+
+    Out of credit wins over the request-shaped markers: Anthropic answers a
+    spent balance as a 400 `invalid_request_error`, which `request_shaped`
+    would otherwise take for a bad request -- the fallback still ran, but no
+    window opened, so every turn paid a failed call on the dead model first.
+    """
+    if response.finish_reason != "error":
+        return False
+    if LLMProvider.is_arrearage_response(response):
+        return True
+    return (FallbackProvider._should_fallback(response)
             and response.error_kind not in ("authentication", "oauth_auth_required")
             and response.error_code != "first_output_timeout"
             and not request_shaped(response))

@@ -174,10 +174,6 @@ _PYTHON_GUIDE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Module-level store mapping ToolCallRequest.id → original skill invocation JSON.
-# Set by extract_json_skill_invocations; consumed (and cleared) by _maybe_translate_skill_calls.
-_SKILL_INVOCATION_STORE: dict[str, dict] = {}
-
 
 def _extract_python_guide(skill_content: str) -> str | None:
     """Extract the '## Python Translation Guide' section from a SKILL.md."""
@@ -375,34 +371,6 @@ def _static_skill_translation(invocation: dict, python_guide: str) -> str | None
     )
 
 
-def _history_tool_calls(response: "LLMResponse") -> list[dict[str, Any]]:
-    """The tool calls as the conversation keeps them.
-
-    A translated skill call runs as `python -c "exec(base64(...))"` carrying
-    the skill's whole Python guide, and that string stayed in the history as
-    the call's arguments: base64 tokenises badly, so one lights call added
-    ~16k tokens to every later request of the turn (deepseek 34k -> 49k, a
-    Qwen3.8 plan step 9.7k -> 25.5k, 2026-09-24). What was asked is what the
-    model needs to read back; the program is the runtime's business.
-    """
-    skills = getattr(response, "_skills_by_index", None) or {}
-    invocations = getattr(response, "_skill_invocations", None) or {}
-    out = []
-    for i, tc in enumerate(response.tool_calls):
-        call = tc.to_openai_tool_call()
-        if i in skills:
-            # As the model thinks of it: a call named after the skill, with
-            # the action and its arguments. Recorded as `exec` with a comment,
-            # Bonsai 2 copied that comment back as a shell command eighteen
-            # times in one step (2026-09-25); a call named after a skill is
-            # one the runner already turns back into the skill if it is copied
-            # (_lift_skill_named_tool_calls).
-            call["function"]["name"] = skills[i]
-            call["function"]["arguments"] = _json.dumps(invocations.get(i, {}), ensure_ascii=False)
-        out.append(call)
-    return out
-
-
 def _load_skill_python_guide(skill_md_path: str) -> str | None:
     """Load Python translation guide from SKILL_PYTHON.md next to the SKILL.md,
     falling back to an embedded '## Python Translation Guide' section."""
@@ -566,6 +534,8 @@ _ACTION_TO_SKILL: dict[str, str] = {
     # notifications (what the phone relayed — i.e. what people SENT the user)
     "search_notifications": "notifications", "list_notifications": "notifications",
     "reply_notification": "notifications",
+    # calendar (the person's phone calendars, read only)
+    "list_calendar_events": "calendar", "search_calendar": "calendar",
     # whatsapp (the conversations themselves, not the on-screen alert)
     "search_messages": "whatsapp", "list_messages": "whatsapp",
     "list_chats": "whatsapp",
@@ -576,6 +546,11 @@ _ACTION_TO_SKILL: dict[str, str] = {
     "delete_document": "paperless", "trash_document": "paperless",
     "list_tags": "paperless", "list_correspondents": "paperless",
     "list_document_types": "paperless", "list_tasks": "paperless",
+    # immich (the person's own photo library)
+    "search_photos": "immich", "find_photos": "immich",
+    "list_albums": "immich", "album_photos": "immich",
+    "show_photo": "immich", "photo_info": "immich",
+    "create_album": "immich", "add_to_album": "immich",
     # weather
     "get_weather": "weather", "get_forecast": "weather",
     "get_conditions": "weather",
@@ -636,7 +611,8 @@ _ACTION_TO_SKILL: dict[str, str] = {
     "make_video": "studio", "studio_queue": "studio",
     # family-message (Alfred → another member's Alfred)
     "send_family_message": "family-message", "send_message_to": "family-message",
-    "ask_family": "family-message",
+    "ask_family": "family-message", "announce": "family-message",
+    "list_announcements": "family-message", "remove_announcement": "family-message",
     # notifications (other apps' notifications relayed from the phone)
     "reply_notification": "notifications", "list_notifications": "notifications",
     # file-share (continued)
@@ -668,7 +644,7 @@ _ACTION_TO_SKILL: dict[str, str] = {
     "remove_fact": "family", "remove_note": "family",
     # geo (saved places, location reminders, whereabouts, live location)
     "where_is": "geo", "whereabouts": "geo",
-    "save_place": "geo", "list_places": "geo", "delete_place": "geo",
+    "save_place": "geo", "list_places": "geo", "delete_place": "geo", "mark_shop": "geo",
     "add_reminder": "geo", "list_reminders": "geo", "cancel_reminder": "geo",
     "get_location": "geo", "locate": "geo",
     "track": "geo", "stop_track": "geo", "track_status": "geo",

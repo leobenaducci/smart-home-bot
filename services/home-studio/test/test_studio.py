@@ -1491,8 +1491,11 @@ A.NOTIFY_URL = "https://portal.invalid/studio/api/notify"
 A._notify({"id": "jb1", "kind": "board", "owner": JUANA, "project": sbp["id"], "target": s1id, "title": "",
            "params": {"refine": {"rounds": 1, "threshold": 8, "round": 0}}, "ok": True})
 A._notify({"id": "jb2", "kind": "board", "owner": JUANA, "project": sbp["id"], "target": s1id, "title": "",
-           "params": {}, "ok": True})
+           "params": {}, "ok": True, "files": ["images/x.png"]})
 A.requests.post, A.NOTIFY_URL = saved_post, saved_url
+check("the portal is told which job finished and its files (to send a picture back where it was asked)",
+      any(j.get("job") == "jb2" and j.get("files") == ["images/x.png"] for u, j in hooked if u.endswith("/notify")),
+      hooked)
 check("  a frame drawn inside a refine loop goes back to the portal to be looked at -- only that one",
       [u for u, _ in hooked if u.endswith("/frame-review")] == ["https://portal.invalid/studio/api/frame-review"]
       and next(j for u, j in hooked if u.endswith("/frame-review"))["job"] == "jb1", hooked)

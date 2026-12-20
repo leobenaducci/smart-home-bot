@@ -757,6 +757,19 @@ at all (older messages stay; muting is not deleting). `reply_mode` defaults
 **`off`** for every chat and always will: `off` / `ask` / `auto`, and it is
 re-read here on every message rather than trusted from a prompt.
 
+**The scout** (`start_wa_scout`, a thread started at boot; `WA_SCOUT=0` turns
+it off) reads each chat's new messages once they have been quiet for two
+minutes, every three minutes, at most six hours back (one hour for a chat it
+has never read), with its place kept per chat in `wa_scout`. The house's own
+small model (the titler's endpoint, so the text never leaves the house to be
+screened) answers YES/NO to "is there a date here this person may need"; only a
+YES goes to Alfred, in the `wa-scout` session, who answers `CREATED: ...` (he
+made the reminder), `ASK: ...` (a yes/no question for the person) or
+`SILENCE`. The first two land in the chat with Alfred and are pushed; anything
+else is dropped. It has no way to write in WhatsApp, and messages that name
+Alfred are skipped: those are the bridge's. Household rule (2026-12-18): Alfred
+speaks in a chat only when the owner names him, which is `reply_mode` `off`.
+
 **`ask` needs a way to say yes**, or it is just a slower `off` — which is what
 it was until `POST /chat/whatsapp/approve` existed. The draft is delivered to
 the user through their own Alfred; if they say to send it, Alfred approves that
@@ -1477,6 +1490,47 @@ app rewrites the whole link onto its own host, so only path + query matter (see
 dividers and the sidebar spell the date out (`formatDayFull`), and history is
 painted with each message's own timestamp — not the paint time.
 
+## Supermarkets (`places.shop`)
+
+A saved place can be marked `shop` (`POST /geo/api/places/<id>/shop`, or
+`"shop": true` on save; Alfred's geo skill has `mark_shop`). While a person's
+last geofence event is entering one, `/chat/api/upcoming` puts the shopping
+list's open items first (`kind: 'grocery'`, the overflow folded into the last
+row) and answers `at_shop: true`; the phone refreshes the widget right after
+reporting an enter or exit, so it appears on arrival and goes on leaving.
+
+## Phone calendars (`calendar.db`, `/chat/calendar/*`)
+
+The Alfred app reads every calendar on the phone through Android's one
+calendar provider (`calendar/CalendarSync.kt`): each Google account, Outlook
+when the Outlook app's "Sync calendars" is on, Samsung's, a work Exchange
+account. It needs `READ_CALENDAR`, asked with the other startup permissions.
+
+- `POST /chat/calendar/sync` (native auth, CSRF-exempt like the location
+  report): a **snapshot** from yesterday to five weeks out, sent hourly by a
+  WorkManager job and on each foreground (at most every five minutes). It
+  *replaces* that person's rows, so a deleted or moved event is right after the
+  next sync and nothing is reconciled. Hidden calendars, cancelled events and
+  invitations the person declined are not sent.
+- All-day events arrive at midnight UTC of their date (Android's convention);
+  `_cal_all_day_ms` moves them to local midnight, or west of Greenwich they
+  would show on the evening before.
+- `GET /chat/calendar/events?start=&days=&q=`: what Alfred's `calendar` skill
+  reads. Before a phone has sent anything it answers 404 with `CAL_NOT_SHARED`,
+  so Alfred says how to fix it rather than "nothing on".
+- The widget's `/chat/api/upcoming` adds the next `CAL_WIDGET_HOURS` as
+  `kind: "event"` items; the widget keeps one on screen until it ends and opens
+  the calendar app at its time.
+
+Read only: Alfred cannot add or change events, and does not remind about them
+unless asked (the calendar apps already alert). The morning greeting lists
+today's.
+
+Quick add (`/chat/api/quick-add`) is also the phone's "Recordatorio" share
+target: shared text (a WhatsApp message or a stretch of a chat), up to
+`QUICK_ADD_IMAGES` screenshots, or a voice note (`audio`, a data: URL that
+`_quick_add_transcribe` sends to Whisper before Alfred reads it).
+
 ## Task notification action buttons (`/tasks/api/notify-action`)
 
 Pending-task reminders carry ntfy action buttons (`_task_reminder_actions`):
@@ -1547,10 +1601,9 @@ Two things to know before changing this code:
 
 - User-facing strings are Spanish. Sizes/dates use `es` formatting.
 - Secrets come from env vars with safe empty defaults (`SMB_PASSWORD`,
-  `PUSHOVER_*`, `NTFY_BASE_URL`); never hardcode. `.env` is gitignored.
+  `NTFY_BASE_URL`); never hardcode. `.env` is gitignored.
   Exception: `SECRET_KEY`/`DEBUG_API_KEY` have **no** fallback — see Auth model.
-- Notifications: **Pushover** (`send_pushover`, single household key) for general
-  alerts; **ntfy** (`send_ntfy`, per-user) for share notifications.
+- Notifications: **ntfy** (`send_ntfy`, per-user).
 - `local/backup_data/` is a mounted volume — the SQLite DBs there persist across
   deploys; don't commit their contents.
 - Templates other than `files.html`: `index.html` (dashboard), `chat.html`

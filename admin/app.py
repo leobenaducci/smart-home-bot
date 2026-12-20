@@ -801,28 +801,6 @@ def household_services(cfg: dict) -> list:
             for c in (cfg.get("custom_services") or [])]
 
 
-def _interpolate_or_blank(deployer, value: str, cfg: dict) -> str:
-    """A tile's href, or nothing if it names something this config has not got.
-
-    A row with a blank link is a household seeing that the plugin is there and
-    that its address cannot be worked out yet. An exception here is a page that
-    will not open, which is strictly worse on the screen somebody would use to
-    fix it.
-    """
-    try:
-        return deployer.interpolate(value, cfg)
-    except Exception:  # noqa: BLE001
-        return ""
-
-
-def _browsable_hub(cfg: dict) -> str:
-    deployer = _deployer()
-    try:
-        return deployer.browsable_address(cfg, "hub")
-    except Exception:  # noqa: BLE001
-        return ((cfg.get("hosts") or {}).get("hub") or {}).get("address", "127.0.0.1")
-
-
 def load_manifest() -> dict:
     """What this package ships, and only that. See `all_services_merged`."""
     return yaml.safe_load(MANIFEST.read_text()) if MANIFEST.exists() else {}
@@ -1041,12 +1019,59 @@ def member_env_suffix(member: str) -> str:
 MEMBER_SECRET_KEYS = [
     ("NANOBOT_API_SECRET_{S}", "generated"),
     ("PAPERLESS_API_TOKEN_{S}", "optional"),
+    # Their own key to the household's Immich (`services.immich`), which
+    # Immich issues per account and this stack cannot mint: pasted on their
+    # page. Kept when the feature is switched off, deleted with the person.
+    ("IMMICH_API_KEY_{S}", "optional"),
 ]
+
+# Keys a person pastes on their own page, for an optional feature this stack
+# connects to but does not run. Shown only while the feature is on.
+CORE_PERSON_KEYS = [
+    {"name": "IMMICH_API_KEY", "service": "immich",
+     "label": "admin.profile.immich_key", "help": "admin.profile.immich_key_help"},
+]
+
+
+def plugin_member_secrets() -> list[dict]:
+    """Each person's own credentials the configured plugins declare
+    (`contributes.nanobot.member_secrets:`): `{name, label, help, plugin}`.
+    Empty when the plugins cannot be read, like everything else here that
+    reads them -- this page has to keep answering."""
+    deployer = _deployer()
+    if deployer is None or not hasattr(deployer, "plugin_member_secrets"):
+        return []
+    try:
+        return deployer.plugin_member_secrets(load_plugins())
+    except Exception as exc:  # noqa: BLE001
+        print(f"admin: cannot read plugin member secrets: {exc}",
+              file=sys.stderr, flush=True)
+        return []
+
+
+def person_keys(cfg: dict) -> list[dict]:
+    """What a person's "Personal keys" card offers: the optional features this
+    stack connects to that are switched on, then whatever plugins declare.
+    Each `{name, label, help, source}`, labels already translated."""
+    loc = current_locale(cfg)
+    services = cfg.get("services") or {}
+    rows = [{"name": k["name"], "source": k["service"],
+             "label": translator(k["label"], locale=loc),
+             "help": translator(k["help"], locale=loc)}
+            for k in CORE_PERSON_KEYS
+            if (services.get(k["service"]) or {}).get("enabled", False)]
+    rows += [{"name": r["name"], "source": r["plugin"], "label": r["label"],
+              "help": r["help"]} for r in plugin_member_secrets()]
+    return rows
 
 
 def member_keys(member: str) -> list[tuple[str, str]]:
     suffix = member_env_suffix(member)
-    return [(tpl.replace("{S}", suffix), kind) for tpl, kind in MEMBER_SECRET_KEYS]
+    # A plugin's per-person keys belong to the person as much as the core's
+    # do: listed on the secrets page under them, and deleted with them.
+    return ([(tpl.replace("{S}", suffix), kind) for tpl, kind in MEMBER_SECRET_KEYS]
+            + [(f"{row['name']}_{suffix}", "optional")
+               for row in plugin_member_secrets()])
 
 
 def get_secret(key: str) -> str:
@@ -1209,6 +1234,8 @@ IMPACT = {
     "assistant.harness": ["nanobot", "nanobot-house"],
     "assistant.routing": ["nanobot", "nanobot-house"],
     "assistant.models.titles": ["home-core"],
+    # HomeCore reads whether this one is local (NOTIF_JUDGE_ALL).
+    "assistant.models.notifications": ["home-core"],
     "assistant.models.documents": ["home-paperless"],
     # The Speech card on the Models page. faster-whisper's own block already
     # marks faster-whisper; audio.cpp's package is ALSO read by the voice
@@ -1224,11 +1251,16 @@ IMPACT = {
     # both proxies' HOUSE_ONLY_APPS
     # (`house_only`). Switching it on redeployed only home-studio itself, and
     # the portal kept answering "not configured".
+    # Only the per-member assistants read it: their IMMICH_URL and whether the
+    # immich skill is on. The room assistant never has it.
+    "services.immich": ["nanobot"],
     "services.home-studio": ["home-core", "nanobot", "nanobot-house",
                              "local-proxy", "cloud-proxy"],
     # Written into each member's agent front matter and read by opencode only
     # at startup, so the unit that rewrites those files has to run again.
     "cloud.opencode.model": ["alfred-mcp"],
+    # Written into omp-serve's env file, which the alfred-mcp deploy renders.
+    "cloud.opencode.cloud_thinking": ["alfred-mcp"],
     # The Programmer's local model: alfred-mcp writes its llama-server unit
     # and opencode's provider for it, the portal reads which model to name.
     "cloud.opencode.fallback": ["alfred-mcp", "home-core"],
@@ -1307,7 +1339,7 @@ SECRET_IMPACT = {
     "OPENAI_COMPATIBLE_API_KEY": ["nanobot", "nanobot-house", "home-core", "home-paperless"],
     # alfred-mcp is the unit that writes opencode's provider file
     # (OPENCODE_PROVIDER_KEYS in deploy.py).
-    "ANTHROPIC_API_KEY": ["alfred-mcp"],
+    "ANTHROPIC_API_KEY": ["alfred-mcp", "nanobot", "nanobot-house", "home-core"],
     # Read by ./home-stack backup on the host, not by any container.
     # Listed so the secrets page shows it and can generate it.
     "BACKUP_ENCRYPTION_KEY": [],
@@ -1319,6 +1351,7 @@ SECRET_IMPACT = {
 SECRET_PREFIX_IMPACT = {
     "NANOBOT_API_SECRET_USER_": ["nanobot", "home-core"],
     "PAPERLESS_API_TOKEN_USER_": ["nanobot"],
+    "IMMICH_API_KEY_USER_": ["nanobot"],
     "HOMECORE_PROXY_TOKEN_USER_": ["nanobot"],
 }
 
@@ -1400,6 +1433,11 @@ def secret_impact(key: str) -> list[str]:
     for prefix, services in SECRET_PREFIX_IMPACT.items():
         if key.startswith(prefix):
             return services
+    # A plugin's per-person key reaches that person's assistant and nothing
+    # else (deploy.py refuses it anywhere but `nanobot`).
+    for row in plugin_member_secrets():
+        if re.fullmatch(re.escape(row["name"]) + r"_USER_\d+", key):
+            return ["nanobot"]
     return []
 
 
@@ -3062,7 +3100,9 @@ def _not_local_for(role: str, value: str) -> bool:
     if role not in model_catalogue.LOCAL_ONLY or not value:
         return False
     prefix, sep, rest = str(value).partition(":")
-    return not (sep and rest and OI.provider_of_prefix(prefix))
+    # `programmer-local:` is the Programmer's local model, lent to Private
+    # (deploy.py PROGRAMMER_LOCAL_PROVIDER): on this machine's card too.
+    return not (sep and rest and (OI.provider_of_prefix(prefix) or prefix == "programmer-local"))
 
 
 _PROBE_PREFIXES = {
@@ -3215,8 +3255,7 @@ def _probe_on_pi(role: str, configured: str = "") -> dict:
     run through pi inside an assistant (nanobot/harness/probe.py), because that
     is where the model will run -- a direct question says it answers, not that
     it can use pi's tools and hand back a file. Bench mode: the document is
-    stubbed, nothing reaches the share. An OpenCode Go model is reached from
-    pi, the one place it may be; this page never calls Go itself."""
+    stubbed, nothing reaches the share."""
     containers = bench_containers()
     if not containers:
         return {"ok": False, "error": "no assistant container is running"}
@@ -3240,16 +3279,14 @@ def _probe_on_pi(role: str, configured: str = "") -> dict:
         steps.append({"step": _t_or("admin.models.pi_probe_model", "ran on pi with {model}",
                                     model=doc["model"]), "ok": None})
         # The assistant runs the config it was deployed with. A choice saved
-        # since is not what was tested -- same name on another endpoint (Zen
-        # where Go was picked) included -- and the page says so.
-        want_go = configured.startswith("opencode-go/")
-        want = configured.split("/", 1)[1] if want_go else local_model(configured)[0].split(":", 1)[-1] \
-            if local_model(configured)[0].startswith("ollama:") else configured
-        on_go = "/zen/go/" in str(doc.get("base") or "")
-        if configured and (want != doc["model"] or want_go != on_go):
+        # since is not what was tested, and the page says so. (A Go model
+        # cannot be saved for a role, so there is no endpoint to compare.)
+        want = (local_model(configured)[0].split(":", 1)[-1]
+                if local_model(configured)[0].startswith("ollama:") else configured)
+        if configured and want != doc["model"]:
             steps.append({"step": _t_or("admin.models.pi_probe_stale",
                                         "the assistants still run {model}; deploy nanobot to test {configured}",
-                                        model=doc["model"] + (" (Go)" if on_go else ""),
+                                        model=doc["model"],
                                         configured=configured), "ok": None})
     if doc.get("error") and doc.get("ok") is not True:
         steps.append({"step": _t_or("admin.models.pi_probe_error", "stopped"),
@@ -3586,7 +3623,7 @@ def models_page():
                     fb = opencode.setdefault("fallback", {})
                     fb["model"] = local
                     ctx = request.form.get("code_local_context", type=int) or 65536
-                    fb["context"] = ctx if 4096 <= ctx <= 262144 else 65536
+                    fb["context"] = ctx if 4096 <= ctx <= 393216 else 65536
                     fb.setdefault("gpu", _codebench_gpu() if _codebench_gpu() is not None else 1)
                     fb["first"] = request.form.get("code_local_first") == "1"
                     # Strata serves files only (deploy.py opencode_fallback).
@@ -3606,6 +3643,42 @@ def models_page():
                     flash(_t_or("admin.codebench.programmer_bad",
                                 "That model cannot be the Programmer's: an Ollama name or a "
                                 ".gguf in the models folder."), "warn")
+            # The order the two take a turn in (cloud.opencode.primary/secondary,
+            # deploy.py programmer_models). The card says "cloud" and "local";
+            # the config says which model, so a later change of the picker does
+            # not leave a stale name behind.
+            if "programmer_primary" in request.form:
+                cloud_model = str(opencode.get("model") or "").strip()
+                local_on = bool((opencode.get("fallback") or {}).get("model"))
+                def entry(choice):
+                    return {"cloud": cloud_model, "local": "local" if local_on else ""}.get(choice, "")
+                first = entry(request.form.get("programmer_primary") or "")
+                second = entry(request.form.get("programmer_secondary") or "")
+                if not first:
+                    # The model picked first was just cleared (or never set).
+                    # Leaving the old entry would name a model that is gone, and
+                    # the next deploy refuses it; what survives goes first.
+                    flash(_t_or("admin.models.code_order_bad",
+                                "The first one picked has no model; the other one goes first. "
+                                "Pick a cloud model or a local one above to change it."), "warn")
+                    first, second = second or entry("cloud") or entry("local"), ""
+                if second == first:
+                    second = ""
+                if first:
+                    opencode["primary"], opencode["secondary"] = first, second
+                else:
+                    opencode.pop("primary", None)
+                    opencode.pop("secondary", None)
+                if opencode.get("fallback"):
+                    opencode["fallback"]["first"] = first == "local"
+            # The cloud model's own thinking level on omp. Blank: the local
+            # model's level, as before the setting existed.
+            if "programmer_cloud_thinking" in request.form:
+                level = (request.form.get("programmer_cloud_thinking") or "").strip()
+                if level in CLOUD_THINKING_LEVELS:
+                    opencode["cloud_thinking"] = level
+                else:
+                    opencode.pop("cloud_thinking", None)
 
         # The Speech card: which whisper listens and which audio.cpp package
         # speaks. Both already lived in the config -- `services.faster-whisper
@@ -4012,9 +4085,8 @@ def models_page():
             name = local_model(str(v or "").strip())[0]
             if name:
                 in_use.setdefault(name, []).append(_t_or(key, spec.get("label", role)))
-    # The Code card. Its roster is the flat plan plus the Zen models this key is
-    # actually offered, and it is the ONLY picker on this page that may show a
-    # Go model -- see models.code_model_choices(). `cloud.opencode.model` is a
+    # The Code card. Its roster is the Zen models this key is actually offered
+    # plus Anthropic's -- see models.code_model_choices(). `cloud.opencode.model` is a
     # household setting rather than a role, so it is read and written here
     # rather than through `assistant.models`.
     _oc = (cfg.get("cloud") or {}).get("opencode") or {}
@@ -4112,6 +4184,21 @@ def services():
                     entry["lan_only"] = True
                 cfg.setdefault("custom_services", [])
                 cfg["custom_services"] = list(cfg.get("custom_services") or []) + [entry]
+        elif action == "immich":
+            # An Immich the household already runs. This stack never installs
+            # one: on, the assistants get its address and the immich skill, and
+            # each person pastes their own key on their page.
+            url = request.form.get("url", "").strip().rstrip("/")
+            on = bool(request.form.get("enabled"))
+            if on and not re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", url):
+                flash(translator("admin.services.immich_bad_url",
+                                 locale=current_locale(cfg)), "error")
+                return redirect(url_for("services"))
+            block = dict((cfg.setdefault("services", {}) or {}).get("immich") or {})
+            block["enabled"] = on
+            if url:
+                block["url"] = url
+            cfg["services"]["immich"] = block
         elif action == "add_plugin":
             entry = request.form.get("plugin", "").strip()
             why = check_plugin(cfg, entry)
@@ -4269,6 +4356,7 @@ def services():
             "house_only": svc.get("house_only", True),
         })
     return render_template("services.html", rows=rows,
+                           immich=(cfg.get("services") or {}).get("immich") or {},
                            custom=household_services(cfg),
                            plugins=plugins_view(cfg),
                            plugin_services=plugin_service_rows(cfg))
@@ -6002,6 +6090,37 @@ def member_profile(member_id):
                                  locale=current_locale(cfg)), "error")
             # falls through to render, with the value in hand
 
+        elif action == "member_secret":
+            # One of this person's own keys a plugin declared, pasted in. The
+            # name comes from the plugin list, never from the form: a form that
+            # named the key could write any secret in the file.
+            rows = {r["name"]: r for r in person_keys(cfg)}
+            row = rows.get(request.form.get("name", ""))
+            if row is None:
+                flash(translator("admin.profile.extkey_unknown",
+                                 locale=current_locale(cfg)), "error")
+                return redirect(url_for("member_profile", member_id=member_id))
+            key = f"{row['name']}_{member_env_suffix(member_id)}"
+            if request.form.get("clear"):
+                delete_secret(key)
+                done = "admin.profile.extkey_cleared"
+            else:
+                value = request.form.get("value", "").strip()
+                if not value:
+                    flash(translator("admin.profile.extkey_empty",
+                                     locale=current_locale(cfg)), "error")
+                    return redirect(url_for("member_profile", member_id=member_id))
+                try:
+                    set_secret(key, value)
+                except ValueError as exc:
+                    flash(str(exc), "error")
+                    return redirect(url_for("member_profile", member_id=member_id))
+                done = "admin.profile.extkey_saved"
+            note_pending(secret_impact(key))
+            flash(translator(done, locale=current_locale(cfg),
+                             label=row["label"]), "ok")
+            return redirect(url_for("member_profile", member_id=member_id))
+
         elif action == "paperless_token":
             token, err = issue_paperless_token(cfg, member_id)
             if token:
@@ -6115,6 +6234,11 @@ def member_profile(member_id):
         person=person,
         # Present for exactly one response, after the button was pressed.
         finance_token=shown_token,
+        # Each person's own keys the plugins ask for, and whether they are set.
+        # Never the values: the form only ever writes one or clears it.
+        ext_keys=[{**row, "set": bool(secret_keys_present().get(
+                       f"{row['name']}_{member_env_suffix(member_id)}"))}
+                  for row in person_keys(cfg)],
         date_format=date_pattern(cfg),
         # The other side of what somebody else already said. Offered, never
         # written: a box with something in it is not touched, and a household
@@ -6214,10 +6338,9 @@ def secrets_page():
         # around the clock. That is the shape a flat plan flags, and the account
         # can be blocked for it. None of the rest is required, and a local
         # Ollama needs no key at all.
-        # Anthropic's key is not an assistant role's: nothing in assistant.models
-        # names an `anthropic:` provider. opencode reads it when the Programmer
-        # picks a Claude model -- here because it is a model provider's key all
-        # the same, and it had nowhere else to be entered.
+        # Anthropic's key serves two readers: a role written `anthropic:<model>`
+        # in assistant.models (nanobot's built-in Anthropic provider), and
+        # opencode, which reads it when the Programmer picks a Claude model.
         "models": ["OPENCODE_API_KEY", "OPENROUTER_API_KEY",
                    "OLLAMA_API_KEY", "TOGETHER_API_KEY", "NANOGPT_API_KEY",
                    "ANTHROPIC_API_KEY"],
@@ -6415,6 +6538,13 @@ def _apk_env() -> dict:
         code = str((cfg.get("dns") or {}).get("code", "") or "")
         if code:
             env["CODE_BASE_URL"] = code if "://" in code else f"https://{code}"
+        # Home Assistant, so its card opens in the app: the same address and
+        # port the portal's card links to (the deployer's browsable_address),
+        # which phones reach on the house network or over its VPN.
+        ha = (cfg.get("services") or {}).get("homeassistant") or {}
+        deployer = _deployer()
+        if ha.get("enabled") and isinstance(ha.get("port"), int) and deployer:
+            env["HA_BASE_URL"] = f"http://{deployer.browsable_address(cfg, 'hub')}:{ha['port']}"
     except Exception:  # noqa: BLE001
         pass
     return {k: v for k, v in env.items() if v}
@@ -6495,6 +6625,7 @@ def _run_apk_job(channel: str):
         # on its first request.
         "-e", f"CHAT_BASE_URL={creds.get('CHAT_BASE_URL', '')}",
         "-e", f"CODE_BASE_URL={creds.get('CODE_BASE_URL', '')}",
+        "-e", f"HA_BASE_URL={creds.get('HA_BASE_URL', '')}",
         APK_IMAGE, channel,
     ]
     _apk_dir()
@@ -7544,10 +7675,25 @@ def codebench() -> "code_bench.Runner":
             _codebench = code_bench.Runner(
                 CODEBENCH_ROOT, APK_DIR / "codebench", gpu=_codebench_gpu, studio=_codebench_studio,
                 ollama_url=lambda: ML.OLLAMA_URL, build_dir=LC.build_dir, models_dir=OI.MODELS_DIR,
-                server_image=LC.IMAGE)
+                server_image=LC.IMAGE, harness=_codebench_harness)
             threading.Thread(target=_codebench.recover, daemon=True).start()
             _codebench.watch()
         return _codebench
+
+
+def _codebench_harness(base_url: str, model: str, context: int) -> dict:
+    """The Programmer's omp settings for one attempt, from the deployer's own
+    functions and the household's config, so the bench measures the harness
+    the Programmer really runs (`code_bench.omp_files`)."""
+    deploy = _deployer()
+    if deploy is None:
+        raise code_bench.BenchError("The deployer could not be loaded, and omp's settings come from it.")
+    try:
+        fallback = deploy.opencode_fallback(load_config()) or {}
+        agent = (ROOT / "deploy/host/opencode/agents/alfred-programmer.md").read_text(encoding="utf-8")
+        return code_bench.omp_files(deploy, fallback, agent, base_url, model, context)
+    except (SystemExit, OSError) as exc:
+        raise code_bench.BenchError(f"omp's settings could not be read: {exc}") from None
 
 
 def _codebench_models() -> list[dict]:
@@ -7618,6 +7764,28 @@ def _lan_modes() -> tuple:
     return _LAN_MODES
 
 
+# deploy.py OMP_CLOUD_THINKING_LEVELS: omp's own range.
+CLOUD_THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def _programmer_order(oc: dict) -> dict:
+    """The Programmer's order as the card shows it: which of its two models
+    (`cloud` = the model picked above, `local`) goes first and which, if any,
+    takes over. Read from `primary`/`secondary` when set, else from the older
+    `fallback.first` pair, which says the same thing."""
+    def kind(value):
+        value = str(value or "").strip()
+        return "" if value in ("", "none", "off") else ("local" if value == "local" else "cloud")
+    if oc.get("primary") or oc.get("secondary"):
+        return {"primary": kind(oc.get("primary")) or "cloud", "secondary": kind(oc.get("secondary")) or "none"}
+    fb = oc.get("fallback") or {}
+    has_local = bool(fb.get("model"))
+    has_cloud = bool(str(oc.get("model") or "").strip())
+    if fb.get("first") and has_local:
+        return {"primary": "local", "secondary": "cloud" if has_cloud else "none"}
+    return {"primary": "cloud", "secondary": "local" if has_local else "none"}
+
+
 def _programmer_local(cfg: dict) -> dict:
     fb = ((cfg.get("cloud") or {}).get("opencode") or {}).get("fallback") or {}
     # `lan` was true/false before "demand" (deploy.py opencode_fallback reads
@@ -7626,8 +7794,12 @@ def _programmer_local(cfg: dict) -> dict:
     mode = {True: "reserved", False: "off"}[mode] if isinstance(mode, bool) else str(mode or "off")
     modes = _lan_modes()
     mode = mode if mode in modes else "off"
+    oc = (cfg.get("cloud") or {}).get("opencode") or {}
     return {"model": str(fb.get("model") or ""), "context": int(fb.get("context") or 65536),
             "first": bool(fb.get("first")), "gpu": fb.get("gpu", 1),
+            "order": _programmer_order(oc),
+            "cloud_thinking": str(oc.get("cloud_thinking") or ""),
+            "cloud_thinking_levels": CLOUD_THINKING_LEVELS,
             "engine": str(fb.get("engine") or "llamacpp"),
             "lan": mode != "off", "lan_mode": mode, "lan_modes": modes}
 
@@ -7741,8 +7913,8 @@ def codebench_programmer():
                                              "That model cannot be the Programmer's: an Ollama name or a "
                                              ".gguf in the models folder.")), 400
     context = request.form.get("context", type=int) or 65536
-    if not 4096 <= context <= 262144:
-        return jsonify(ok=False, error="4096-262144"), 400
+    if not 4096 <= context <= 393216:
+        return jsonify(ok=False, error="4096-393216"), 400
     cfg = load_config()
     fb = cfg.setdefault("cloud", {}).setdefault("opencode", {}).setdefault("fallback", {})
     fb["model"], fb["context"] = model, context
@@ -8815,19 +8987,6 @@ def ollama_save():
     return redirect(url_for("models_page") + "#ollama")
 
 
-@app.post("/models/ollama/apply")
-def ollama_apply():
-    """Ask the host to apply the saved list (ollama_host.py --from-trigger)."""
-    if _config_dir_json("ollama-trigger.json").get("version") != OI.HELPER_VERSION:
-        return jsonify(ok=False, message=_t_or(
-            "admin.models.ollama_trigger_missing",
-            "Not installed on the host yet: run sudo ./home-stack ollama --install-trigger once."))
-    (CONFIG.parent / "ollama-apply.request").write_text(
-        json.dumps({"at": int(time.time()), "by": session.get("user", "")}))
-    return jsonify(ok=True, message=_t_or("admin.models.ollama_apply_sent",
-                                          "Sent to the host. Instances restart one by one."))
-
-
 # ---------------------------------------------------------------------------
 # The local model library (deploy/model_library.py runs it on the host)
 # ---------------------------------------------------------------------------
@@ -9057,7 +9216,6 @@ ROLE_BENCH_KIND = {
     "classifier": "background", "titles": "background",
     "subagent": "longtask", "planner": "planner", "plan_steps": "everyday",
 }
-LOCAL_PICKS = 3
 
 
 def _bench_local_best(views: list[dict]) -> dict[str, list[dict]]:

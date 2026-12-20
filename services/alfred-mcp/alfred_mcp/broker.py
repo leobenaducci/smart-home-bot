@@ -151,6 +151,9 @@ class Broker:
         return self._call("POST", f"/v1/projects/{slug}/branch",
                           {"name": name, **({"base": base} if base else {})})
 
+    def switch(self, slug: str, name: str) -> dict:
+        return self._call("POST", f"/v1/projects/{slug}/switch", {"name": name})
+
     def commit(self, slug: str, message: str) -> dict:
         return self._call("POST", f"/v1/projects/{slug}/commit",
                           {"message": message})

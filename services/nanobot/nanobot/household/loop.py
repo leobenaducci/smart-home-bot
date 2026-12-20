@@ -42,6 +42,18 @@ PRESET_ATTR = "household_preset_runtime"
 # Set by a caller (the morning greeting) for a turn that answers here and now:
 # no routing, no delegation, no plan steps handed out (fork `inline=True`).
 INLINE_ATTR = "household_inline"
+
+
+def _scheduled(msg: Any) -> bool:
+    """A turn a cron job started. Its text was settled when it was scheduled
+    ("send X, then say Y"), so it runs in one turn with every tool rather than
+    as a plan: the 06:05 wake-up was planned in two steps, its first step said
+    "call exec" -- which a plan step never has -- and the local model read
+    files until its budget ran out; the message went out 72 s late (nightly
+    review #49). It is still routed, so it runs on the model its words call for."""
+    from nanobot.cron.session_turns import is_cron_turn
+
+    return is_cron_turn(getattr(msg, "metadata", None))
 NOTE_ATTR = "household_turn_note"
 FAST_ATTR = "household_fast_act"  # (task or None, text, label, started) for the shadow log
 BILL_ATTR = "household_bill_delegated"
@@ -60,6 +72,10 @@ class HouseholdAgentLoop(AgentLoop):
         from nanobot.household import context_extras
 
         context_extras.install(self)  # D2: standing context, Recent History
+        from nanobot.household import private_memory
+
+        # A private session's compaction goes to its own journal, never the shared one.
+        private_memory.install(self)
         from nanobot.household.plan import PlanTool
 
         self.tools.register(PlanTool())  # A1: the checklist for work of several steps
@@ -80,8 +96,21 @@ class HouseholdAgentLoop(AgentLoop):
         finally:
             TURN_PROGRESS.reset(token)
 
+    async def runtime_for_session(self, session: Any, *args: Any, **kwargs: Any) -> Any:
+        """A private session is compacted (``/new``, ``/compact``, idle) on the
+        private local runtime or not at all -- never on the default model."""
+        from nanobot.household import private, private_memory
+
+        if private_memory.is_private_key(getattr(session, "key", None)):
+            try:
+                return private.runtime(self)
+            except private.PrivateUnavailable as exc:
+                # ValueError: what the idle scan already treats as "skip this one".
+                raise ValueError(f"private session: {exc}") from exc
+        return await super().runtime_for_session(session, *args, **kwargs)
+
     async def _build_turn(self, ctx: TurnContext) -> None:
-        from nanobot.household import context_extras
+        from nanobot.household import context_extras, private, private_memory
 
         if ctx.session is not None:
             session = ctx.session
@@ -92,6 +121,11 @@ class HouseholdAgentLoop(AgentLoop):
             ctx.attributes["household_recent"] = (
                 context_extras.recent_history(getattr(self.context, "memory", None), ctx.session_key)
                 if ctx.kind is TurnKind.USER else "")
+            if private.PRIVATE_TURN.get() and ctx.kind is TurnKind.USER:
+                # Both memories: the ordinary one is in the system prompt as
+                # for any turn; the private one only ever reaches this one.
+                ctx.attributes["household_recent"] = "\n\n".join(
+                    p for p in (private_memory.prompt_block(), ctx.attributes["household_recent"]) if p)
         standing_token = context_extras.TURN_STANDING.set(ctx.attributes.get(context_extras.STANDING_KEY, ""))
         recent_token = context_extras.TURN_RECENT.set(ctx.attributes.get("household_recent", ""))
         try:
@@ -172,6 +206,7 @@ class HouseholdAgentLoop(AgentLoop):
                 ctx.runtime = runtime
             self._fast_act_start(ctx, route)
             if (route is not None and route.label == "long" and self._plain_turn(ctx)
+                    and not _scheduled(ctx.msg)
                     and RUNTIME.config.agents.defaults.routing.mode == "active"):
                 ctx.attributes[NOTE_ATTR] = household_plan.MODE_NOTE  # A4: plan it
         await super()._build_turn(ctx)

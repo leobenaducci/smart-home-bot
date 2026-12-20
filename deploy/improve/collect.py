@@ -63,6 +63,9 @@ SLOW_BY_LABEL_MS = {"action": 15_000, "chat": 20_000}
 # Calls a one-system request should not need: find, set, and a retry is three.
 MANY_CALLS = {"action": 5}
 TEXT_MAX = 2000
+# A turn's errors in words, at most: the assistant keeps three per report, and
+# an escalated turn is two reports.
+ERRORS_MAX = 4
 # The runner's stop reasons that are an outcome, not a failure.
 FINE_STOPS = {"", "completed"}
 _CORRECTION = re.compile(
@@ -130,13 +133,43 @@ def _events(db: Path, turn_ids: set[str]) -> dict[str, dict[str, int]]:
     return out
 
 
+def _errors(db: Path, turn_ids: set[str]) -> dict[str, list[str]]:
+    """A turn's failures in words (`turn_errors`, which HomeCore has kept
+    since 2026-12-14). A usage.db from before it has no table: nothing to add."""
+    out: dict[str, list[str]] = {}
+    if not turn_ids:
+        return out
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            ids = sorted(turn_ids)
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                for tid, text in con.execute(
+                        f"SELECT turn_id, text FROM turn_errors WHERE turn_id IN "
+                        f"({','.join('?' * len(chunk))}) ORDER BY id", chunk):
+                    out.setdefault(tid, []).append(text)
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass
+    return out
+
+
+# The private chat is kept (`<login>/private/`), and never read here: the
+# review is written by a hosted model, and nothing of a private chat leaves
+# the house (docs/private-space.md). Its usage rows carry no words either.
+NO_RECORD_FOLDERS = frozenset({"private"})
+
+
 def _history(root: Path, login: str, day: str) -> Iterator[tuple[str, list[dict]]]:
     """(scope, messages) for one person's day: the ordinary chat, then each
     profession's folder."""
     base = root / login
     for path, scope in [(base / f"{day}.json", "")] + [
             (d / f"{day}.json", scope_of_folder(d.name))
-            for d in sorted(base.iterdir()) if d.is_dir()] if base.is_dir() else []:
+            for d in sorted(base.iterdir()) if d.is_dir() and d.name not in NO_RECORD_FOLDERS] \
+            if base.is_dir() else []:
         try:
             msgs = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -190,7 +223,8 @@ def signals_of(ep: dict) -> list[str]:
     return out
 
 
-def _fold_rows(ep: dict, rows: list[Row], events: dict[str, dict[str, int]]) -> None:
+def _fold_rows(ep: dict, rows: list[Row], events: dict[str, dict[str, int]],
+               errors: dict[str, list[str]] | None = None) -> None:
     ep["models"] = sorted({r.model for r in rows if r.model})
     ep["stop_reasons"] = [r.stop_reason for r in rows]
     ep["latency_ms"] = sum(r.latency_ms or 0 for r in rows) or None
@@ -205,6 +239,15 @@ def _fold_rows(ep: dict, rows: list[Row], events: dict[str, dict[str, int]]) -> 
         for code, n in (events.get(tid) or {}).items():
             ev[code] = ev.get(code, 0) + n
     ep["events"] = ev
+    # In the rows' order, each once: an escalated turn reports its first
+    # attempt's failure and then the one that answered, and a retried 400 is
+    # the same words twice.
+    said: list[str] = []
+    for tid in dict.fromkeys(r.turn_id for r in rows if r.turn_id):
+        for text in (errors or {}).get(tid) or []:
+            if text not in said and len(said) < ERRORS_MAX:
+                said.append(text)
+    ep["errors"] = said
 
 
 def _clip(text: str) -> str:
@@ -230,6 +273,7 @@ def collect(state: Path, day: str, tz: timezone | None = None, sample: float = 0
     hist = state / "home-core" / "history"
     rows = _usage(usage, None, since - JOIN_AFTER_S, until + JOIN_AFTER_S)
     events = _events(usage, {r.turn_id for _, r in rows if r.turn_id})
+    errors = _errors(usage, {r.turn_id for _, r in rows if r.turn_id})
     by_login: dict[str, list[Row]] = {}
     for login, r in rows:
         by_login.setdefault(login, []).append(r)
@@ -255,6 +299,17 @@ def collect(state: Path, day: str, tz: timezone | None = None, sample: float = 0
                 # review flagged itself (2026-12-06, #43).
                 same = (lambda x, c=m.get("conv"): x.get("conv") == c)
                 ask = next((x for x in reversed(msgs[:i]) if x.get("role") == "user" and same(x)), None)
+                # What came just before the question in the same conversation:
+                # Alfred's previous answer, or a reminder posted unprompted. A
+                # turn read without it is a turn misread -- a chore reminder
+                # Alfred followed up looked unasked for, and a child teasing
+                # him five times in a row looked like five failures
+                # (2026-12-12).
+                k = next((j for j in range(i - 1, -1, -1) if msgs[j] is ask), None)
+                # A reminder or an alert is posted into the chat with no
+                # conversation of its own; the person sees it all the same.
+                before = next((x for x in reversed(msgs[:k])
+                               if same(x) or x.get("conv") is None), None) if k else None
                 start = int((ask or {}).get("ts", 0) / 1000) or ts - JOIN_AFTER_S
                 joined = [k for k, r in enumerate(mine) if k not in used and r.scope == scope
                           and start - JOIN_BEFORE_S <= r.ts <= ts + JOIN_AFTER_S]
@@ -267,13 +322,14 @@ def collect(state: Path, day: str, tz: timezone | None = None, sample: float = 0
                     elif ask and _similar(nxt.get("text") or "", ask.get("text") or "") >= 0.5:
                         followup = "rephrase"
                 ep = {"day": day, "login": login, "scope": scope, "ts": ts,
+                      "before": _clip((before or {}).get("text", "")),
                       "request": _clip((ask or {}).get("text", "")),
                       "answer": _clip(m.get("text", "")),
                       "next": _clip((nxt or {}).get("text", "")) if followup else "",
                       "followup": followup, "interrupted": bool(m.get("interrupted")),
                       "feedback": m.get("feedback") or None,
                       "plan": bool(m.get("plan"))}
-                _fold_rows(ep, [mine[k] for k in joined], events)
+                _fold_rows(ep, [mine[k] for k in joined], events, errors)
                 if since <= ts < until:
                     episodes.append(ep)
         # The rest: turns nobody reads in the chat. Grouped by turn id, so an
@@ -285,9 +341,9 @@ def collect(state: Path, day: str, tz: timezone | None = None, sample: float = 0
             turns.setdefault(r.turn_id or f"row{k}", []).append(r)
         for tid, rs in turns.items():
             ep = {"day": day, "login": login, "scope": rs[0].scope, "ts": rs[-1].ts,
-                  "request": "", "answer": "", "next": "", "followup": "",
+                  "before": "", "request": "", "answer": "", "next": "", "followup": "",
                   "interrupted": False, "feedback": None, "plan": False}
-            _fold_rows(ep, rs, events)
+            _fold_rows(ep, rs, events, errors)
             episodes.append(ep)
 
     kept = []

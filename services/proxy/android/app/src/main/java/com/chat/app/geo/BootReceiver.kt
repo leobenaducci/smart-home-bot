@@ -17,6 +17,7 @@ class BootReceiver : BroadcastReceiver() {
         AppLog.log(appContext, "AlfredGeo", "device booted → geofence resync + heartbeat")
         LocationPingWorker.schedule(appContext)
         com.chat.app.nearby.HomeRoomWorker.schedule(appContext)
+        com.chat.app.calendar.CalendarSyncWorker.schedule(appContext)
         val pending = goAsync()
         Thread {
             try {

@@ -143,6 +143,8 @@ Son las rutas que esta casa no deja tocar en ningún proyecto —`users.json`,
 
 {"skill": "code", "action": "branch", "project": "homecameras", "name": "arreglo-de-la-grilla"}
 
+{"skill": "code", "action": "switch", "project": "homecameras", "name": "staging"}
+
 {"skill": "code", "action": "commit", "project": "homecameras", "message": "Fix the camera grid on narrow phones"}
 
 {"skill": "code", "action": "push", "project": "homecameras"}
@@ -223,6 +225,12 @@ def branch(name, project=None, slug=None, base=None, **kw):
     base: la rama remota de la que sale (p. ej. "staging"); sin base, del trunk."""
     return _call("POST", f"/v1/projects/{_slug(project, slug)}/branch",
                  {"name": name, **({"base": base} if base else {})})
+
+
+def switch(name, project=None, slug=None, **kw):
+    """Moverse a una rama que ya existe (p. ej. "staging"), aquí o en el remoto.
+    No crea nada, y se niega si hay cambios sin guardar."""
+    return _call("POST", f"/v1/projects/{_slug(project, slug)}/switch", {"name": name})
 
 
 def commit(message, project=None, slug=None, **kw):

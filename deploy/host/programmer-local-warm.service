@@ -1,0 +1,19 @@
+# The Programmer's local model on the Studio's card whenever nobody else wants
+# the card (`cloud.opencode.fallback.keep_loaded`): the same loop as everyday
+# Alfred's (everyday-local.py), driving programmer-local-keep.service instead
+# of a container. A Studio job, a queued one, or anybody else's reservation
+# stops it at once; the card has to be free for two minutes before it loads.
+[Unit]
+Description=The Programmer's local model, kept loaded while the Studio's card is free
+After=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/home-stack/programmer-local-warm.env
+ExecStart=/usr/bin/python3 %h/.config/home-stack/everyday-local.py run
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target

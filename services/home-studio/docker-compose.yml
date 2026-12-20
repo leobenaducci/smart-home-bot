@@ -23,6 +23,7 @@ services:
       - STUDIO_GPU_DEVICE=${STUDIO_GPU_DEVICE:-0}
       - STUDIO_NOTIFY_URL=${STUDIO_NOTIFY_URL:-}
       - STUDIO_IDLE_S=${STUDIO_IDLE_S:-600}
+      - STUDIO_FOREIGN_MB=${STUDIO_FOREIGN_MB:-1500}
       # The Studio's audio.cpp (the `audio` unit): vocals and lyric timing for
       # a music video. By container name on nanobot-net; unset, a song is
       # still analysed for its beats, just without its words.

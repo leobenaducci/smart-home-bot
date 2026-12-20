@@ -20,6 +20,9 @@ Run where app.py can import. Skips rather than fails when it cannot.
 
 import json
 import os
+import re
+from pathlib import Path
+from urllib.parse import urlparse
 import shutil
 import sys
 import tempfile
@@ -69,8 +72,18 @@ check('and says which of the three it is',
 # A notification still sitting there after you have answered it reads as a
 # button that did nothing.
 check('all three clear the notification', all(a['clear'] for a in actions), actions)
-check('they post to this app, not to nanobot directly',
-      all(a['url'].endswith('/chat/api/reminder-action') for a in actions), actions)
+# The phone app lets a notification button call only the paths in its
+# ACTION_PATHS; read them from the app's source, so the buttons cannot drift
+# off the list again (2026-12-19: every reminder button said "destino no
+# permitido").
+# The app's source is beside this service in the repository, not in the
+# image the deployer tests: there, the list as it stands is used.
+_up = Path(__file__).resolve().parents
+_kt = (_up[2] / 'proxy/android/app/src/main/java/com/chat/app/ntfy/NotifyActionReceiver.kt'
+       if len(_up) > 2 else Path('/nonexistent'))
+_allowed = set(re.findall(r'"(/[^"]+)"', re.search(r'ACTION_PATHS = setOf\(([^)]*)\)', _kt.read_text()).group(1))) if _kt.exists() else {'/tasks/api/notify-action', '/chat/ask-answer'}
+check('they post to a path the phone app lets a button call',
+      all(urlparse(a['url']).path in _allowed for a in actions), (actions, _allowed))
 
 # --- only on reminders --------------------------------------------------------
 print('\nand only a reminder gets them')
@@ -134,6 +147,11 @@ check('and forwarded to a nanobot cron action',
       calls and calls[-1][0].endswith('/cron/action'), calls)
 check('naming the job and what to do',
       calls and calls[-1][1] == {'job': 'ab12cd', 'do': 'snooze'}, calls)
+
+calls.clear()
+r = client.post('/tasks/api/notify-action', json={'job': 'ab12cd', 'do': 'done'})
+check("through the task buttons' address too, which is the one the app allows",
+      r.status_code == 200 and calls and calls[-1][1] == {'job': 'ab12cd', 'do': 'done'}, (r.get_json(), calls))
 
 print('\nand nothing else is')
 for bad in ({'job': 'ab12cd', 'do': 'explode'}, {'do': 'done'}, {'job': '', 'do': 'done'}):

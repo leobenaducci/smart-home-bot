@@ -75,6 +75,29 @@ def test_a_socket_is_a_plug():
     with_bulb(scenario, module="ESP10_SOCKET_06")
 
 
+def test_a_relay_board_speaking_wiz_is_a_switch_not_a_bulb():
+    async def scenario(w, bulb, found):
+        c = found[0]
+        assert c.kind == "switch" and c.name.startswith("Relay ")
+        assert c.manufacturer == "WiZ-compatible" and c.entities[0]["domain"] == "switch"
+    with_bulb(scenario, module="ESP32C3-Relay")
+
+
+def test_a_relay_is_on_and_off_only_never_blinked():
+    from home_devices import control
+    dev = {"name": "Relay 1234", "routes": [{"backend": "wiz", "key": "wiz:a0b1c2d3e4f5",
+                                            "entities": [{"domain": "switch"}]}]}
+    assert control.capabilities(dev) == ["on", "off", "toggle"]
+    with pytest.raises(control.ActionError):
+        control.plan_wiz(dev, "brightness", 50)
+
+
+def test_wiz_own_modules_keep_the_maker():
+    async def scenario(w, bulb, found):
+        assert found[0].manufacturer == "WiZ"
+    with_bulb(scenario, module="ESP25_SHTW_01")
+
+
 def test_set_pilot_reaches_the_bulb_and_answers_with_its_new_state():
     async def scenario(w, bulb, found):
         st = await w.set_pilot(MAC, {"state": True, "dimming": 40})
