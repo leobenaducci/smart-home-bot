@@ -63,6 +63,14 @@ BILL_ATTR = "household_bill_delegated"
 TURN_PROGRESS: contextvars.ContextVar[Any] = contextvars.ContextVar("household_turn_progress", default=None)
 
 
+
+def _someone_elses_whatsapp(session_key: Any) -> bool:
+    """A WhatsApp turn driven by somebody other than the account's owner
+    (``whatsapp:``; the owner's own is ``whatsapp-own:``)."""
+    from nanobot.utils.homeweb_chat_id import is_whatsapp_session
+
+    return is_whatsapp_session(str(session_key or ""))
+
 class HouseholdAgentLoop(AgentLoop):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -101,7 +109,8 @@ class HouseholdAgentLoop(AgentLoop):
         private local runtime or not at all -- never on the default model."""
         from nanobot.household import private, private_memory
 
-        if private_memory.is_private_key(getattr(session, "key", None)):
+        key = getattr(session, "key", None)
+        if private_memory.is_private_key(key) or _someone_elses_whatsapp(key):
             try:
                 return private.runtime(self)
             except private.PrivateUnavailable as exc:
@@ -182,6 +191,22 @@ class HouseholdAgentLoop(AgentLoop):
             # which the image path below never sees.
             self._ensure_describe_image()
             self._images_to_describe_image(ctx)
+        if (ctx.runtime is None and ctx.kind is TurnKind.USER and RUNTIME.config is not None
+                and _someone_elses_whatsapp(ctx.session_key)):
+            # Somebody other than the owner, on WhatsApp: the Private
+            # profile's model -- local, no chain -- and never a hosted one
+            # (household decision, 2026-12-19: the only way off it is the
+            # owner, from his own account, saying "alfred"). Only the model:
+            # the Private space's memory is the owner's and never reaches a
+            # stranger's turn, and the third-party allowlist still holds.
+            from nanobot.household import private
+
+            try:
+                ctx.runtime = private.runtime(self)
+            except private.PrivateUnavailable as exc:
+                logger.warning("whatsapp: no local model for {} ({}); not answering",
+                               ctx.session_key, exc)
+                raise
         if (ctx.runtime is None and not inline and ctx.kind is TurnKind.USER
                 and RUNTIME.config is not None):
             session = ctx.require_session()
