@@ -44,7 +44,7 @@ _real_sleep = time.sleep
 cm_mod.time.sleep = lambda s: _real_sleep(min(s, 0.05))
 
 mgr = CameraManager()
-cfg = CameraConfig(camera_id="cam-test", device_ip="192.0.2.10", name="Patio",
+cfg = CameraConfig(camera_id="cam-test", device_ip="192.0.2.10", name="Garaje",
                    username="u", password="p", port=554, stream_path="/live0",
                    fps=15, width=640, height=360, rotation=0, stream_type="rtsp")
 

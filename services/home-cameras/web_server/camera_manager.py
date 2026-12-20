@@ -373,13 +373,21 @@ class CameraManager:
                 self.camera_states[key] = CameraState.ERROR
 
             finally:
+                # A retired thread closes what it opened and nothing else: the
+                # shared entries and the state now belong to its successor,
+                # and clearing them marked a camera that had just reconnected
+                # as disconnected.
+                current = gen is None or self._stream_gen.get(key) == gen
                 if container:
                     container.close()
-                    self._containers.pop(key, None)
+                    if current:
+                        self._containers.pop(key, None)
                 if cap:
                     cap.release()
-                    self._caps.pop(key, None)
-                self.camera_states[key] = CameraState.DISCONNECTED
+                    if current:
+                        self._caps.pop(key, None)
+                if current:
+                    self.camera_states[key] = CameraState.DISCONNECTED
                 logger.info(f"Stream processing stopped for {key}")
 
     def get_frame(self, key: str) -> Optional[np.ndarray]:
