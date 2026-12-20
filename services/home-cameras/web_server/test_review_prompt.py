@@ -94,7 +94,7 @@ class TestItReachesTheModel(unittest.TestCase):
     def test_review_clip_passes_the_filename(self):
         seen = self._capture()
         real_frames = C._extract_frames
-        C._extract_frames = lambda path, count: [b'frame']
+        C._extract_frames = lambda path, count=None: [b'frame']
         self.addCleanup(lambda: setattr(C, '_extract_frames', real_frames))
         C.review_clip('/tmp/2026-09-03_10-00-00_Front_person.mp4')
         self.assertEqual(seen['filename'], '2026-09-03_10-00-00_Front_person.mp4')

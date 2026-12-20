@@ -4,11 +4,9 @@
   {%- set n = (m or '').split('/')[-1] | replace('.gguf', '') -%}
   {{- n.split('-00001-of-')[0] if '-00001-of-' in n else n -}}
 {%- endmacro %}
-{# The Code space's model, and the only picker on the Models pages that may offer a
-   flat-plan model. Go is not in models.SOURCES, so no role picker can reach
-   one; this card reads its own roster. The reason for the split is in
-   CLAUDE.md: the flat plan expects a person at a keyboard, and every other
-   role here is unattended traffic on the same key. #}
+{# The Programmer's models: a cloud one (Zen, or Anthropic on omp) and a local
+   one, and which goes first. A saved flat-plan (Go) model is still shown, as
+   "not on offer", and kept; the picker no longer lists Go's roster. #}
 <div class="card" id="code">
   <h2>{{ t('admin.models.code_heading') }}</h2>
   <p class="intro">{{ t('admin.models.code_intro') }}</p>
@@ -63,7 +61,7 @@
       <div class="field">
         <label for="code-local-context">{{ t('admin.codebench.context') }}</label>
         <select id="code-local-context" name="code_local_context">
-          {% for c in [32768, 65536, 131072, 262144] %}<option value="{{ c }}" {% if c == code_local.context %}selected{% endif %}>{{ c // 1024 }}k</option>{% endfor %}
+          {% for c in [32768, 65536, 131072, 262144, 393216] %}<option value="{{ c }}" {% if c == code_local.context %}selected{% endif %}>{{ c // 1024 }}k</option>{% endfor %}
         </select>
       </div>
     </div>
@@ -77,8 +75,34 @@
         <p class="help">{{ t('admin.models.code_local_engine_help') }}</p>
       </div>
     </div>
-    <label class="check-row"><input type="checkbox" name="code_local_first" value="1" {% if code_local.first %}checked{% endif %}>
-      {{ t('admin.codebench.programmer_first_label') }}</label>
+    <div class="fields">
+      <div class="field">
+        <label for="code-primary">{{ t('admin.models.code_primary') }}</label>
+        <select id="code-primary" name="programmer_primary">
+          <option value="cloud" {% if code_local.order.primary == 'cloud' %}selected{% endif %}>{{ t('admin.models.code_kind_cloud') }}</option>
+          <option value="local" {% if code_local.order.primary == 'local' %}selected{% endif %}>{{ t('admin.models.code_kind_local') }}</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="code-secondary">{{ t('admin.models.code_secondary') }}</label>
+        <select id="code-secondary" name="programmer_secondary">
+          <option value="none" {% if code_local.order.secondary == 'none' %}selected{% endif %}>{{ t('admin.models.code_kind_none') }}</option>
+          <option value="cloud" {% if code_local.order.secondary == 'cloud' %}selected{% endif %}>{{ t('admin.models.code_kind_cloud') }}</option>
+          <option value="local" {% if code_local.order.secondary == 'local' %}selected{% endif %}>{{ t('admin.models.code_kind_local') }}</option>
+        </select>
+      </div>
+    </div>
+    <p class="help">{{ t('admin.models.code_order_help') }}</p>
+    <div class="fields">
+      <div class="field">
+        <label for="code-cloud-thinking">{{ t('admin.models.code_cloud_thinking') }}</label>
+        <select id="code-cloud-thinking" name="programmer_cloud_thinking">
+          <option value="">{{ t('admin.models.code_cloud_thinking_same') }}</option>
+          {% for lvl in code_local.cloud_thinking_levels %}<option value="{{ lvl }}" {% if lvl == code_local.cloud_thinking %}selected{% endif %}>{{ lvl }}</option>{% endfor %}
+        </select>
+        <p class="help">{{ t('admin.models.code_cloud_thinking_help') }}</p>
+      </div>
+    </div>
     <div class="fields">
       <div class="field">
         <label for="code-local-lan">{{ t('admin.models.code_local_lan') }}</label>

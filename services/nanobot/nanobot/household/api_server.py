@@ -2,7 +2,7 @@
 
 The fork's ``nanobot/api/server.py``, moved here nearly verbatim: SSE hint
 and step events, pacing, the usage step, stall escalation to a sub-agent,
-``/v1/stop``, ``/v1/subagents/cancel``, ``/v1/cron/action``, ``/v1/debug/*``,
+``/v1/stop``, ``/v1/subagents/cancel``, ``/v1/cron/action``, ``/v1/whatsapp/send``, ``/v1/debug/*``,
 ``/v1/workspace/*``, bearer auth, and the unstreamed-final fix (1dd2a48).
 It talks to upstream's AgentLoop through ``api_adapter.LoopAdapter``, and
 the gateway serves it in its own process when ``--api-port`` is given
@@ -42,6 +42,7 @@ from nanobot.household.profile_panel import PANEL_HTML as _PROFILE_PANEL_HTML
 from nanobot.household.shell_log import clear_execs, get_execs
 from nanobot.utils.runtime import EMPTY_FINAL_RESPONSE_MESSAGE
 from nanobot.household import standing_context
+from nanobot.household import private as household_private
 
 __all__ = (
     "MAX_FILE_SIZE",
@@ -422,6 +423,59 @@ async def handle_session_fork(request: web.Request) -> web.Response:
     return web.json_response(result)
 
 
+def _redact_key(channel: str, chat_id: str) -> str:
+    """The session a delete addresses: a private conversation is kept under its
+    opaque key, not under ``channel:chat_id`` (``household/private_memory.py``)."""
+    from nanobot.household.private import is_private
+    from nanobot.household.private_memory import durable_key
+
+    if is_private(None, chat_id):
+        return durable_key(chat_id) or ""
+    return _session_key_for(channel, chat_id, None)
+
+
+async def handle_session_redact(request: web.Request) -> web.Response:
+    """POST /v1/sessions/redact -- forget one message, or a whole conversation.
+
+    ``{chat_id, anchor_text, anchor_role}`` removes the last message of that
+    role whose text contains the anchor; ``{chat_id, conversation: true}``
+    deletes the session. The portal calls this before it deletes its own copy,
+    so a message gone from the screen is gone from what the model reads too
+    (``household/session_redact.py``).
+    """
+    if denied := _api_auth_error(request):
+        return denied
+    try:
+        body = await request.json()
+    except Exception:
+        return _error_json(400, "Invalid JSON body")
+    channel = body.get("channel") or "websocket"
+    chat_id = str(body.get("chat_id") or "").strip()
+    if not chat_id:
+        return _error_json(400, "chat_id is required")
+    key = _redact_key(channel, chat_id)
+    if not key:
+        return _error_json(400, "that chat_id names no conversation")
+    from nanobot.household.session_redact import RedactError, delete_conversation, redact_message
+    from nanobot.session.sqlite_store import SessionConflictError
+
+    agent_loop = request.app["agent_loop"]
+    loop = getattr(agent_loop, "_loop", agent_loop)
+    try:
+        if body.get("conversation"):
+            result = await delete_conversation(loop.sessions, key)
+        else:
+            role = "assistant" if str(body.get("anchor_role") or "user") == "assistant" else "user"
+            result = await redact_message(loop.sessions, key, str(body.get("anchor_text") or ""),
+                                          role, _message_text)
+    except RedactError as exc:
+        return _error_json(exc.status, str(exc))
+    except SessionConflictError:
+        # A turn is writing the session right now; the portal says try again.
+        return _error_json(409, "the conversation is busy")
+    return web.json_response(result)
+
+
 async def handle_stop(request: web.Request) -> web.Response:
     """POST /v1/stop — cancel the turn a session is in the middle of.
 
@@ -449,13 +503,58 @@ async def handle_stop(request: web.Request) -> web.Response:
     )
     runs = request.app["active_runs"].get(session_key) or set()
     stopped = sum(1 for t in list(runs) if not t.done() and t.cancel())
-    logger.info("api: stop session_key={} cancelled={}", session_key, stopped)
-    return web.json_response({"stopped": stopped, "session_key": session_key})
+    shown = (household_private.PRIVATE
+             if household_private.chat_id_scope(body.get("chat_id")) == household_private.PRIVATE
+             else session_key)
+    logger.info("api: stop session_key={} cancelled={}", shown, stopped)
+    return web.json_response({"stopped": stopped, "session_key": shown})
 
 
 # How long "Posponer" pushes a reminder out. One value, named, because it is
 # the answer to "how long is later" and somebody will want to change it.
 REMINDER_SNOOZE_MINUTES = 15
+
+
+def upcoming_reminders(jobs, limit: int = 5) -> list[dict]:
+    """The person's own reminders and events among a member's cron jobs, soonest
+    first: jobs that run an agent turn back into a conversation, enabled, with
+    a next run. The assistant's own work -- dreaming, the heartbeat, the morning
+    greeting, the retention sweep -- runs as system events or with no
+    conversation to report to, and is left out.
+    """
+    out = []
+    for job in jobs:
+        payload = job.payload
+        if not job.enabled or payload.kind != "agent_turn":
+            continue
+        if not (payload.origin_chat_id or payload.session_key):
+            continue
+        nxt = job.state.next_run_at_ms
+        if not nxt:
+            continue
+        out.append({
+            "id": job.id,
+            "name": (job.name or payload.message or "").strip()[:80],
+            "next_run_at_ms": nxt,
+            "recurring": job.schedule.kind != "at",
+        })
+    out.sort(key=lambda j: j["next_run_at_ms"])
+    return out[:max(1, min(limit, 20))]
+
+
+async def handle_cron_upcoming(request: web.Request) -> web.Response:
+    """GET /v1/cron/upcoming?limit=N -- what the phone's widget lists: the
+    next reminders and events this member asked for. Read-only."""
+    if denied := _api_auth_error(request):
+        return denied
+    cron = getattr(request.app["agent_loop"], "cron_service", None)
+    if cron is None:
+        return web.json_response({"error": "cron is not configured"}, status=503)
+    try:
+        limit = int(request.query.get("limit", "5"))
+    except ValueError:
+        limit = 5
+    return web.json_response({"reminders": upcoming_reminders(cron.list_jobs(), limit)})
 
 
 async def handle_cron_action(request: web.Request) -> web.Response:
@@ -581,13 +680,34 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
         return _error_json(400, f"Only configured model '{model_name}' is available")
 
     session_key = _session_key_for(_channel, _chat_id, session_id)
+    # The key /v1/stop derives from the same request; a private turn runs
+    # under a key of its own but is still stoppable by this one.
+    run_key = session_key
+    # household: the Private space (household.private). Held to it if either
+    # the profile or the chat_id says so; never escalated, never logged with
+    # its text, its date or its login.
+    private_turn = household_private.is_private(profile, _chat_id)
+    if private_turn:
+        mixed = household_private.refusal(profile, _chat_id)
+        if mixed:
+            household_private.discard_media(media_paths)
+            return _error_json(400, mixed)
+        profile = household_private.PRIVATE
+        powerful = False
+        no_escalate = True
+        # Its own key, kept: the conversation's when the chat_id names one.
+        session_key = household_private.session_key(_chat_id)
+        _channel, _chat_id = "api", household_private.PRIVATE
     session_locks: dict[str, asyncio.Lock] = request.app["session_locks"]
     session_lock = session_locks.setdefault(session_key, asyncio.Lock())
 
-    logger.info(
-        "API request session_key={} media={} text={} stream={}",
-        session_key, len(media_paths), text[:80], stream,
-    )
+    if private_turn:
+        logger.info("API request session_key=private media={} stream={}", len(media_paths), stream)
+    else:
+        logger.info(
+            "API request session_key={} media={} text={} stream={}",
+            session_key, len(media_paths), text[:80], stream,
+        )
     # -- streaming path --
     if stream:
         resp = web.StreamResponse()
@@ -846,10 +966,17 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                     content = _response_text(result)
                     if content and content.strip():
                         fallback_content.append(content)
+            except household_private.PrivateUnavailable as _exc:
+                stream_failed = True
+                logger.warning("private turn: local model unavailable ({})", _exc)
             except Exception as _exc:
                 stream_failed = True
-                logger.exception("Streaming error for session {}", session_key)
-                log_error("api.chat_completions.stream", _exc, session_key=session_key)
+                if private_turn:
+                    # No traceback: its frames can hold the turn's text.
+                    logger.warning("private turn failed: {}", type(_exc).__name__)
+                else:
+                    logger.exception("Streaming error for session {}", session_key)
+                    log_error("api.chat_completions.stream", _exc, session_key=session_key)
             finally:
                 # Every turn gets one, tool or not -- and if the stream's end
                 # is still waiting on usage, this is the usage it was waiting
@@ -888,7 +1015,7 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
         # and the non-streaming path holds no task to cancel — it awaits inside
         # the handler, so the request is the only handle on it.
         active_runs: dict[str, set] = request.app["active_runs"]
-        active_runs.setdefault(session_key, set()).add(task)
+        active_runs.setdefault(run_key, set()).add(task)
 
         # -- output pacing --
         #
@@ -1101,11 +1228,11 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
             # Every exit from the loop above passes through here, including the
             # escalation branch's `return` — so the registry cannot accumulate
             # tasks that ended, and a later stop cannot aim at one of them.
-            runs = active_runs.get(session_key)
+            runs = active_runs.get(run_key)
             if runs is not None:
                 runs.discard(task)
                 if not runs:
-                    active_runs.pop(session_key, None)
+                    active_runs.pop(run_key, None)
 
         # Only when the reader has nothing at all: an answer already on screen
         # does not wait for the work after it (memory consolidation).
@@ -1134,6 +1261,12 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                     await resp.write(_sse_chunk("\n\n" + final, model_name, chunk_id))
             await resp.write(_sse_chunk("", model_name, chunk_id, finish_reason="stop"))
             await resp.write(_SSE_DONE)
+        elif private_turn:
+            # Never escalated, never retried elsewhere: the person is told.
+            with contextlib.suppress(Exception):
+                await resp.write(_sse_chunk(household_private.UNAVAILABLE, model_name, chunk_id))
+                await resp.write(_sse_chunk("", model_name, chunk_id, finish_reason="stop"))
+                await resp.write(_SSE_DONE)
         else:
             # Together AI failed (timeout or quick error). If no meaningful
             # response was delivered, escalate to sub-agent instead of showing error.
@@ -1225,9 +1358,14 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                         logger.warning("Empty response after retry, using fallback")
                         response_text = _FALLBACK
 
+            except (household_private.PrivateUnavailable, asyncio.TimeoutError) if private_turn else ():
+                return web.json_response(_chat_completion_response(household_private.UNAVAILABLE, model_name))
             except asyncio.TimeoutError:
                 return _error_json(504, f"Request timed out after {timeout_s}s")
             except Exception as _exc:
+                if private_turn:
+                    logger.warning("private turn failed: {}", type(_exc).__name__)
+                    return web.json_response(_chat_completion_response(household_private.UNAVAILABLE, model_name))
                 logger.exception("Error processing request for session {}", session_key)
                 log_error("api.chat_completions", _exc, session_key=session_key)
                 return _error_json(500, f"Internal server error: {_exc!r}", err_type="server_error")
@@ -1528,6 +1666,55 @@ async def handle_workspace_file(request: web.Request) -> web.Response:
 # ---------------------------------------------------------------------------
 
 
+async def handle_whatsapp_send(request: web.Request) -> web.Response:
+    """POST /v1/whatsapp/send — HomeCore hands over one WhatsApp message to send.
+
+    The WhatsApp reader writes an urgent reply as text: its turn runs on the
+    private profile, which has no message tool, and that is right -- a turn
+    reading other people's messages should not be able to write to anyone.
+    HomeCore sends the reply it wrote through here instead.
+
+    This decides nothing. The message goes to the bridge like any other, and
+    the bridge asks HomeCore's gate (`/chat/whatsapp/outbound`) before it
+    sends; that gate lets it through only while HomeCore holds the chat's
+    one-reply window open.
+    """
+    if denied := _api_auth_error(request):
+        return denied
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    chat_id = str(body.get("chat_id") or "").strip()
+    text = str(body.get("text") or "").strip()
+    media = body.get("media") or []
+    if "@" not in chat_id or not (text or media) or not isinstance(media, list) or len(media) > 4:
+        return web.json_response({"error": "chat_id (a WhatsApp chat) and text or media are required"},
+                                 status=400)
+    bus = getattr(request.app["agent_loop"], "bus", None)
+    if bus is None:
+        return web.json_response({"error": "no message bus"}, status=503)
+    # A file comes as bytes (a Studio picture lives in the Studio, not here)
+    # and is written where the bridge reads what it sends.
+    import base64 as _b64
+    paths = []
+    for item in media:
+        try:
+            name = safe_filename(str(item.get("name") or "file"))[:80] or "file"
+            data = _b64.b64decode(str(item.get("data") or ""), validate=True)
+        except Exception:
+            return web.json_response({"error": "media must be [{name, data (base64)}]"}, status=400)
+        if not data or len(data) > 16 * 1024 * 1024:
+            return web.json_response({"error": "media is empty or over 16 MB"}, status=400)
+        path = get_media_dir("whatsapp") / f"out_{uuid.uuid4().hex[:8]}_{name}"
+        path.write_bytes(data)
+        paths.append(str(path))
+    from nanobot.bus.events import OutboundMessage
+    await bus.publish_outbound(OutboundMessage(channel="whatsapp", chat_id=chat_id,
+                                               content=text[:4000], media=paths))
+    return web.json_response({"ok": True, "queued": True, "media": len(paths)})
+
+
 def create_app(
     agent_loop, model_name: str = "nanobot", request_timeout: float = 120.0
 ) -> web.Application:
@@ -1552,8 +1739,11 @@ def create_app(
     app.router.add_post("/v1/chat/completions", handle_chat_completions)
     app.router.add_post("/v1/stop", handle_stop)
     app.router.add_post("/v1/sessions/fork", handle_session_fork)
+    app.router.add_post("/v1/sessions/redact", handle_session_redact)
     app.router.add_post("/v1/subagents/cancel", handle_subagent_cancel)
     app.router.add_post("/v1/cron/action", handle_cron_action)
+    app.router.add_post("/v1/whatsapp/send", handle_whatsapp_send)
+    app.router.add_get("/v1/cron/upcoming", handle_cron_upcoming)
     app.router.add_get("/v1/models", handle_models)
     app.router.add_get("/health", handle_health)
     app.router.add_get("/v1/debug/errors", handle_debug_errors)

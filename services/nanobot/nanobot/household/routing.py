@@ -84,7 +84,8 @@ def role_route(defaults: Any, *, powerful: bool = False, profile: str | None = N
     if plan and defaults.plan_model:
         model, provider = (rotation_arm(defaults, "planner", session_key)
                            or (defaults.plan_model, defaults.plan_provider))
-        return model, provider, defaults.reasoning_effort_default
+        return model, provider, (getattr(defaults, "plan_reasoning_effort", None)
+                                 or defaults.reasoning_effort_default)
     if profile and (profile in defaults.model_profiles
                     or rotation_arm(defaults, profile, session_key)):
         model, provider = (rotation_arm(defaults, profile, session_key)
@@ -141,7 +142,16 @@ def resolve_runtime(loop: Any, *, powerful: bool = False, profile: str | None = 
     model, provider_name, effort = route
     try:
         if provider_name and provider_name != d.provider:
-            provider = _provider_for(cfg, provider_name, model, effort, chain=not vision)
+            # Notifications on a local model get no chain either. HomeCore
+            # sends every phone notification to Alfred when that model is
+            # local (NOTIF_JUDGE_ALL), because judging them costs card time
+            # and nothing else; a hosted fallback would turn a busy card into
+            # one paid turn per notification, ads included.
+            from nanobot.household.private import is_local_provider
+
+            local_notifications = profile == "notifications" and is_local_provider(provider_name)
+            provider = _provider_for(cfg, provider_name, model, effort,
+                                     chain=not vision and not local_notifications)
         else:
             provider = loop.provider
             if vision:

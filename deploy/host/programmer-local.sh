@@ -112,6 +112,13 @@ case "${1:-}" in
             # split model's parts sit together), on the same card and port.
             # It reads the model from the files and asks every caller for
             # API_KEY. /data keeps its engine and settings between starts.
+            # KV, STRATA_SET, FAMILY and BUILD (Strata's MODEL) are passed
+            # only when the setup names them.
+            # PRESET is the saved launch, one per build. Strata 0.2.29 refuses
+            # to write a model's launch over another's ("The saved launch at
+            # docker.json belongs to ...ud-iq4_xs, not ...gsq-rco-iq3_xxs",
+            # 2026-12-09), which one shared "docker" preset hit on the first
+            # change of build; this way going back to a build finds its own.
             docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
             heartbeat &
             exec docker run --rm --name "$CONTAINER" --gpus "device=$GPU" \
@@ -119,6 +126,10 @@ case "${1:-}" in
                 --stop-timeout 60 -v programmer-local-strata:/data \
                 -v "$(dirname "$path")":/models:ro -e MODEL_PATH=/models \
                 -e API_KEY="$API_KEY" -e CONTEXT="$CONTEXT" -e PARALLEL=1 \
+                ${KV:+-e "KV=$KV"} ${STRATA_SET:+-e "STRATA_SET=$STRATA_SET"} \
+                ${DRAFTING:+-e "DRAFTING=$DRAFTING"} \
+                ${FAMILY:+-e "FAMILY=$FAMILY"} ${BUILD:+-e "MODEL=$BUILD"} \
+                ${BUILD:+-e "PRESET=programmer-$(printf %s "$BUILD" | tr 'A-Z_' 'a-z-')"} \
                 -e TUNE=skip -e VISION=off "$STRATA_IMAGE"
         fi
         export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU"

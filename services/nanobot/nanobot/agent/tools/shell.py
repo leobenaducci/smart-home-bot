@@ -15,7 +15,8 @@ from urllib.parse import unquote
 from loguru import logger
 
 from nanobot.agent.tools.base import Tool, ToolResult
-from nanobot.agent.tools.context import ToolContext, current_request_session_key
+from nanobot.agent.tools.context import (ToolContext, current_request_context,
+                                         current_request_session_key)
 from nanobot.agent.tools.exec_session import (
     DEFAULT_EXEC_SESSION_MANAGER,
     DEFAULT_MAX_OUTPUT_CHARS,
@@ -589,6 +590,12 @@ class ExecTool(HouseholdShellGuards, Tool):  # household: preflight guards
         session_key = current_request_session_key()
         if session_key:
             env["NANOBOT_SESSION_KEY"] = session_key
+        # household: and which chat it came in on, so a result that arrives
+        # later (a Studio image) can go back where it was asked for.
+        ctx = current_request_context()
+        if ctx and ctx.channel and ctx.chat_id:
+            env["NANOBOT_CHANNEL"] = str(ctx.channel)
+            env["NANOBOT_CHAT_ID"] = str(ctx.chat_id)
         return env
 
     def _guard_command(

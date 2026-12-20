@@ -29,12 +29,30 @@ def check(label, cond, detail=""):
 print("the problems")
 probs = C.problems(ROOT)
 known = {p["id"] for p in probs}
-check("five, each with a title and a task, none with its hidden tests",
-      len(probs) == 5 and all(p["title"] and p["task"] for p in probs)
+check("ten, each with a title and a task, none with its hidden tests",
+      len(probs) == 10 and all(p["title"] and p["task"] for p in probs)
       and not any("hidden" in p for p in probs), probs)
 job = C.job_for(ROOT, "cpp-lru", "http://codebench-server:8080/v1", "bench", 32768)
 check("a job carries the hidden tests, for stdin only",
       "tests/test_lru_hidden.cpp" in job["hidden_files"] and job["protected"] == ["tests/", "Makefile"])
+
+print("\nomp, as the Programmer runs it")
+sys.path.insert(0, str(HERE.parent / "deploy"))
+import deploy as D  # noqa: E402
+
+_agent = "---\nmodel: x\n---\nYou are the programmer.\n"
+got = C.omp_files(D, {"omp_thinking": "high", "omp_sampling": {"presence_penalty": 1.0},
+                      "omp_compact_at": 160000}, _agent, "http://codebench-server:8080/v1", "bench", 131072)
+_models = json.loads(got["omp"]["models.yml"])["providers"]["bench"]
+check("the household's thinking and sampling, at the model under test",
+      got["thinking"] == "high" and _models["baseUrl"] == "http://codebench-server:8080/v1"
+      and _models["models"][0]["id"] == "bench" and _models["models"][0]["contextWindow"] == 131072
+      and _models["compat"]["extraBody"] == {"presence_penalty": 1.0}, _models)
+check("compaction stays inside a smaller window, and the persona loses its front matter",
+      json.loads(got["omp"]["config.yml"])["compaction"]["thresholdTokens"] == 81920
+      and got["omp"]["persona.md"] == "You are the programmer.\n", got["omp"])
+bare = C.omp_files(D, {}, _agent, "http://x/v1", "bench", 32768)
+check("with no local model configured it still runs, thinking off", bare["thinking"] == "off", bare["thinking"])
 
 print("\nthe sandbox image")
 with tempfile.TemporaryDirectory() as tmp:
@@ -111,7 +129,7 @@ check("a failed load says why, not only the backtrace after it",
 
 print("\nthe queue and the results")
 with tempfile.TemporaryDirectory() as tmp:
-    r = C.Runner(ROOT, pathlib.Path(tmp), gpu=lambda: 1, studio=lambda: ("", ""),
+    r = C.Runner(ROOT, pathlib.Path(tmp), harness=lambda *a: {}, gpu=lambda: 1, studio=lambda: ("", ""),
                  ollama_url=lambda: "", build_dir=lambda f: pathlib.Path("/x"), models_dir="/m",
                  server_image="img", docker="/bin/false")
     r.kick = lambda: None                      # no thread, no docker
@@ -141,7 +159,7 @@ with tempfile.TemporaryDirectory() as tmp:
 print("\nafter a restart")
 with tempfile.TemporaryDirectory() as tmp:
     calls = []
-    r = C.Runner(ROOT, pathlib.Path(tmp), gpu=lambda: 1, studio=lambda: ("", ""),
+    r = C.Runner(ROOT, pathlib.Path(tmp), harness=lambda *a: {}, gpu=lambda: 1, studio=lambda: ("", ""),
                  ollama_url=lambda: "", build_dir=lambda f: pathlib.Path("/x"), models_dir="/m",
                  server_image="img")
     r._docker = lambda *a, **k: (calls.append(a), C.subprocess.CompletedProcess(a, 0, "codebench-server\n", ""))[1]
@@ -163,7 +181,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 print("\nthe card, reserved from the Studio")
 with tempfile.TemporaryDirectory() as tmp:
-    r = C.Runner(ROOT, pathlib.Path(tmp), gpu=lambda: 1, studio=lambda: ("http://studio", "s"),
+    r = C.Runner(ROOT, pathlib.Path(tmp), harness=lambda *a: {}, gpu=lambda: 1, studio=lambda: ("http://studio", "s"),
                  ollama_url=lambda: "", build_dir=lambda f: pathlib.Path("/x"), models_dir="/m",
                  server_image="img")
     r.kick = lambda: None

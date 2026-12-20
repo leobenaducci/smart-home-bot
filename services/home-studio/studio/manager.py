@@ -101,7 +101,11 @@ class Worker:
 # More than this in use on the card while the Studio holds nothing there is
 # somebody else -- the Programmer's local model takes 10.7 GB of the 12 -- and a
 # job started on top of it fails for lack of memory. Measured idle: ~220 MB.
-FOREIGN_MB = 1500
+# A card shared with residents that never reserve it (speech recognition, the
+# cameras: ~3.1 GB on this house's GPU 0) sets it higher
+# (services.home-studio.foreign_mb): what they hold is the card's floor, and
+# only memory above it is somebody who should have reserved.
+FOREIGN_MB = int(os.environ.get("STUDIO_FOREIGN_MB") or 1500)
 
 
 def card_used_mb() -> int | None:

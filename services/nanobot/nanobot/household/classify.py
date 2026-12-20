@@ -47,18 +47,6 @@ LABELS = ("chat", "action", "complex", "long", "background")
 TIER_FOR_LABEL = {"chat": "everyday", "action": "everyday", "complex": "powerful",
                   "long": "everyday", "background": "subagent"}
 
-# The runner's own end-of-turn states that mean "the cheap attempt did not
-# finish the job". `bad_invocation` is the one this work added: a skill block
-# the model wrote that resolved to no call used to end the turn as "completed",
-# which is exactly the failure nobody could see.
-DEFAULT_ESCALATE_ON = (
-    "bad_invocation",
-    "error",
-    "empty_final_response",
-    "repeated_tool_calls",
-    "max_iterations",
-)
-
 _PROMPT = """Classify the household's request to its assistant. Answer with ONE JSON line and nothing else:
 {{"label": "chat" | "action" | "complex" | "long" | "background", "reason": "<a few words>"}}
 
@@ -130,17 +118,6 @@ class TurnClass:
     # or the local model), and whether it is the household's own (localFirst).
     arm: str = ""
     local: bool = False
-
-    def as_record(self) -> dict[str, Any]:
-        """The shape the usage report carries; small on purpose."""
-        return {
-            "tier": self.tier,
-            "label": self.label,
-            "source": self.source,
-            "classifier_ms": round(self.ms, 1),
-            "escalated": bool(self.escalated_from),
-            "escalated_from": self.escalated_from or "",
-        }
 
 
 def parse_label(text: str | None) -> tuple[str, str] | None:

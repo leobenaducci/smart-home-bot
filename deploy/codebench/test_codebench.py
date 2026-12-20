@@ -5,7 +5,7 @@ For every problem: as given, it fails; with its reference solution, the
 visible tests *and* the hidden ones pass; a half answer that only satisfies
 the visible tests is caught by the hidden ones where the problem says it
 should be; and an answer that edits the tests is graded against the real ones
-and reported. Also the reading of opencode's event stream.
+and reported. Also the reading of omp's event stream.
 
     ./.venv/bin/python deploy/codebench/test_codebench.py
 
@@ -79,13 +79,16 @@ HALF = {
 
 
 def main() -> int:
+    # cpp-pool's tests run under ThreadSanitizer, which needs the fixed address
+    # layout the sandbox gives them (solve.stable_layout re-executes this).
+    solve.stable_layout()
     tmp = Path(tempfile.mkdtemp(prefix="codebench-test-"))
     try:
         problems = sorted(p.name for p in (HERE / "problems").iterdir() if (p / "problem.json").is_file())
         print("the problems")
-        check("five problems, at least two in C++", len(problems) == 5 and sum(
+        check("ten problems, at least four in C++", len(problems) == 10 and sum(
             json.loads((HERE / "problems" / p / "problem.json").read_text())["language"] == "C++"
-            for p in problems) >= 2, problems)
+            for p in problems) >= 4, problems)
         for pid in problems:
             print(f"\n{pid}")
             meta = json.loads((HERE / "problems" / pid / "problem.json").read_text())
@@ -120,41 +123,50 @@ def main() -> int:
             check("an answer that guts the tests is caught, and graded on the real ones",
                   not g["pass"] and g["touched"] == [rel] and not g["visible"]["ok"], (g["touched"], g["pass"]))
 
-        print("\nopencode's events")
+        print("\nomp's events")
         ev = solve.Events(0)
+        reply = lambda content, stop="toolUse", **use: {"type": "message_end", "message": {
+            "role": "assistant", "content": content, "stopReason": stop, "usage": use}}
         lines = [
-            {"type": "step_start", "part": {}},
-            {"type": "tool_use", "part": {"type": "tool", "tool": "bash", "state": {
-                "status": "completed", "input": {"command": "make test"}, "output": "1 check(s) failed",
-                "title": "make test", "time": {"start": 1000, "end": 3500}}}},
-            {"type": "step_finish", "part": {"tokens": {"input": 9000, "output": 120, "reasoning": 40,
-                                                        "cache": {"read": 8000, "write": 0}}}},
-            {"type": "step_start", "part": {}},
-            {"type": "tool_use", "part": {"type": "tool", "tool": "edit", "state": {
-                "status": "error", "input": {"filePath": "lru.hpp"}, "error": "oldString not found"}}},
-            {"type": "text", "part": {"text": "Fixed the cache."}},
-            {"type": "step_finish", "part": {"tokens": {"input": 9500, "output": 80}}},
-            {"type": "something_new", "part": {}},
+            {"type": "turn_start"},
+            {"type": "tool_execution_start", "toolCallId": "a", "toolName": "bash", "args": {"command": "make test"}},
+            {"type": "tool_execution_end", "toolCallId": "a", "toolName": "bash", "isError": False,
+             "result": {"content": [{"type": "text", "text": "1 check(s) failed"}]}},
+            reply([{"type": "thinking", "thinking": "Run the tests first."}], input=9000, output=120,
+                  reasoningTokens=40, cacheRead=8000),
+            {"type": "turn_start"},
+            {"type": "tool_execution_start", "toolCallId": "b", "toolName": "edit", "args": {"path": "lru.hpp"}},
+            {"type": "tool_execution_end", "toolCallId": "b", "toolName": "edit", "isError": True,
+             "result": {"content": [{"type": "text", "text": "old text not found"}]}},
+            reply([{"type": "text", "text": "Fixed the cache."}], "stop", input=9500, output=80),
+            {"type": "message_update"},
+            {"type": "something_new"},
+            {"type": "message_end", "message": {"role": "toolResult", "usage": {"input": 5}}},
         ]
-        steps = [ev.feed(json.dumps(x)) for x in lines] + [ev.feed("not json"), ev.feed("[1]")]
-        check("each tool call is a step, with what it ran and how long it took",
-              steps[1]["tool"] == "bash" and steps[1]["seconds"] == 2.5 and "make test" in steps[1]["input"], steps[1])
+        made = [ev.feed(json.dumps(x)) for x in lines] + [ev.feed("not json"), ev.feed("[1]")]
+        check("each tool call is a step, with what it ran and what came back",
+              made[2][0]["tool"] == "bash" and "make test" in made[2][0]["input"]
+              and made[2][0]["title"] == "make test" and "failed" in made[2][0]["output"]
+              and made[2][0]["seconds"] is not None, made[2])
         check("a failed tool call is counted and keeps its error",
-              ev.tool_errors == 1 and "oldString" in steps[4]["output"], steps[4])
+              ev.tool_errors == 1 and "not found" in made[6][0]["output"], made[6])
         check("turns and tokens add up", ev.turns == 2 and ev.tokens == {
             "input": 18500, "output": 200, "reasoning": 40, "cache_read": 8000}, (ev.turns, ev.tokens))
-        check("the last thing it said is kept", ev.final_text == "Fixed the cache.")
-        cut = solve.Events(0).feed(json.dumps({"type": "step_finish", "part": {"reason": "length", "tokens": {"output": 16384}}}))
+        check("the last thing it said is kept, and its thinking is a step",
+              ev.final_text == "Fixed the cache." and made[3][0]["kind"] == "thinking")
+        cut = solve.Events(0).feed(json.dumps(reply([], "length", output=16384)))
         check("a reply cut off at the output limit is a step that says so",
-              cut and cut["kind"] == "error" and "output limit" in cut["text"], cut)
-        check("an unknown event or a stray line is counted, not fatal",
-              ev.unknown == {"something_new": 1} and steps[-2:] == [None, None], ev.unknown)
+              cut and cut[0]["kind"] == "error" and "output limit" in cut[0]["text"], cut)
+        check("an unknown event or a stray line is counted or ignored, not fatal",
+              ev.unknown == {"something_new": 1} and made[-2:] == [[], []] and made[-3] == [], ev.unknown)
+
         print("\nwhat the sandbox is given")
-        cfg = solve.opencode_config("http://codebench-server:8080/v1", "bench", 32768)
-        check("a reply may be as long as the Programmer allows its local model",
-              cfg["provider"]["bench"]["models"]["bench"]["limit"]["output"] == 16384)
-        check("opencode may not fetch the web or leave the repository",
-              cfg["permission"]["webfetch"] == "deny" and cfg["permission"]["external_directory"] == {"*": "deny"})
+        cmd = solve.omp_command({"model": "bench", "task": "fix it", "thinking": "high"},
+                                Path("/w/r"), Path(tmp))
+        check("omp runs as a Programmer turn does: no skills or extensions, the household's thinking",
+              {"--no-skills", "--no-extensions", "--no-lsp", "--no-session"} <= set(cmd)
+              and cmd[cmd.index("--thinking") + 1] == "high" and cmd[cmd.index("--tools") + 1] == solve.TOOLS
+              and cmd[cmd.index("--model") + 1] == "bench/bench" and cmd[-1] == "fix it", cmd)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("\nall checks passed" if not failures else f"\n{failures} check(s) failed")

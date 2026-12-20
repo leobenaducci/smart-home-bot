@@ -23,6 +23,26 @@ def _curl(method, path, data=None):
     try: return json.loads(r.stdout)
     except Exception: return {"error": (r.stdout or r.stderr).strip()[:300]}
 
+def _reply_here(job_ids):
+    """Asked from the owner's own WhatsApp: the portal sends the picture back
+    to that chat when it is ready. Read from the turn (exec's environment),
+    never from the model; nobody else's turn registers anything."""
+    chat = os.environ.get("NANOBOT_CHAT_ID", "")
+    if (not job_ids or os.environ.get("NANOBOT_CHANNEL") != "whatsapp" or "@" not in chat
+            or not os.environ.get("NANOBOT_SESSION_KEY", "").startswith("whatsapp-own:")):
+        return False
+    root = os.environ.get("TASKS_API_URL", "")
+    if not root.endswith("/tasks/api"):
+        return False
+    cmd = ["curl", "-sk", "--max-time", "20", "-X", "POST",
+           "-H", f"X-Proxy-Secret: {TOKEN}", "-H", f"X-Proxy-User: {USER_ID}",
+           "-H", "Content-Type: application/json",
+           "-d", json.dumps({"chat_id": chat, "jobs": job_ids}),
+           root[:-len("/tasks/api")] + "/chat/whatsapp/studio-reply"]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    try: return bool(json.loads(r.stdout).get("ok"))
+    except Exception: return False
+
 def _minutes(s):
     return max(1, round((s or 0) / 60))
 
@@ -40,13 +60,16 @@ def _add(section, items):
     q = r.get("queued") or []
     if not q:
         return r
+    sent_back = _reply_here([j.get("id") for j in q if j.get("id")])
     first = q[0]
     return {"queued": len(q), "position": first.get("position"),
             "starts_in_minutes": _minutes(first.get("starts_in")),
             "takes_minutes": _minutes(sum((j.get("takes") or 0) for j in q)),
             "project": pid, "open": f"/studio?project={pid}",
             "note": "Queued on the house's card, in the person's default Studio project (Alfred). "
-                    "They get a notification when it is ready; it is NOT done yet."}
+                    "They get a notification when it is ready; it is NOT done yet."
+                    + (" A picture is also sent to this WhatsApp chat by itself when ready: "
+                       "do not send anything later." if sent_back else "")}
 
 def make_image(prompt, size="1024x1024"):
     return _add("images", [{"prompt": prompt, "size": size, "title": prompt[:60]}])

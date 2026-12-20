@@ -107,6 +107,15 @@ else
     echo "==> CODE_BASE_URL not set: the Programmer will open in the browser"
 fi
 
+# A third: the house's Home Assistant, so its card opens inside the app. Reached
+# over the family's VPN from outside the house. Optional, like CODE_BASE_URL.
+if [ -n "${HA_BASE_URL:-}" ]; then
+    echo "==> Home Assistant will stay in-app at ${HA_BASE_URL}"
+    GRADLE_ARGS="${GRADLE_ARGS} -PhaBaseUrl=${HA_BASE_URL}"
+else
+    echo "==> HA_BASE_URL not set: Home Assistant will open in the browser"
+fi
+
 ./gradlew --no-daemon \
     -Pandroid.sdk.dir="${ANDROID_HOME}" \
     ${GRADLE_ARGS} \

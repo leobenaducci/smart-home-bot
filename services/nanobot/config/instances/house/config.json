@@ -14,6 +14,8 @@
     "defaults": {
       "_comment": "One model, no modelPowerful: nobody marks a voice turn `powerful` (that flag comes from HomeCore's profession UI, which this instance never sees), and somebody talking to a speaker — in whichever room they happen to be standing in — is the most latency-sensitive caller in the house. This one container answers all of them, so the cost of a slow model is paid in every room at once, which is why it followed the family instances onto gpt-5.6-luna on 2026-08-16. The measurement that moved them lands hardest here: 2.07s average against deepseek-v4-flash's 3.07s across three prompts, and ZERO reasoning tokens on all of them where flash spent 37-154. A voice turn pays that thinking tax while somebody waits in front of a speaker for the lights to come on. maxTokens stays absent, i.e. the schema default of 8192, and on luna that is now genuinely comfortable rather than a gamble: without a reasoning tax there is no risk of the budget being eaten before the reply starts, which is the failure the family instances raised theirs to avoid. Nobody asks a speaker for a poster.",
       "model": "gpt-5.6-luna",
+      "_comment_idleCompactAfterMinutes": "What feeds the memory; see the base config.json.",
+      "idleCompactAfterMinutes": 180,
       "provider": "custom",
       "providerRetryMode": "persistent",
       "timezone": "Etc/UTC",
@@ -48,7 +50,8 @@
         "skill-creator",
         "tmux",
         "canvas-design",
-        "canvas-image"
+        "canvas-image",
+        "immich"
       ]
     }
   },
@@ -66,6 +69,10 @@
     "nanogpt": {
       "apiKey": "${NANOGPT_API_KEY}",
       "apiBase": "https://nano-gpt.com/api/v1"
+    },
+    "_comment_anthropic": "Anthropic's own API, for `anthropic:<name>`. Listed whether or not the key is set, like every provider here: this file is read for ${...} in every string and an unset reference stops the container from starting. nanobot's built-in Anthropic provider speaks the Messages API, so there is no apiBase to give.",
+    "anthropic": {
+      "apiKey": "${ANTHROPIC_API_KEY}"
     },
     "ollama": {
       "apiKey": "${OLLAMA_API_KEY}",

@@ -158,3 +158,18 @@ def test_the_owner_on_whatsapp_is_not_a_stranger(invocation):
     Holding the owner to the stranger list would mean the one person the account
     belongs to is the one person who cannot use it."""
     assert _is_real_call(_translate(invocation, WHATSAPP_OWN))
+
+
+ANNOUNCE = {"skill": "family-message", "action": "announce", "text": "Comemos donde la abuela",
+            "when": "2026-12-14 13:30"}
+
+
+def test_an_announcement_is_the_persons_own_write():
+    """It rings the whole family: their own Alfred may post it (HomeCore then
+    checks they are a parent), another member's question may not, and nor may
+    somebody messaging the linked WhatsApp account."""
+    assert _is_real_call(_translate(ANNOUNCE, NORMAL))
+    for key in (ASK, WHATSAPP):
+        assert not _is_real_call(_translate(ANNOUNCE, key)), key
+    remove = {"skill": "family-message", "action": "remove_announcement", "id": 3}
+    assert not _is_real_call(_translate(remove, ASK))

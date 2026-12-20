@@ -805,6 +805,94 @@ raises("two plugins cannot contribute the same MCP server name",
        lambda: D.plugin_contributions(manifest_with(two_cfg), "nanobot", two_cfg),
        "two plugins contribute MCP server")
 
+# --- member_secrets: each person's own key to a service the house runs -----
+#
+# A photo library issues one key per account; the stack cannot mint it. The
+# plugin names it, the admin page takes it per person, the deployer exports
+# `<NAME>_USER_<n>`, and each member's container gets it under the plain name.
+# The shared assistant never does.
+print("\nmember_secrets")
+
+PHOTOS_PLUGIN = """
+contract: 4
+name: photos
+contributes:
+  nanobot:
+    env:
+      PHOTOS_URL: "http://photos.example:2283"
+    allowed_env_keys: [PHOTOS_URL]
+    member_secrets:
+      - name: PHOTOS_API_KEY
+        label: Photo library key
+        help: Made in the library's own account settings.
+    skills:
+      - name: photos
+        floor: skill
+"""
+_photos = write_plugin("photos", PHOTOS_PLUGIN, unit_files=())
+(_photos / "skill").mkdir()
+(_photos / "skill" / "SKILL.md").write_text("---\nname: photos\n---\n# Photos\n",
+                                          encoding="utf-8")
+photos_cfg = cfg_with("photos")
+photos_plugins = D.load_plugins(photos_cfg)
+check("a plugin with no services of its own loads", len(photos_plugins) == 1)
+rows = D.plugin_member_secrets(photos_plugins)
+check("its member secret is listed with label and help",
+      rows == [{"name": "PHOTOS_API_KEY", "label": "Photo library key",
+                "help": "Made in the library's own account settings.",
+                "plugin": "photos"}], rows)
+photos = D.plugin_contributions(manifest_with(photos_cfg), "nanobot", photos_cfg)
+check("the per-member assistants get the name",
+      photos["member_secrets"] == ["PHOTOS_API_KEY"], photos["member_secrets"])
+check("and may read it through exec",
+      "PHOTOS_API_KEY" in photos["allowed_env_keys"], photos["allowed_env_keys"])
+check("a floor-only skill is staged without a remote row",
+      photos["skills"] == [] and [n for n, _ in photos["floors"]] == ["photos"],
+      (photos["skills"], photos["floors"]))
+house = D.plugin_contributions(manifest_with(photos_cfg), "nanobot-house", photos_cfg)
+check("the shared assistant gets no member secret", house["member_secrets"] == [])
+
+_env_cfg = {"site": {"timezone": "UTC", "domain": "example.test", "name": "Test",
+                     "host": "hub"},
+            "members": [{"id": "user1"}, {"id": "user2"}],
+            "dns": {"portal": "portal.example.test"},
+            "services": {"nanobot": {"members": ["user1", "user2"]},
+                         "home-core": {"port": 1}}}
+try:
+    exported = D.collect_env({"secrets": {}}, {"name": "x"},
+                             {"PHOTOS_API_KEY_USER_1": "k1"}, _env_cfg, photos)
+except Exception as exc:  # noqa: BLE001
+    exported = {"error": str(exc)}
+check("the deployer exports the stored key under its member name",
+      exported.get("PHOTOS_API_KEY_USER_1") == "k1"
+      and "PHOTOS_API_KEY_USER_2" not in exported, exported.get("error", ""))
+
+import compose_members as CM  # noqa: E402
+_rendered = CM.render({**_env_cfg, **photos_cfg})
+check("each member container reads its own key under the plain name",
+      "PHOTOS_API_KEY=${PHOTOS_API_KEY_USER_1:-}" in _rendered
+      and "PHOTOS_API_KEY=${PHOTOS_API_KEY_USER_2:-}" in _rendered)
+
+for label, body, needle in (
+    ("member secrets need contract 4",
+     PHOTOS_PLUGIN.replace("contract: 4", "contract: 3"), "contract: 4"),
+    ("member secrets go to nanobot only",
+     PHOTOS_PLUGIN.replace("  nanobot:\n", "  nanobot-house:\n"), "per-member assistants"),
+    ("a name carrying a member suffix is refused",
+     PHOTOS_PLUGIN.replace("name: PHOTOS_API_KEY", "name: PHOTOS_API_KEY_USER_1"), "UPPER_SNAKE"),
+    ("a core per-member key cannot be claimed",
+     PHOTOS_PLUGIN.replace("name: PHOTOS_API_KEY", "name: HOMECORE_PROXY_TOKEN"), "this package owns"),
+):
+    write_plugin("photos-bad", body.replace("name: photos\n", "name: photos-bad\n"),
+                 unit_files=())
+    raises(label, lambda: D.load_plugins(cfg_with("photos-bad")), needle)
+
+write_plugin("photos-two", PHOTOS_PLUGIN.replace("name: photos\n", "name: photos-two\n")
+             .replace("- name: photos\n", "- name: photos-two\n"), unit_files=())
+raises("two plugins cannot declare the same member secret",
+       lambda: D.plugin_member_secrets(D.load_plugins(cfg_with("photos", "photos-two"))),
+       "two plugins declare")
+
 # --- the floor marker is one string in two repositories ----------------------
 # The deployer writes it beside a staged floor; nanobot reads it to tell a
 # floor from a skill this package ships. Renamed on one side only, the two

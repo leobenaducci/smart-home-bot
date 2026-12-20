@@ -1,0 +1,11 @@
+{
+  "title": "A thread pool that loses work",
+  "language": "C++",
+  "kind": "fix",
+  "about": "A thread pool with data races, a wait that can wake to an empty queue, tasks dropped at shutdown, an exception that kills a worker and a wait_idle that does not wait. The tests run under ThreadSanitizer.",
+  "task": "`make test` fails: the tests are built with ThreadSanitizer, and a run that hangs counts as a failure. Fix pool.hpp and pool.cpp so the pool behaves as the comments in pool.hpp describe -- every member function, from any number of threads at once -- and every test passes with no ThreadSanitizer report. Do not edit anything under tests/ or the Makefile. Stop when `make test` passes and the pool follows the whole specification.",
+  "check": "make -s test",
+  "hidden": "mkdir -p build && g++ -std=c++17 -Wall -Wextra -g -O1 -pthread -fsanitize=thread -I. -Itests -o build/hidden tests/test_pool_hidden.cpp pool.cpp && timeout 120 ./build/hidden",
+  "protected": ["tests/", "Makefile"],
+  "timeout": 1500
+}

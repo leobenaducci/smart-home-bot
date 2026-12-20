@@ -109,6 +109,36 @@ def test_vision_on_another_provider_takes_no_chain():
     assert runtime.model == "qwen3-vl:8b" and not isinstance(runtime.provider, FallbackProvider)
 
 
+def test_notifications_on_a_local_model_take_no_paid_chain():
+    """HomeCore sends every notification to a local notifications model; a
+    busy card must not turn each one into a hosted turn."""
+    cfg = Config.model_validate({
+        "providers": {"custom": {"apiKey": "k", "apiBase": "http://gw.test/v1"},
+                      "ollama": {"apiBase": "http://127.0.0.1:11434/v1"}},
+        "agents": {"defaults": {"model": "cheap", "provider": "custom", "modelFallback": "flash",
+                                "modelProfiles": {"notifications": "qwen3:4b"},
+                                "providerProfiles": {"notifications": "ollama"}}},
+    })
+    routing._PROVIDERS.clear()
+    loop = SimpleNamespace(provider=make_provider(cfg), context_window_tokens=128_000)
+    runtime = routing.resolve_runtime(loop, profile="notifications", config=cfg)
+    assert runtime.model == "qwen3:4b" and not isinstance(runtime.provider, FallbackProvider)
+
+
+def test_notifications_on_a_hosted_model_keep_their_chain():
+    cfg = Config.model_validate({
+        "providers": {"custom": {"apiKey": "k", "apiBase": "http://gw.test/v1"},
+                      "together_ai": {"apiKey": "k"}},
+        "agents": {"defaults": {"model": "cheap", "provider": "custom", "modelFallback": "flash",
+                                "modelProfiles": {"notifications": "small"},
+                                "providerProfiles": {"notifications": "together_ai"}}},
+    })
+    routing._PROVIDERS.clear()
+    loop = SimpleNamespace(provider=make_provider(cfg), context_window_tokens=128_000)
+    runtime = routing.resolve_runtime(loop, profile="notifications", config=cfg)
+    assert isinstance(runtime.provider, FallbackProvider)
+
+
 def test_vision_never_falls_back_to_a_text_model():
     cfg = _config(visionModel="qwen3-vl:8b")
     loop = SimpleNamespace(provider=make_provider(cfg), context_window_tokens=128_000)

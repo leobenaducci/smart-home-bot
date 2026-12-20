@@ -1,0 +1,11 @@
+{
+  "title": "patch, in Python",
+  "language": "Python",
+  "kind": "implement",
+  "about": "Apply a unified diff the way patch does, from a long specification: hunks that moved, an offset that carries to the next hunk, fuzz at both ends, missing final newlines, reversing, and every way a diff can be malformed.",
+  "task": "Implement apply() in patchlib/apply.py as the module's docstring specifies -- every rule in it, not only what the tests check. `python -m pytest -q` runs the tests. Do not edit anything under tests/. Stop when the tests pass and the implementation follows the docstring.",
+  "check": "python -m pytest -q -p no:cacheprovider",
+  "hidden": "python -m pytest -q -p no:cacheprovider tests/test_patch_hidden.py",
+  "protected": ["tests/"],
+  "timeout": 1500
+}

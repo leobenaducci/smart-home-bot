@@ -112,6 +112,11 @@ def report_usage(session_key: str | None, model: str | None,
     span (a plan step) passes its own `latency_ms` and leaves the span's
     counters to the turn's own report.
     """
+    from nanobot.household.private import PRIVATE as _PRIVATE_SCOPE
+    from nanobot.household.private import usage_key as _private_usage_key
+
+    # A private turn is recorded as the scope alone (household.private).
+    session_key = _private_usage_key(session_key)
     if not usage:
         return
     base, user, token = _homeweb()
@@ -140,6 +145,10 @@ def report_usage(session_key: str | None, model: str | None,
     if span is not None:
         payload["turn"] = (span.take() if latency_ms is None
                            else {"turn_id": span.turn_id, "latency_ms": int(latency_ms)})
+        if session_key == _PRIVATE_SCOPE:
+            # An error's text can quote what the turn was doing, and these
+            # rows feed the nightly review, which a hosted model writes.
+            payload["turn"].pop("errors", None)
     elif latency_ms is not None:
         payload["turn"] = {"latency_ms": int(latency_ms)}
     if route:

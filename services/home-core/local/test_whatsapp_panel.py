@@ -90,12 +90,12 @@ print("\nwriting a setting needs the CSRF token, like every other panel")
 check("waApi sends X-CSRF-Token on writes",
       re.search(r"async function waApi[\s\S]{0,400}X-CSRF-Token", html) is not None)
 
-# --- The three reply modes are the ones the server accepts ---------------------
+# --- The reply modes are the ones the server accepts --------------------------
 print("\nthe buttons offer exactly what the server takes")
 modes = re.search(r"var WA_MODES = \[(.*?)\];", html, re.S)
 check("WA_MODES is defined", modes is not None)
 offered = set(re.findall(r"\['(\w+)',", modes.group(1))) if modes else set()
-check("off / ask / auto, and nothing else", offered == {'off', 'ask', 'auto'}, offered)
+check("exactly the server's modes (off / ask / urgent / auto)", offered == set(A.WA_REPLY_MODES), offered)
 
 client = A.app.test_client()
 A.app.config['TESTING'] = True

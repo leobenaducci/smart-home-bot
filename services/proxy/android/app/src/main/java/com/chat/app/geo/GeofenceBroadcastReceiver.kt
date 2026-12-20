@@ -34,6 +34,14 @@ class GeofenceBroadcastReceiver : BroadcastReceiver() {
         Thread {
             try {
                 for (g in fences) GeofenceManager.reportEvent(appContext, g.requestId, transition)
+                // After the report, so the house already knows where the phone
+                // is: at a supermarket the widget leads with the shopping list,
+                // and leaving puts it back the way it was.
+                try {
+                    com.chat.app.widget.AlfredWidget.refresh(appContext)
+                } catch (e: Exception) {
+                    AppLog.log(appContext, "AlfredGeo", "widget refresh after $transition failed: ${e.message}")
+                }
             } finally {
                 pending.finish()
             }

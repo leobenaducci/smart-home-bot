@@ -240,3 +240,21 @@ def test_a_translated_command_still_carries_an_owned_signal():
     )
     payloads = ExecTool._python_payloads(command)
     assert any("TASKS_API_URL" in p or "/tasks/api" in p for p in payloads)
+
+
+def test_a_translated_skill_waits_for_its_process():
+    """exec hands back a session after one second unless told to wait. The
+    weather skill makes network calls and outlasts that: the model saw
+    "Process running", no forecast, and called the skill again (nightly
+    review #51). A translated call waits up to exec's ceiling; exec returns
+    as soon as the process exits, so a quick skill is no slower."""
+    from nanobot.agent.tools.exec_session import MAX_YIELD_MS
+    response = LLMResponse(content=None, tool_calls=[ToolCallRequest(
+        id="call_1", name="__skill_translate",
+        arguments={"path": str(SKILLS / "menu" / "SKILL.md"),
+                   "invocation": {"skill": "menu", "action": "list_menu"}},
+    )])
+    spec = SimpleNamespace(tools=SimpleNamespace(tool_names=["exec"]), model="test")
+    call = asyncio.run(AgentRunner._maybe_translate_skill_calls(None, response, spec, [])).tool_calls[0]
+    assert call.name == "exec"
+    assert call.arguments["yield_time_ms"] == MAX_YIELD_MS

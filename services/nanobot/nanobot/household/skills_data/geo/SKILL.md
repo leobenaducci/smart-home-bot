@@ -61,7 +61,12 @@ is -- ask.
 {"skill": "geo", "action": "save_place", "name": "home", "lat": -33.4489, "lng": -70.6693}
 {"skill": "geo", "action": "list_places"}
 {"skill": "geo", "action": "delete_place", "place_id": 3}
+{"skill": "geo", "action": "mark_shop", "place_id": 4, "shop": true}
 ```
+
+A place marked `shop` is somewhere the family buys groceries (a supermarket, a
+mall with one): while somebody is inside it, their widget shows the shopping
+list. `save_place` takes `"shop": true` too. `list_places` says which are.
 
 ## Location reminders
 

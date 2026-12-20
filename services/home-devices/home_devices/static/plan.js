@@ -6,7 +6,7 @@
 //
 // Shares app.js's globals: devices, api, csrf, t, ICONS, render.
 const SVGNS = 'http://www.w3.org/2000/svg';
-const ON_STATES = ['on', 'open', 'playing', 'heat', 'cool', 'auto', 'cleaning'];
+const ON_STATES = ON;   // app.js: one list for the list, the rooms and the plan
 const plan = { list: [], doc: null, id: null, view: null, editing: false, dragging: false, picked: null };
 
 function store(key, value) {
@@ -380,16 +380,33 @@ function peopleMarkers() {
 
 function isOn(d) { return ON_STATES.includes((d.primary_state || {}).state); }
 
+// "24° · 55%": the room's temperature and humidity, as the device reports
+// them (web.py readings_of). Rounded: a plan is glanced at, not read.
+function readingText(d) {
+  const r = d.readings || {}, parts = [];
+  if (r.temperature) parts.push(`${Math.round(r.temperature.value)}°`);
+  if (r.humidity) parts.push(`${Math.round(r.humidity.value)}%`);
+  return parts.join(' · ');
+}
+
 function marker(d) {
   const b = document.createElement('button');
   b.className = 'marker' + (isOn(d) ? ' on' : '') + (d.missing ? ' missing' : '') +
     (d.id === plan.picked ? ' picked' : '') + (d.id === identLatest() ? ' found' : '');
-  b.textContent = iconOf(d);
+  if (d.missing) b.append(missingGlyph(d)); else b.textContent = iconOf(d);
   b.title = `${d.name}${d.room ? ' — ' + d.room : ''}`;
   b.dataset.id = d.id;
   const label = document.createElement('span');
   label.className = 'label'; label.textContent = d.name;
   b.append(label);
+  const reading = readingText(d);
+  if (reading) {
+    // Always shown, unlike the name: the reading is why somebody looks.
+    const r = document.createElement('span');
+    r.className = 'reading'; r.textContent = reading;
+    b.append(r);
+    b.title += ` — ${reading}`;
+  }
   b.addEventListener('pointerdown', e => startDrag(e, d, b));
   return b;
 }

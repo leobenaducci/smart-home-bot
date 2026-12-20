@@ -66,6 +66,16 @@ class TestBuildEnvUnix:
         if sys.platform != "win32":
             assert set(env) == expected
 
+    def test_the_turns_chat_is_passed(self):
+        # household: a Studio picture goes back to the chat it was asked in.
+        from nanobot.agent.tools.context import RequestContext, request_context
+
+        ctx = RequestContext(channel="whatsapp", chat_id="1@g.us", session_key="whatsapp-own:1")
+        with patch("nanobot.agent.tools.shell._IS_WINDOWS", False), request_context(ctx):
+            env = ExecTool()._build_env()
+        assert (env["NANOBOT_CHANNEL"], env["NANOBOT_CHAT_ID"], env["NANOBOT_SESSION_KEY"]) == (
+            "whatsapp", "1@g.us", "whatsapp-own:1")
+
     def test_home_from_environ(self, monkeypatch):
         monkeypatch.setenv("HOME", "/Users/dev")
         with patch("nanobot.agent.tools.shell._IS_WINDOWS", False):

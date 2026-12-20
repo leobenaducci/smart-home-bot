@@ -1,0 +1,17 @@
+# The house's vision model on the Studio's card, only while pictures arrive
+# (cloud.vision_gate). The gate is always listening and holds nothing on the
+# card until a picture comes; see vision-gate.py.
+[Unit]
+Description=The house's vision model (gated: reserves the Studio's card per picture)
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/home-stack/vision-gate.env
+ExecStart=/usr/bin/python3 -I %h/.config/home-stack/vision-gate.py run
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=40
+
+[Install]
+WantedBy=default.target

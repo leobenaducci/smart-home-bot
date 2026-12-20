@@ -1,0 +1,11 @@
+{
+  "title": "A strict JSON parser, to the byte",
+  "language": "C++",
+  "kind": "implement",
+  "about": "Write a strict RFC 8259 parser and a compact writer from a long specification: UTF-8 validation, surrogate pairs, a depth limit, duplicate keys, and the exact byte offset of every error.",
+  "task": "Implement parse() and dump() in json.cpp to the specification in json.hpp -- every rule in it, including the byte offset each error must report, not only what the tests check. `make test` builds and runs the tests. Do not edit anything under tests/ or the Makefile. Stop when `make test` passes and the implementation follows the whole specification.",
+  "check": "make -s test",
+  "hidden": "mkdir -p build && g++ -std=c++17 -Wall -Wextra -g -fsanitize=address,undefined -fno-sanitize-recover=all -I. -Itests -o build/hidden tests/test_json_hidden.cpp json.cpp && ./build/hidden",
+  "protected": ["tests/", "Makefile"],
+  "timeout": 1500
+}

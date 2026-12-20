@@ -144,9 +144,11 @@ If a shell git command is refused, that is not an obstacle to route around: the
 broker's verbs refuse a dirty tree, refuse a diverged trunk, abort on conflict
 and merge without fast-forwarding, and doing it by hand skips every one of
 those. `commit_changes`,
-`create_branch`, `push_branch`, `merge_branch` and `pull_project` go through the code broker,
+`create_branch`, `switch_branch`, `push_branch`, `merge_branch` and `pull_project` go through the code broker,
 which is what checks the project's protected paths, decides what this person is
 allowed to open, holds the credential and puts the right names on the commit.
+To move onto a branch that already exists (`staging`, `master`, an earlier `alfred/...`)
+use `switch_branch`; it refuses while the checkout has uncommitted changes.
 That is why the shell is closed to them: a `git commit` there skipped every one
 of those and **nothing failed** — the commit simply landed, with the wrong
 identity, possibly in a repository this person was never entitled to. `bash` is

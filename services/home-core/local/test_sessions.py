@@ -34,6 +34,13 @@ def load_iter_sessions():
 _iter_sessions = load_iter_sessions()
 
 
+def load_fn(name, ns):
+    tree = ast.parse(APP.read_text(encoding="utf-8"))
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), "app.py", "exec"), ns)
+    return ns[name]
+
+
 def msg(ts, role="user", conv=None, text="x"):
     m = {"ts": ts, "role": role, "text": text}
     if conv is not None:
@@ -103,6 +110,20 @@ print("\na pinned conversation picked up hours later")
 # the id — /chat/sessions publishes start as the lookup key.
 s = starts([msg(T0, conv=T0), msg(T0 + GAP + MIN, conv=T0)])
 check("two unique ids", s == [T0, T0 + GAP + MIN], str(s))
+
+print("\na scheduled conversation is found by its stamp too")
+# The 7 AM greeting after a quiet night: nanobot stamps the conversation when
+# the job starts (its chat_id) and the reply lands seconds later. Silence names
+# the segment after the reply; the notification links to the stamp. Opening the
+# stamp found nothing and the tap showed an empty chat (2026-12-13).
+_find = load_fn("_find_session", {"_iter_sessions": _iter_sessions})
+review = msg(T0, role="bot", conv=T0, text="Review")
+greet = msg(T0 + GAP + 6000, role="bot", conv=T0 + GAP, text="Buenos días")
+seg, found = _find([review, greet], T0 + GAP)
+check("the stamp opens the greeting", found == [greet], str(found))
+seg, found = _find([review, greet], T0 + GAP + 6000)
+check("the sidebar's id still does", found == [greet], str(found))
+check("an unknown id is still nothing", _find([review, greet], 1)[1] == [], "")
 
 print("\nno history at all")
 check("empty in, empty out", starts([]) == [], "")

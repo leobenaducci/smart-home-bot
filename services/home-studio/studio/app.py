@@ -102,8 +102,12 @@ def _notify(job: dict) -> None:
     text = (f"Listo: {what}" + (f" — {job['title']}" if job["title"] else "")) if job.get("ok") else \
         f"No se pudo generar: {what}" + (f" ({job['error'][:120]})" if job.get("error") else "")
     try:
+        # The job and its files too: the portal sends a picture back to the
+        # WhatsApp chat it was asked from, when it was asked from one.
         requests.post(NOTIFY_URL, json={"login": job["owner"], "text": text, "project": job["project"],
-                                        "ok": bool(job.get("ok"))},
+                                        "ok": bool(job.get("ok")), "job": job.get("id"),
+                                        "kind": job.get("kind"), "title": job.get("title") or "",
+                                        "files": list(job.get("files") or [])},
                       headers={"X-Studio-Secret": SECRET}, timeout=10, verify=False)
     except requests.RequestException as exc:
         log.warning("notify failed: %s", exc)

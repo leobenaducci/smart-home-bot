@@ -202,3 +202,37 @@ async def test_a_turn_handed_to_a_sub_agent_posts_nothing_itself(tmp_path):
     g, _, bus = _greeting(tmp_path, agent=_A())
     assert await g.run(now_ms=FIRE_MS) is None
     assert bus.published == []
+
+
+def test_the_greeting_turn_is_offered_only_what_its_prompt_allows():
+    """MORNING.md allows one lookup, the weather forecast. With the full
+    registry the greeting opened Home Assistant with an empty turn-on first
+    (nightly review #50). The turn gets reading a skill's instructions and a
+    hidden exec that runs only the runtime's own skill translations."""
+    import inspect
+
+    from nanobot.agent.tools.base import Tool
+    from nanobot.agent.tools.registry import ToolRegistry
+    from nanobot.cli import gateway_runtime
+    from nanobot.household.plan_steps import step_registry
+
+    class _T(Tool):
+        def __init__(self, name):
+            self._n = name
+        name = property(lambda self: self._n)
+        description = "x"
+        parameters = {"type": "object", "properties": {}}
+        async def execute(self, **kw):
+            return "ok"
+
+    full = ToolRegistry()
+    for n in ("read_file", "exec", "mcp_homeassistant_intent__HassTurnOn", "web_search", "message"):
+        full.register(_T(n))
+    reg = step_registry(full, ["read_file"], read_only=False)
+    offered = [d["function"]["name"] for d in reg.get_definitions()]
+    assert offered == ["read_file"]
+    assert reg.has("exec")  # skill calls still resolve
+
+    src = inspect.getsource(gateway_runtime)
+    turn = src[src.index("async def _morning_turn"):src.index("async def _morning_publish")]
+    assert 'step_registry(agent.tools, ["read_file"]' in turn

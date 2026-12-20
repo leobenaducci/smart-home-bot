@@ -4,9 +4,17 @@ Admin page → Models → *Coding benchmark* (`/models/coding`). It answers one
 question: which local model should the Programmer run on this house's card?
 
 A model is served on the Studio's card by the engine picked for it -- Ollama,
-llama.cpp, or PrismML's fork -- and opencode, the Programmer's own harness,
-drives it through five fixed problems: read, edit, run the tests, repeat.
-The same problems for every model, so rows compare.
+llama.cpp, or PrismML's fork -- and omp (oh-my-pi), the harness the
+Programmer's local turns run in, drives it through ten fixed problems: read,
+edit, run the tests, repeat. The same problems for every model, so rows compare.
+
+omp is set up as the Programmer's own: its `models.yml`, `config.yml` and
+persona come from the deployer's functions, with the household's
+`omp_thinking`, `omp_sampling` and `omp_compact_at` (never past 5/8 of the
+window under test), 16384 tokens a reply, and the same tools. Changing those
+settings changes what is measured. Left out: the household's MCP tools and the
+guard that fences its files -- the sandbox has neither. Rows measured before
+2026-12-16 ran in opencode and are not comparable with later ones.
 
 | Problem | Language | Kind | What it takes |
 |---|---|---|---|
@@ -15,6 +23,15 @@ The same problems for every model, so rows compare.
 | `cpp-ring` | C++ | fix | a ring buffer that reads past its storage and double-frees on copy, under ASan/UBSan |
 | `py-invoices` | Python | fix | a discount with the wrong sign, and a CLI flag the tests expect |
 | `py-slots` | Python | implement | time parsing, interval merging and free slots, from docstrings |
+| `cpp-json` | C++ | implement | a strict JSON parser: UTF-8 validation, surrogate pairs, a depth limit, the exact byte offset of each error |
+| `cpp-pool` | C++ | fix | a thread pool with data races, a lost wake-up, tasks dropped at shutdown and a `wait_idle` that does not wait, under ThreadSanitizer |
+| `py-cron` | Python | implement | cron's next fire time as Vixie cron reads it: steps, names, the either-day rule and its `*` exception, leap years, a schedule that never fires |
+| `py-ledger` | Python | fix | a ledger whose README is the specification, with bugs in five of its six modules: rounding, minor units, allocation, conversion, posting, reports |
+| `py-patch` | Python | implement | `patch` in Python: moved hunks, a carried offset, fuzz, missing newlines, reversing, malformed diffs |
+
+The first five are the original set, which every model measured since
+2026-12-16 solves; the second five were added on 2026-12-18 to tell such
+models apart, and take a time limit of 25 minutes each rather than 15.
 
 ## How an attempt is graded
 
@@ -32,7 +49,7 @@ the hidden tests catch a half answer.
 
 What is kept per attempt: every tool call (what it ran, its output, how long),
 the model's text, its turns, its tool errors, its tokens, the diff it made,
-what each check printed, and opencode's log when it failed. Per run: the load
+what each check printed, and omp's log when it failed. Per run: the load
 time, the card's memory with the model loaded, and llama-server's median
 reading and writing speeds.
 
@@ -59,15 +76,15 @@ All started by the admin container through the docker socket:
   build (`./home-stack llamacpp build`) in the CUDA image it was built in;
   Ollama is the host's binary and runners over the host's store, mounted
   read-only. Published on `127.0.0.1:11483` for the page to watch it load.
-- `codebench-run-<run>-<problem>` -- one attempt: opencode (pinned to the
-  Programmer's release), g++, make, pytest, and the problem's starting files.
+- `codebench-run-<run>-<problem>` -- one attempt: omp (pinned by version and
+  checksum to the house's), g++, make, pytest, and the problem's starting files.
   No host directory is mounted, it runs unprivileged, and it is removed after.
-  The hidden tests reach it on stdin, after opencode has exited; the image
+  The hidden tests reach it on stdin, after omp has exited; the image
   never holds them, because the model can read the whole filesystem.
   (bubblewrap would have been lighter; this host restricts unprivileged user
   namespaces.)
-- the network `codebench` between them. It is a plain bridge, so opencode can
-  fetch its provider package; opencode's own `webfetch` is denied.
+- the network `codebench` between them. It is a plain bridge, and omp is given no
+  web tool, though the shell it runs can reach out.
 
 The sandbox runs with **address-space randomisation off**. The C++ problems
 build with AddressSanitizer, whose shadow memory sits at fixed addresses; on a

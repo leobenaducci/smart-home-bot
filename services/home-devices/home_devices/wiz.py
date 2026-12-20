@@ -22,6 +22,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import re
 import time
 
 from .registry import Candidate
@@ -87,13 +88,26 @@ def pilot_state(pilot: dict) -> dict:
     return {"state": "on" if pilot.get("state") else "off", "attributes": attrs}
 
 
+# WiZ's own modules are named like ESP25_SHTW_01. Anything else answering the
+# protocol is a device of the household's own that speaks it (a relay board).
+_WIZ_MODULE = re.compile(r"ESP\d+_[A-Z0-9]+_\d+")
+
+
 def candidate_for(mac: str, info: dict) -> Candidate:
     module = (info.get("module") or "").upper()
-    kind = "plug" if "SOCKET" in module else "light"
-    label = "WiZ socket" if kind == "plug" else "WiZ bulb"
+    if "RELAY" in module:
+        # A relay is on or off and switches whatever is wired to it: a switch,
+        # not a light -- no dimming, no colour, no blinking to identify it,
+        # and outside "turn off the room" unless somebody names it.
+        kind, domain, label = "switch", "switch", "Relay"
+    elif "SOCKET" in module:
+        kind, domain, label = "plug", "plug", "WiZ socket"
+    else:
+        kind, domain, label = "light", "light", "WiZ bulb"
+    maker = "WiZ" if _WIZ_MODULE.fullmatch(module) else "WiZ-compatible"
     return Candidate(key=f"wiz:{mac}", backend=BACKEND, name=f"{label} {mac[-4:].upper()}",
-                     kind=kind, manufacturer="WiZ", model=info.get("module") or "",
-                     entities=[{"mac": mac, "ip": info.get("ip", ""), "domain": kind}])
+                     kind=kind, manufacturer=maker, model=info.get("module") or "",
+                     entities=[{"mac": mac, "ip": info.get("ip", ""), "domain": domain}])
 
 
 class _Protocol(asyncio.DatagramProtocol):

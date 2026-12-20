@@ -633,10 +633,16 @@ def _run_claimed_gateway(
         # household: answered here and now, as the fork's inline=True: no
         # routing, no sub-agent, no plan (household.loop.INLINE_ATTR).
         from nanobot.household.loop import INLINE_ATTR
+        from nanobot.household.plan_steps import step_registry
 
+        # household: only what the greeting's prompt allows -- the weather
+        # skill (run through a hidden exec) and reading its instructions.
+        # With every tool there it opened Home Assistant with an empty
+        # turn-on before the forecast (nightly review #50).
         return await agent.process_direct(
             prompt, session_key=session_key, channel=channel, chat_id=chat_id,
             on_progress=_quiet, attributes={INLINE_ATTR: True},
+            tools=step_registry(agent.tools, ["read_file"], read_only=False),
         )
 
     async def _morning_publish(chat_id: str, text: str) -> None:

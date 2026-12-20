@@ -58,4 +58,44 @@ def ask_family(to, question, **kw):
         return json.loads(r.stdout)
     except Exception:
         return r.stdout.strip() or r.stderr.strip()
+
+
+def _homecore(method, path, body=None):
+    cmd = ["curl", "-sk", "--max-time", "30", "-X", method,
+           "-H", f"X-Proxy-Secret: {TOKEN}", "-H", f"X-Proxy-User: {USER_ID}"]
+    if body is not None:
+        cmd += ["-H", "Content-Type: application/json", "-d", json.dumps(body)]
+    r = subprocess.run(cmd + [f"{HOMEWEB}{path}"], capture_output=True, text=True, timeout=35)
+    try:
+        return json.loads(r.stdout)
+    except Exception:
+        return r.stdout.strip() or r.stderr.strip()
+
+
+def announce(text, when=None, until=None, **kw):
+    """A parent's announcement to the whole family, on everyone's widget and
+    in the family group; with `when` ("YYYY-MM-DD HH:MM", or a date) the
+    family is reminded at that time too. HomeCore refuses anyone not a parent."""
+    if not USER_ID or not TOKEN:
+        return {"error": "This account cannot post announcements (HOMECORE_USER_ID/HOMECORE_PROXY_TOKEN missing)."}
+    body = {"text": str(text)}
+    if when:
+        body["when"] = str(when)
+    if until:
+        body["until"] = str(until)
+    return _homecore("POST", "/chat/announce", body)
+
+
+def list_announcements(**kw):
+    """What the family has been told and is still up, with ids."""
+    if not USER_ID or not TOKEN:
+        return {"error": "HOMECORE_USER_ID/HOMECORE_PROXY_TOKEN missing."}
+    return _homecore("GET", "/chat/announcements")
+
+
+def remove_announcement(id, **kw):
+    """Take one down, by its id from list_announcements (a parent)."""
+    if not USER_ID or not TOKEN:
+        return {"error": "HOMECORE_USER_ID/HOMECORE_PROXY_TOKEN missing."}
+    return _homecore("POST", "/chat/announce/remove", {"id": int(id)})
 ```

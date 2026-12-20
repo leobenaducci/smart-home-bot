@@ -676,12 +676,3 @@ class RemoteSkillSync:
 
     def stop(self) -> None:
         self._stop.set()
-
-
-def reset_for_tests() -> None:
-    """Forget every syncer and every remembered version."""
-    with _lock:
-        for syncer in _syncers.values():
-            syncer.stop()
-        _syncers.clear()
-        _written.clear()

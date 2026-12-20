@@ -84,6 +84,10 @@ PREFIXES = {
     # The llama.cpp router on the host, which is what cloud.openai_compatible
     # points at here. Its own name so a result says what it ran on.
     "llamacpp": "openai_compatible",
+    # The Programmer's local model (cloud.opencode.fallback), which the Private
+    # profile also runs on. Unknown here it fell through to "custom" and was
+    # sent to OpenCode Zen, which refused it as an unknown model.
+    "programmer-local": "programmer_local",
 }
 
 
