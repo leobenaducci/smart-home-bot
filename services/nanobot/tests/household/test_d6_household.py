@@ -35,7 +35,7 @@ async def test_an_image_turn_stays_on_the_main_model_with_describe_image(tmp_pat
         "model": "cheap", "provider": "custom", "visionModel": "eyes"}}})
     photo = tmp_path / "photo.jpg"
     photo.write_bytes(b"\xff\xd8\xff\xe0" + b"0" * 64)
-    await loop.process_direct("what is this?", session_key="whatsapp:5491100000000",
+    await loop.process_direct("what is this?", session_key="whatsapp-own:5491100000000",
                               channel="whatsapp", chat_id="5491100000000", media=[str(photo)])
     model, messages = seen[-1]
     assert model == "cheap" and loop.tools.has("describe_image")

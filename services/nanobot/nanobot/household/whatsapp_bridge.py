@@ -770,6 +770,9 @@ class WhatsAppChannel(BaseChannel):
                 # account holder talking to his own assistant and gets the
                 # ordinary agent, because refusing him access to his own house
                 # would be a strange thing for his own phone to do.
+                # `whatsapp:` also runs on the Private profile's local model,
+                # never a hosted one (household.loop); only `whatsapp-own:`
+                # reaches the everyday model.
                 session_key=(f"whatsapp-own:{sender_id}" if from_me
                              else f"whatsapp:{sender_id}"),
             )
