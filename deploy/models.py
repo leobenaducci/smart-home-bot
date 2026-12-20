@@ -424,7 +424,10 @@ def main() -> int:
     if broken:
         print()
         for model, who in sorted(broken.items()):
-            state, detail = states[model]
+            # A drawing model is broken by `image_states`, not `states`: looking
+            # it up in the text models' table raised KeyError, so the one run
+            # meant to say "this is broken" ended in a traceback instead.
+            state, detail = states.get(model) or image_states.get(model) or ("?", "")
             print(f"BROKEN  {', '.join(sorted(who))} -> {model} is {state}"
                   + (f": {detail[:70]}" if detail else ""))
         print("Change it on the admin page under Models, then deploy nanobot.")

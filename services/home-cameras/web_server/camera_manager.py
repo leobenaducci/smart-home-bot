@@ -99,6 +99,13 @@ class CameraManager:
         self.frame_timestamps: Dict[str, float] = {}
         self.camera_states: Dict[str, CameraState] = {}
         self._running: Dict[str, bool] = {}
+        # Which stream thread is the camera's current one. A restart flips
+        # `_running` off and back on two seconds later, and a thread asleep in
+        # its reconnect delay through both flips used to wake up, see True and
+        # carry on -- beside the new one. Measured on a camera that was
+        # unreachable for a day: 674 restarts, 674 threads started, none
+        # stopped, all of them dialling the same dead address.
+        self._stream_gen: Dict[str, int] = {}
         self.processing_scale = 0.5
         self._containers: Dict[str, object] = {}  # camera_id -> av container
         self._caps: Dict[str, object] = {}  # camera_id -> cv2.VideoCapture
@@ -122,13 +129,7 @@ class CameraManager:
             try:
                 self.frame_queues[cam_id] = asyncio.Queue(maxsize=30)
 
-                stream_thread = threading.Thread(
-                    target=self._process_stream_thread,
-                    args=(config,),
-                    daemon=True
-                )
-                stream_thread.start()
-                self.stream_threads[cam_id] = stream_thread
+                self.start_stream_thread(config)
 
                 logger.info(f"Camera {cam_id} ({config.device_ip}) starting connection process with URL: {config.connection_string}")
                 return config
@@ -137,7 +138,33 @@ class CameraManager:
                 self.camera_states[cam_id] = CameraState.ERROR
                 return config
 
-    def _process_stream_thread(self, config: CameraConfig) -> None:
+    def start_stream_thread(self, config: CameraConfig) -> threading.Thread:
+        """Start the camera's stream thread, retiring any earlier one.
+
+        Call with `_lock` held. The earlier thread is not joined -- it may be
+        inside a ten-second open or a sixty-second backoff -- but it stops at
+        its next check, because it is no longer the current generation.
+        """
+        key = config.camera_id
+        gen = self._stream_gen.get(key, 0) + 1
+        self._stream_gen[key] = gen
+        stream_thread = threading.Thread(
+            target=self._process_stream_thread,
+            args=(config, gen),
+            daemon=True
+        )
+        stream_thread.start()
+        self.stream_threads[key] = stream_thread
+        return stream_thread
+
+    def _stream_current(self, key: str, gen: Optional[int]) -> bool:
+        """Whether a stream thread should keep going: the camera is running
+        and no newer thread has replaced this one."""
+        if not self._running.get(key, False):
+            return False
+        return gen is None or self._stream_gen.get(key) == gen
+
+    def _process_stream_thread(self, config: CameraConfig, gen: Optional[int] = None) -> None:
         """Process video stream in a separate thread using PyAV with FPS limiting and auto-reconnect"""
         key = config.camera_id
         logger.info(f"Starting stream processing for {key} ({config.device_ip}), type: {config.stream_type}")
@@ -152,7 +179,7 @@ class CameraManager:
         max_reconnect_delay = 60
         min_frame_interval = 1.0 / self.MAX_CAPTURE_FPS
 
-        while self._running.get(key, False):
+        while self._stream_current(key, gen):
             try:
                 consecutive_errors = 0
                 frame_count = 0
@@ -174,7 +201,7 @@ class CameraManager:
                     logger.info(f"MJPEG stream opened for {key}")
                     self.camera_states[key] = CameraState.CONNECTED
 
-                    while self._running.get(key, False):
+                    while self._stream_current(key, gen):
                         loop_start = time.time()
                         try:
                             ret, frame = cap.read()
@@ -258,7 +285,7 @@ class CameraManager:
 
                         self.camera_states[key] = CameraState.CONNECTED
 
-                        while self._running.get(key, False):
+                        while self._stream_current(key, gen):
                             loop_start = time.time()
                             try:
                                 packet = None
@@ -346,13 +373,21 @@ class CameraManager:
                 self.camera_states[key] = CameraState.ERROR
 
             finally:
+                # A retired thread closes what it opened and nothing else: the
+                # shared entries and the state now belong to its successor,
+                # and clearing them marked a camera that had just reconnected
+                # as disconnected.
+                current = gen is None or self._stream_gen.get(key) == gen
                 if container:
                     container.close()
-                    self._containers.pop(key, None)
+                    if current:
+                        self._containers.pop(key, None)
                 if cap:
                     cap.release()
-                    self._caps.pop(key, None)
-                self.camera_states[key] = CameraState.DISCONNECTED
+                    if current:
+                        self._caps.pop(key, None)
+                if current:
+                    self.camera_states[key] = CameraState.DISCONNECTED
                 logger.info(f"Stream processing stopped for {key}")
 
     def get_frame(self, key: str) -> Optional[np.ndarray]:

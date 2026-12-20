@@ -1362,24 +1362,22 @@ def restart_camera_connection(camera_key: str):
                 camera_manager.frame_queues[camera_key] = asyncio.Queue(maxsize=30)
             except RuntimeError:
                 camera_manager.frame_queues[camera_key] = queue.Queue(maxsize=30)
-            stream_thread = threading.Thread(
-                target=camera_manager._process_stream_thread,
-                args=(config,),
-                daemon=True
-            )
-            stream_thread.start()
-            camera_manager.stream_threads[camera_key] = stream_thread
+            camera_manager.start_stream_thread(config)
             logger.info(f"New stream thread started for {camera_key}")
         
         # Start a new fetcher thread, retiring whatever is still running. The
         # sleep(2) above hopes the old one has gone; this makes sure it goes.
         start_new_camera_fetcher(camera_key, replace=True)
         
-        # Reset stuck region state
+        # Reset stuck region state. `restart_scheduled` stays True: it is what
+        # makes the watchdog wait STUCK_REGION_RETRY_COOLDOWN before the next
+        # restart. Reset to False, an unreachable camera was restarted every
+        # STUCK_REGION_TIMEOUT instead -- every 30 s, all day. A frame that
+        # changes clears it, as before.
         stuck_region_state[camera_key] = {
             'last_change_time': time.time(),
             'prev_white_pixels': 0,
-            'restart_scheduled': False,
+            'restart_scheduled': True,
             'last_restart_time': time.time(),
             'last_fresh_frame_time': time.time()
         }
