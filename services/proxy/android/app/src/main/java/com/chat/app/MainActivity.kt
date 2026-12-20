@@ -919,6 +919,7 @@ class MainActivity : FragmentActivity() {
         com.chat.app.assist.SttSupport.probeSupport(this)
         Presence.report(this, true)
         syncCalendars()
+        BatteryExemption.check(this)
         // The assistant overlay is translucent: closing it hides nothing, so the
         // page gets no visibilitychange and would not show the message just
         // spoken into it. Tell it we are back; a page without the hook ignores it.

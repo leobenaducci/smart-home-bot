@@ -50,6 +50,7 @@ object PhoneFinder {
     private val http = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
 
     @Volatile private var token: String? = null
+    @Volatile private var saidNoCookie: String? = null
     private var advertising: AdvertiseCallback? = null
 
     fun start(ctx: Context, msg: JSONObject) {
@@ -59,7 +60,7 @@ object PhoneFinder {
         if (until <= System.currentTimeMillis()) return
         stop(app, null)
         token = tok
-        AppLog.log(app, TAG, "search started, until ${msg.optLong("until")}")
+        AppLog.report(app, TAG, "search started, until ${msg.optLong("until")}")
         try {
             advertise(app, msg.optString("uuid"), msg.optInt("major"), msg.optInt("minor"))
         } catch (e: Exception) {
@@ -94,12 +95,16 @@ object PhoneFinder {
     @SuppressLint("MissingPermission")
     private fun advertise(ctx: Context, uuid: String, major: Int, minor: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !granted(ctx, Manifest.permission.BLUETOOTH_ADVERTISE)) {
-            AppLog.log(ctx, TAG, "no Bluetooth-advertise permission: listening only, no beacon")
+            AppLog.report(ctx, TAG, "no Bluetooth-advertise permission (Nearby devices): listening only, no beacon")
             return
         }
-        val adapter = ctx.getSystemService(BluetoothManager::class.java)?.adapter ?: return
-        if (!adapter.isEnabled) return
-        val advertiser = adapter.bluetoothLeAdvertiser ?: return
+        // Each of these used to return in silence, and a search that sent no
+        // beacon looked from outside exactly like one that never arrived.
+        val adapter = ctx.getSystemService(BluetoothManager::class.java)?.adapter
+            ?: return AppLog.report(ctx, TAG, "no Bluetooth on this phone: no beacon")
+        if (!adapter.isEnabled) return AppLog.report(ctx, TAG, "Bluetooth is off: no beacon")
+        val advertiser = adapter.bluetoothLeAdvertiser
+            ?: return AppLog.report(ctx, TAG, "this phone cannot advertise over Bluetooth: no beacon")
         val u = UUID.fromString(uuid)
         // Apple's iBeacon frame, the one NearbyScanner.ibeacon() reads back:
         // 0x02 0x15, UUID, major, minor, strength at one metre.
@@ -127,7 +132,14 @@ object PhoneFinder {
     private fun listenAndPost(ctx: Context, tok: String) {
         val url = NtfyClientService.API_BASE.trimEnd('/') + "/home-devices/api/find/$tok/target"
         val cookie = CookieManager.getInstance().getCookie(url)
-        if (cookie.isNullOrBlank()) return
+        if (cookie.isNullOrBlank()) {
+            // Once per search, not every eight seconds.
+            if (saidNoCookie != tok) {
+                saidNoCookie = tok
+                AppLog.report(ctx, TAG, "not signed in to the portal: the search cannot place this phone")
+            }
+            return
+        }
         val done = CountDownLatch(1)
         var scan: JSONObject? = null
         NearbyScanner(ctx).scan(LISTEN_MS, withFix = false, withConnected = true) { scan = it; done.countDown() }

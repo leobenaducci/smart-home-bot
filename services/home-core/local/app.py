@@ -19328,6 +19328,12 @@ FIND_PHONE_S = 300
 FIND_PHONE_WAIT_S = 12
 FIND_BEACON_UUID = '6f2c1b9e-4d3a-4e8f-9b17-2a5c0d8e7f31'
 FIND_BEACON_MAJOR = 4701
+# A phone that does not answer a search is most often one whose app is asleep:
+# the request reaches the server and never the phone, and the phone that was
+# on the table in front of the person asking neither beaconed nor rang
+# (2026-12-20). The app now catches up when it wakes, so opening it is enough.
+FIND_ASLEEP_NOTE = ('A phone in the house that does not answer usually has its Alfred app asleep '
+                    '(battery saving): opening the app on it picks the search up. Say that too.')
 _find_active: dict = {}          # (target, finder) -> the search running now
 _find_active_lock = threading.Lock()
 
@@ -19426,11 +19432,13 @@ def geo_find_phone():
         elif ls:
             # Days-old is not a location. Say there is none rather than name a room (2026-12-19).
             out['note'] = ('The phone has not placed itself yet and there is no recent placement in the house. '
-                           'Do not name a room. Offer `locate` for its GPS position, and say the meter card '
-                           'below keeps looking for five minutes; asking again shows what it found.')
+                           'Do not name a room. ' + FIND_ASLEEP_NOTE + ' Offer `locate` for its GPS position, '
+                           'and say the meter card below keeps looking for five minutes; asking again shows '
+                           'what it found.')
         else:
             out['note'] = ('The phone has not answered yet: it may be off, out of the house or '
-                           'without the app running. The meter card below keeps looking for five minutes.')
+                           'without the app running. ' + FIND_ASLEEP_NOTE + ' The meter card below keeps '
+                           'looking for five minutes.')
     return jsonify(out)
 
 

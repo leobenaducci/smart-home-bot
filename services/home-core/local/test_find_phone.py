@@ -87,6 +87,8 @@ try:
     check("which a push or a notification never shows raw",
           A._strip_ui_blocks("En la Oficina.\n\n" + body["card"]) == "En la Oficina.", A._strip_ui_blocks(body["card"]))
     check("and is told when the phone has not answered", "note" in body and "room" not in body, body)
+    check("including that its app is probably asleep, and opening it helps (2026-12-20)",
+          "asleep" in body["note"] and "opening the app" in body["note"], body["note"])
     check("it lasts five minutes", abs(body["until"] - time.time() - A.FIND_PHONE_S) < 5, body)
     if finder:
         search = finder.read_token(SECRET, extra["token"])
@@ -122,7 +124,7 @@ try:
     body = post(ADMIN, "/geo/api/find-phone", {"user": OTHER}).get_json()
     check("a placement days old is not passed on as where the phone is",
           "last_seen" not in body and "room" not in body and "Quincho" not in body["note"]
-          and "Do not name a room" in body["note"], body)
+          and "Do not name a room" in body["note"] and "asleep" in body["note"], body)
 
     # A low-confidence placement is still an answer, labelled as one.
     A._find_first_fix = lambda tok, finder: {"room": "Lavadero", "confidence": "low", "age_s": 3}

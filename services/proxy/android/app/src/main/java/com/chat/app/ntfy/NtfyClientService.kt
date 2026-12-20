@@ -71,6 +71,12 @@ class NtfyClientService : Service() {
         private const val KEY_SERVER = "server"
         private const val KEY_TOPICS = "topics"
         private const val KEY_TOKEN = "token"
+        // What the socket has already seen, so a reconnect asks only for what
+        // it missed (NtfyReplay). In their own prefs file: `clearCache()`
+        // wipes the config one, and forgetting these would replay old commands.
+        private const val REPLAY_PREFS = "ntfy_replay"
+        private const val KEY_LAST_TIME = "last_time"
+        private const val KEY_SEEN_IDS = "seen_ids"
 
         // App-release announcements are published to the same "Family" topic
         // everyone already subscribes to (no dedicated topic/ACL needed) and
@@ -312,7 +318,11 @@ class NtfyClientService : Service() {
     private fun connect(server: String, topics: List<String>, token: String) {
         currentToken = token
         webSocket?.cancel()
-        val wsUrl = server.trimEnd('/').replaceFirst(Regex("^http"), "ws") + "/${topics.joinToString(",")}/ws"
+        val nowS = System.currentTimeMillis() / 1000
+        val since = NtfyReplay.since(
+            getSharedPreferences(REPLAY_PREFS, Context.MODE_PRIVATE).getLong(KEY_LAST_TIME, 0L), nowS)
+        val wsUrl = NtfyReplay.wsUrl(server, topics, since)
+        if (since != null) AppLog.log(applicationContext, TAG, "ntfy connecting, catching up on ${nowS - since}s")
         val reqBuilder = Request.Builder().url(wsUrl)
         if (token.isNotBlank()) reqBuilder.addHeader("Authorization", "Bearer $token")
 
@@ -321,9 +331,9 @@ class NtfyClientService : Service() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 retryAttempt = 0
                 updateServiceNotification(topics)
-                // Reconcile OS geofences on every (re)connect. ntfy has no
-                // offline replay (we subscribe without `since=`), so any
-                // geofence_sync published while this socket was down is lost.
+                // Reconcile OS geofences on every (re)connect. The socket now
+                // replays what it missed (NtfyReplay), but only so far back,
+                // so a geofence_sync older than that would still be lost.
                 // Re-syncing here guarantees the phone registers its current
                 // geofence set within seconds of regaining connectivity —
                 // without waiting for the user to reopen the app.
@@ -355,10 +365,35 @@ class NtfyClientService : Service() {
         handler.postDelayed({ if (!stopping) fetchConfigAndConnect() }, delayMs)
     }
 
+    /**
+     * Whether this message is new, remembering it if so. A reconnect asks for
+     * everything since the last message's second, so that one comes again.
+     */
+    @Synchronized
+    private fun firstTime(json: JSONObject): Boolean {
+        val id = json.optString("id")
+        val prefs = getSharedPreferences(REPLAY_PREFS, Context.MODE_PRIVATE)
+        val seen = prefs.getString(KEY_SEEN_IDS, "").orEmpty().split(",").filter { it.isNotBlank() }
+        if (id.isNotBlank() && id in seen) return false
+        val edit = prefs.edit()
+        if (id.isNotBlank()) edit.putString(KEY_SEEN_IDS, NtfyReplay.remember(seen, id).joinToString(","))
+        val t = json.optLong("time", 0L)
+        if (t > prefs.getLong(KEY_LAST_TIME, 0L)) edit.putLong(KEY_LAST_TIME, t)
+        edit.apply()
+        return true
+    }
+
     private fun handleMessage(text: String) {
         val json = try { JSONObject(text) } catch (e: Exception) { return }
         if (json.optString("event") != "message") return // ignore "open"/"keepalive" frames
         val tags = json.optJSONArray("tags")?.let { arr -> (0 until arr.length()).map { arr.getString(it) } }.orEmpty()
+        if (!firstTime(json)) return
+        val sentS = json.optLong("time", 0L)
+        NtfyReplay.staleTag(tags, sentS, System.currentTimeMillis() / 1000)?.let { tag ->
+            AppLog.report(applicationContext, TAG,
+                "$tag skipped: arrived ${System.currentTimeMillis() / 1000 - sentS}s late")
+            return
+        }
         if (UPDATE_TAG in tags) {
             handleUpdateMessage(json)
             return
@@ -379,7 +414,7 @@ class NtfyClientService : Service() {
         }
         if (LOCATE_TAG in tags) {
             // "Where is X now": take one fresh fix and report it. Silent.
-            AppLog.log(applicationContext, TAG, "locate request received")
+            AppLog.report(applicationContext, TAG, "locate request received")
             Thread { LocationReporter.reportOnce(applicationContext) }.start()
             return
         }
@@ -402,7 +437,9 @@ class NtfyClientService : Service() {
         }
         if (FIND_TAG in tags) {
             val o = try { JSONObject(json.optString("message")) } catch (e: Exception) { JSONObject() }
-            AppLog.log(applicationContext, TAG, "phone search received")
+            // report, not log: these reach the portal (/debug/applog), which is
+            // the only way to tell "never arrived" from "arrived and failed".
+            AppLog.report(applicationContext, TAG, "phone search received")
             com.chat.app.nearby.PhoneFinder.start(applicationContext, o)
             return
         }
@@ -414,7 +451,7 @@ class NtfyClientService : Service() {
         if (RING_TAG in tags) {
             // "Find my phone": ring through silent/DND on the alarm stream.
             val o = try { JSONObject(json.optString("message")) } catch (e: Exception) { JSONObject() }
-            AppLog.log(applicationContext, TAG, "ring request received")
+            AppLog.report(applicationContext, TAG, "ring request received")
             PhoneRinger.start(applicationContext, o.optInt("seconds", 45), o.optString("by"))
             return
         }
