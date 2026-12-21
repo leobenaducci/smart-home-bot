@@ -355,6 +355,9 @@ model['reply'] = 'PHISHING: pretends to be the bank\nSEND: cartola.pdf -> financ
 FakeIMAP.box[18] = mail('banco@example.com', 'tomi@example.org', 'Urgente', 'Verifique.', locked='0011')
 A._mail_intake_pass()
 check('phishing is never sent anywhere', sent == [], str(sent))
+check('a line written with a real arrow is read the same',
+      A._mail_intake_sends('SILENCE\nSEND: cartola.pdf → finance', ['cartola.pdf'])
+      == ('SILENCE', [('cartola.pdf', 'finance')]))
 A.PLUGIN_DOCUMENTS = []
 asked.clear()
 model['reply'] = A.WA_SCOUT_SILENT

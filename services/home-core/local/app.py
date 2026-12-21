@@ -21965,7 +21965,8 @@ def _read_plugin_documents():
 
 
 PLUGIN_DOCUMENTS = _read_plugin_documents()
-_SEND_LINE = re.compile(r'^\s*SEND:\s*(.+?)\s*->\s*([A-Za-z0-9_-]+)\s*\.?\s*$')
+# "->" as asked, and the arrow a model writes as often when it is not.
+_SEND_LINE = re.compile(r'^\s*SEND:\s*(.+?)\s*(?:->|→|=>)\s*([A-Za-z0-9_-]+)\s*\.?\s*$')
 
 
 def _mail_intake_sends(reply, names):
