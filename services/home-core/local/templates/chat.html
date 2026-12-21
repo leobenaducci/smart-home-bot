@@ -4032,6 +4032,52 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     return { q: q, opts: ['✅', '❌'], values: ['Yes', 'No'], big: true };
   }
 
+  /* The same card when Alfred asks a yes/no question in prose instead.
+
+     He is told to use :::yes-no and often doesn't: in a month of one person's
+     chat, 23 replies ended in a question and 6 carried a block. And the
+     WhatsApp reader's questions («💬 Sonia: ¿Quieres que te recuerde el
+     jueves…?») are one line by construction, so they never can. A reply that
+     *ends* in a yes/no question gets the two buttons drawn under it.
+
+     Only the last question, only when it opens like one ("¿Querés que…",
+     "¿Lo aplico…", "Shall I…"), and never when it offers alternatives ("¿hoy
+     o el lunes?") or asks for a fact ("¿a qué hora?"): a wrong card is two
+     buttons nobody needed, but a card on "¿cómo las llamamos?" is a question
+     that cannot be answered by tapping. The escape into the input box is
+     there either way. */
+  var YN_OPENERS = new RegExp('^(?:' + [
+    'quer[eé]s', 'quieres?', 'quisieras', 'prefer[ií]s', 'prefieres',
+    '(?:te|le) (?:parece|sirve|viene)', 'est[aá] bien', 'va bien',
+    'puedo', 'podemos', 'debo', 'seguimos', 'sigo', 'avanzo', 'procedo',
+    'confirm[aoá]s?', 'ibas', 'vas', 'van', 'hay', 'es', 'est[aá]s?',
+    'ten[eé]s', 'tienes', 'tiene', 'sab[eé]s', 'necesit[aá]s', 'necesitas',
+    '(?:se )?(?:lo|la|los|las|le|les|te) \\S+',
+    '(?:agrego|anoto|aplico|armo|borro|creo|dejo|env[ií]o|guardo|hago|mando|' +
+      'pongo|preparo|programo|reservo|respondo|contesto|cambio|renombro|apago|' +
+      'prendo|enciendo|activo|desactivo|compro|pido|llamo|aviso|cancelo|' +
+      'elimino|subo|comparto|recuerdo|agendo)',
+    'shall', 'should', 'do', 'does', 'did', 'is', 'are', 'was', 'can', 'could',
+    'would', 'will', 'may', 'want me', 'ok(?:ay)? to'
+  ].join('|') + ')(?=[\\s,]|$)', 'i');
+  var YN_INTERROGATIVE_RE = /(?:^|[\s,¿(])(?:qué|cuál(?:es)?|cuándo|dónde|cómo|quién(?:es)?|cuánt[oa]s?)(?=[\s,?]|$)/i;
+
+  function yesNoTail(text) {
+    var t = (text || '').replace(/[\s*_]+$/, '');
+    if (t.charAt(t.length - 1) !== '?') return false;
+    var line = t.split('\n').pop();
+    var open = line.lastIndexOf('¿');
+    var q = open >= 0 ? line.slice(open + 1) : line.split(/[.!:]\s+/).pop();
+    q = q.replace(/^[\s*_"«]+/, '');
+    // An alternative or an accented interrogative anywhere in it: not yes/no.
+    // The unaccented forms are only caught at the start, where they are
+    // asking; mid-sentence "que" is the conjunction in «¿Querés que…».
+    if (YN_INTERROGATIVE_RE.test(q)) return false;
+    if (/(?:^|[\s,])(?:o|u|or)(?=[\s,])/i.test(q)) return false;
+    if (/^(?:que|cual|cuando|donde|como|quien|cuanto|por que|what|which|when|where|how|who|why)\b/i.test(q)) return false;
+    return YN_OPENERS.test(q);
+  }
+
   function parseAskBlock(body) {
     var q = '', opts = [];
     body.split('\n').forEach(function (line) {
@@ -4076,6 +4122,13 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         Array.prototype.forEach.call(
           list.querySelectorAll('.ask-opt'), function (o) { o.disabled = true; });
         b.classList.add('chosen');
+        // A card on an older message -- three WhatsApp questions stacked up,
+        // answered from the top -- goes as a reply to it, or "Yes" answers
+        // whichever was asked last.
+        var msg = box.closest('.msg.bot'), bots = messagesEl.querySelectorAll('.msg.bot');
+        var span = msg && msg.querySelector('.msg-text');
+        if (msg && bots.length && bots[bots.length - 1] !== msg && span)
+          setReply('assistant', span._raw || span.textContent);
         inputEl.value = value;
         send();
       });
@@ -4452,6 +4505,13 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       last = b.end;
     });
     if (last < text.length) appendInlineMarkdown(textSpan, text.slice(last));
+    // Alfred's own replies only (addMessage marks them), and only when he did
+    // not already draw a card for it.
+    if (textSpan._bot && !blocks.some(function (b) { return b.type === 'ask' || b.type === 'sino'; })
+        && yesNoTail(text)) {
+      var yn = parseYesNoBlock('');
+      textSpan.appendChild(buildAskEl({ q: '', opts: yn.opts, values: yn.values, big: true }));
+    }
     if (window.renderMathInElement) {
       try { renderMathInElement(textSpan, { delimiters: KATEX_DELIMS, throwOnError: false }); } catch (e) {}
     }
@@ -4475,6 +4535,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     (images||[]).forEach(function(src){ var img=document.createElement('img');img.src=src;img.alt='imagen adjunta';img.addEventListener('click',function(){openLightbox(src);});imgWrap.appendChild(img); });
     div.appendChild(imgWrap);
     var textSpan = document.createElement('span'); textSpan.className = 'msg-text';
+    textSpan._bot = role === 'bot';
     if (textContent) renderMessageContent(textSpan, textContent);
     div.appendChild(textSpan);
     var timeSpan = document.createElement('span'); timeSpan.className = 'msg-time'; timeSpan.textContent = formatTime(now);
@@ -4730,7 +4791,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     var rep = document.createElement('button'); rep.type = 'button'; rep.className = 'fb-reply';
     rep.textContent = '↩'; rep.title = FB_T.reply; rep.setAttribute('aria-label', FB_T.reply);
     rep.addEventListener('click', function(e) {
-      e.stopPropagation(); setReply(role, textSpan.textContent);
+      e.stopPropagation(); setReply(role, textSpan._raw || textSpan.textContent);
     });
     return rep;
   }
