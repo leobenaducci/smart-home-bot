@@ -3157,6 +3157,8 @@ def derive(cfg: dict, secrets: dict) -> dict:
         # in full for the portal, which forwards to them; without where they
         # answer for the proxies, which only route the prefix and gate it.
         "plugin_mounts": json.dumps(mounts, separators=(",", ":")),
+        # Where the mail intake may hand a document (`documents:`).
+        "plugin_documents": json.dumps(plugin_documents(cfg), separators=(",", ":")),
         "plugin_mounts_public": json.dumps(
             [{k: m[k] for k in ("path", "house_only", "writes", "cookies")} for m in mounts],
             separators=(",", ":")),
@@ -7136,7 +7138,10 @@ def migrate_compose_volumes(unit: dict, compose_files: list[str], legacy: str,
 #   4  `contributes.nanobot.member_secrets:` -- a credential each person holds
 #      for themselves (their own key to a service the house already runs),
 #      filled in on that person's admin page; and a skill with only a `floor:`
-PLUGIN_CONTRACT = 4
+#   5  `documents:` -- what kind of document a plugin service takes, so the
+#      portal's mail intake hands it one (a bank statement to the finance
+#      service) as the person it belongs to
+PLUGIN_CONTRACT = 5
 
 # A mount is one path segment, lower case: what a person sees in the address
 # bar, and what both the portal and the proxies route as a prefix.
@@ -7207,6 +7212,66 @@ def _check_mounts(doc: dict, spec_file: Path) -> None:
             if own:
                 raise DeployError(f"{spec_file}: mount {path}: {', '.join(own)} is the stack's own "
                                   f"sign-in cookie and is never forwarded")
+
+
+# A document destination's name is what the model answers with and what the
+# person reads in the chat line, so a word, held like an MCP server's.
+DOCUMENT_PATH_RE = re.compile(r"/[A-Za-z0-9._~/-]{0,200}\Z")
+
+
+def _check_documents(doc: dict, spec_file: Path) -> None:
+    """A plugin's `documents:`, refused rather than half-read when malformed.
+
+    Each entry is a destination the portal's mail intake may hand a document
+    to: a name, the plugin service and path that take it, and in a few words
+    what it takes -- the model reads those words to decide, so a missing one
+    is a destination nothing would ever be sent to."""
+    rows = doc.get("documents")
+    if rows is None:
+        return
+    if doc.get("contract", 0) < 5:
+        raise DeployError(f"{spec_file} declares `documents:`, which needs `contract: 5`")
+    if not isinstance(rows, list):
+        raise DeployError(f"{spec_file}: `documents:` must be a list")
+    services = list((doc.get("services") or {}).keys())
+    for row in rows:
+        row = row or {}
+        name = str(row.get("name") or "")
+        if not MCP_SERVER_NAME_RE.fullmatch(name):
+            raise DeployError(f"{spec_file}: document destination {name!r} must be lower case "
+                              f"letters, digits, - and _")
+        service = row.get("service") or (services[0] if len(services) == 1 else None)
+        if service not in services:
+            raise DeployError(f"{spec_file}: document destination {name} must name one of this "
+                              f"plugin's services ({', '.join(services) or 'none'}) as `service:`")
+        if not DOCUMENT_PATH_RE.fullmatch(str(row.get("path") or "")) or ".." in str(row.get("path")):
+            raise DeployError(f"{spec_file}: document destination {name} needs a `path:` on its "
+                              f"service, like /api/documents")
+        takes = str(row.get("takes") or "").strip()
+        if not takes or len(takes) > 200:
+            raise DeployError(f"{spec_file}: document destination {name} needs `takes:`, a few "
+                              f"words saying which documents it takes (at most 200 characters)")
+
+
+def plugin_documents(cfg: dict, plugins: list | None = None) -> list[dict]:
+    """Every document destination whose service is switched on, as the portal
+    reads it: `{name, url, takes}`. One that is off is left out, not pointed at
+    nothing: the model would choose it and the send would fail every time."""
+    out, seen = [], {}
+    for plugin in (plugins if plugins is not None else load_plugins(cfg)):
+        doc = plugin.get("doc") or {}
+        services = list((doc.get("services") or {}).keys())
+        for row in doc.get("documents") or []:
+            name = str(row["name"])
+            if name in seen:
+                raise DeployError(f"two plugins declare document destination {name!r}: "
+                                  f"{seen[name]} and {plugin.get('name')}")
+            seen[name] = plugin.get("name")
+            upstream = plugin_service_url(cfg, row.get("service") or services[0])
+            if upstream:
+                out.append({"name": name, "url": upstream + str(row["path"]),
+                            "takes": str(row["takes"]).strip()})
+    return out
 
 
 # An MCP server's name is the key nanobot files it under and the middle of every
@@ -7453,6 +7518,7 @@ def load_plugins(cfg: dict) -> list[dict]:
         _check_mounts(doc, spec_file)
         _check_mcp_servers(doc, spec_file)
         _check_member_secrets(doc, spec_file)
+        _check_documents(doc, spec_file)
 
         name = str(doc.get("name") or directory.name)
         if name in seen:

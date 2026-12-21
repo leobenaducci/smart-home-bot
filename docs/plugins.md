@@ -257,6 +257,39 @@ Before mounts, a household that wanted this wrote the routes into the portal
 and the proxy by hand, and kept those commits out of the published repository.
 Nothing about a household's own service belongs in this one.
 
+## Documents: what the mail intake hands you
+
+Mail the household forwards to the house is read by the local model; its
+attachments go to the owner's Paperless. A plugin that takes a kind of document
+-- a finance service taking bank statements -- says so, and gets them too.
+Contract **5**:
+
+```yaml
+contract: 5
+documents:
+  - name: books                    # what the model answers and the person reads
+    service: ledger                # this plugin's service; may be left out with one
+    path: /api/statements/ingest   # on that service
+    takes: bank and credit card statements
+```
+
+- **The model decides, from `takes:`.** It is shown every destination with
+  its words, and names one for each attachment it clearly fits. Write them
+  for a reader that sees only a subject, a sender and a file name.
+- **The portal sends the file as its owner.** A `POST` to the path, the file
+  as the multipart field `file`, with `X-Proxy-User` (the login id) and
+  `X-Proxy-Secret` -- the same pair a mount receives -- so the service files
+  it as that person and nobody else. A PDF locked with the person's ID number
+  arrives unlocked.
+- **Answer JSON with `taken` and `summary`.** `taken: false` says it was not
+  for you (the person reads "was not taken", with `summary` as the reason); a
+  2xx without it counts as taken, and `summary` is the rest of their chat line
+  ("cartola.pdf → books: 12 movements").
+- **Sent once.** No retry: a service that acts on what it reads would act
+  twice. A failure is told to the person; the document is in Paperless.
+- **Only while `service:` is on**, as with MCP servers, and never for a mail
+  the model called phishing.
+
 ## A plugin, or just a link?
 
 Two different questions, and the answer is usually the second one.

@@ -220,6 +220,9 @@ services:
           # Pages the household's plugins ask the portal to carry (`mounts:` in
           # their plugin.yml), with where each answers.
           PLUGIN_MOUNTS: '{derived.plugin_mounts}'
+          # Where the mail intake may hand a document (`documents:` in a
+          # plugin.yml), with what each takes.
+          PLUGIN_DOCUMENTS: '{derived.plugin_documents}'
           # Who lives here. The portal keys the share folders, chore editing
           # and the adult-only pages on the *login* id; users.json says which
           # login is which member, and these say what a member is. All three

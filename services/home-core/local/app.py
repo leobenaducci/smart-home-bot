@@ -21953,6 +21953,71 @@ def _paperless_file(username, att, title):
         return False
 
 
+def _read_plugin_documents():
+    """Where a document may go besides Paperless: `[{name, url, takes}]`, from
+    the plugins that declare `documents:` (deploy.py `plugin_documents`)."""
+    try:
+        rows = json.loads(os.environ.get('PLUGIN_DOCUMENTS') or '[]')
+    except ValueError:
+        app.logger.warning('PLUGIN_DOCUMENTS is not JSON; no document destinations')
+        return []
+    return [r for r in rows if isinstance(r, dict) and r.get('name') and r.get('url')]
+
+
+PLUGIN_DOCUMENTS = _read_plugin_documents()
+_SEND_LINE = re.compile(r'^\s*SEND:\s*(.+?)\s*->\s*([A-Za-z0-9_-]+)\s*\.?\s*$')
+
+
+def _mail_intake_sends(reply, names):
+    """(the answer without its SEND lines, [(attachment name, destination)]).
+
+    Only a destination that exists and an attachment the mail has: the model
+    names both, and a name it made up is dropped rather than guessed at."""
+    known = {d['name'] for d in PLUGIN_DOCUMENTS}
+    by_name = {n.casefold(): n for n in names}
+    kept, sends = [], []
+    for line in (reply or '').splitlines():
+        m = _SEND_LINE.match(line)
+        if not m:
+            kept.append(line)
+            continue
+        att, dest = m.group(1).strip('`"\' '), m.group(2).lower()
+        name = by_name.get(att.casefold())
+        if name is None and att.isdigit() and 1 <= int(att) <= len(names):
+            name = names[int(att) - 1]
+        if name and dest in known and (name, dest) not in sends:
+            sends.append((name, dest))
+    return '\n'.join(kept).strip() or WA_SCOUT_SILENT, sends
+
+
+def _document_send(username, dest, att):
+    """Hand one document to a plugin's destination, as its owner. (taken,
+    what it says about it). Sent once: the service decides on the spot (the
+    finance one approves a statement as it reads it), so a retry would be a
+    second copy rather than a second chance."""
+    row = next((d for d in PLUGIN_DOCUMENTS if d['name'] == dest), None)
+    if not row:
+        return False, ''
+    try:
+        r = requests.post(row['url'],
+                          headers={'X-Proxy-User': username,
+                                   'X-Proxy-Secret': _proxy_user_token(username)},
+                          files={'file': (att.filename, att.data, att.content_type)},
+                          timeout=300)
+    except requests.RequestException as exc:
+        app.logger.warning('mail intake: %s did not answer: %s', dest, exc)
+        return False, ''
+    try:
+        body = r.json()
+    except ValueError:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    if not r.ok or body.get('taken') is False:
+        app.logger.info('mail intake: %s did not take a document (%s)', dest, r.status_code)
+        return False, str(body.get('summary') or body.get('reason') or body.get('error') or '')[:200]
+    return True, str(body.get('summary') or '')[:200]
+
+
 def _mail_intake_prompt(mail, how, filed, today):
     who = f'{mail.sender_name} <{mail.sender}>' if mail.sender_name else mail.sender
     origin = ('which the user sent to their documents address themselves' if how == 'sent'
@@ -21995,6 +22060,13 @@ def _mail_intake_prompt(mail, how, filed, today):
         '(3) It might need one but you are not sure: make nothing, and answer one short '
         'question starting "ASK:" that the user can answer yes or no.',
         f'(4) Anything else: answer exactly "{WA_SCOUT_SILENT}".',
+        *([
+            'Some services of the house also take documents: '
+            + '; '.join(f'{d["name"]} takes {d["takes"]}' for d in PLUGIN_DOCUMENTS) + '. '
+            'After your answer, add one line "SEND: <attachment file name> -> <service>" for '
+            'each attachment one of them clearly takes, judging by the subject, the sender and '
+            'the file name. None when unsure, and none for phishing.'
+        ] if PLUGIN_DOCUMENTS and filed else []),
         'Never reply to the email or write to anybody but the user, and never use the '
         'whatsapp or notifications skill here.',
     ])
@@ -22238,9 +22310,21 @@ def _mail_intake_message(conn, account_id, uid, raw, whitelist):
         conn.execute('UPDATE mail_intake_pending SET verdict=? WHERE account_id=? AND uid=?',
                      (reply, account_id, uid))
         conn.commit()
-    phishing = reply.strip().upper().startswith('PHISHING')
+    reply_text, sends = _mail_intake_sends(reply, names)
+    phishing = reply_text.strip().upper().startswith('PHISHING')
     filed = []
     if mail.attachments and not filed_before and not phishing:
+        # A statement locked with the person's ID number is filed unlocked,
+        # so Paperless can read it; one nothing opens is filed as it came.
+        locked = []
+        for a in mail.attachments:
+            a.data, still = mail_intake.unlock_pdf(a.data, mail_intake.password_candidates(username))
+            if still:
+                locked.append(a.filename)
+        if locked:
+            _mail_intake_tell(username, sender,
+                              f'{", ".join(locked)} is locked with a password that is not your '
+                              f'ID number — filed locked', 'alert', push=False)
         if not (PAPERLESS_URL and _paperless_token(username)):
             # Not a passing failure: this person has no Paperless to file into.
             expired = True
@@ -22257,6 +22341,16 @@ def _mail_intake_message(conn, account_id, uid, raw, whitelist):
         else:
             _mail_intake_tell(username, sender, f'its documents could not be filed in Paperless — '
                               f'{mail.subject or "(no subject)"}', 'alert')
+        for name, dest in sends:
+            att = next(a for a in mail.attachments if a.filename == name)
+            taken, said = _document_send(username, dest, att)
+            if taken:
+                _mail_intake_tell(username, sender, f'{name} → {dest}' + (f': {said}' if said else ''),
+                                  'filed', push=False)
+            else:
+                _mail_intake_tell(username, sender,
+                                  f'{name} was not taken by {dest}' + (f' ({said})' if said else '')
+                                  + (' — it is in Paperless' if ok else ''), 'alert', push=False)
         conn.execute('UPDATE mail_intake_pending SET filed=1 WHERE account_id=? AND uid=?',
                      (account_id, uid))
         conn.commit()
@@ -22264,8 +22358,8 @@ def _mail_intake_message(conn, account_id, uid, raw, whitelist):
         filed = names
     # Kept before the provider's copy goes: if this raises, the message stays
     # there and is handled again next pass rather than lost.
-    _mail_archive_keep(username, mail, how, filed, reply)
-    verdict = _mail_intake_deliver(username, mail, reply, filed)
+    _mail_archive_keep(username, mail, how, filed, reply_text)
+    verdict = _mail_intake_deliver(username, mail, reply_text, filed)
     app.logger.info('mail intake: %s for %s', verdict, username)
     return True
 
