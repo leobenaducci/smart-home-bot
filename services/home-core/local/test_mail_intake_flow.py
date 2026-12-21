@@ -10,12 +10,15 @@ IMAP server, Paperless and model stand in; the app runs on a scratch copy with
 invented people.
 """
 import imaplib
+import io
 import json
 import os
 import shutil
 import sys
 import tempfile
 from email.message import EmailMessage
+
+from pypdf import PdfReader, PdfWriter
 
 SRC = os.path.dirname(os.path.abspath(__file__))
 try:
@@ -47,7 +50,7 @@ def check(name, ok, why=""):
         failures.append(name)
 
 
-def mail(sender, to, subject='Aviso', body='Hola', pdf=False, headers=None):
+def mail(sender, to, subject='Aviso', body='Hola', pdf=False, headers=None, locked=None):
     m = EmailMessage()
     m['From'], m['To'], m['Subject'] = sender, to, subject
     for k, v in (headers or {}).items():
@@ -56,6 +59,13 @@ def mail(sender, to, subject='Aviso', body='Hola', pdf=False, headers=None):
     if pdf:
         m.add_attachment(b'%PDF-1.4\n' + b'x' * 4000, maintype='application',
                          subtype='pdf', filename='factura.pdf')
+    if locked:
+        w = PdfWriter()
+        w.add_blank_page(200, 200)
+        w.encrypt(user_password=locked, algorithm='AES-256')
+        out = io.BytesIO()
+        w.write(out)
+        m.add_attachment(out.getvalue(), maintype='application', subtype='pdf', filename='cartola.pdf')
     return bytes(m)
 
 
@@ -292,6 +302,68 @@ FakeIMAP.box[13] = dup
 A._mail_intake_pass()
 check('the same email by a second road is not read twice', len(asked) == 1 and 13 not in FakeIMAP.box,
       str((len(asked), sorted(FakeIMAP.box))))
+
+# A statement locked with a piece of the owner's ID number is filed unlocked;
+# one locked with anything else is filed as it came, and said.
+asked.clear(); told.clear(); filed.clear()
+model['reply'] = A.WA_SCOUT_SILENT
+filed_data = []
+A._paperless_file = lambda u, att, title: filed_data.append(att.data) or True
+FakeIMAP.box[14] = mail('banco@example.com', 'tomi@example.org', 'Cartola', 'Adjunta su cartola.', locked='0011')
+A._mail_intake_pass()
+check('a PDF locked with the id is filed unlocked',
+      len(filed_data) == 1 and not PdfReader(io.BytesIO(filed_data[0])).is_encrypted and 14 not in FakeIMAP.box)
+check('...without a word about it', not any('locked' in t for _, t in told), str(told))
+filed_data.clear()
+FakeIMAP.box[15] = mail('banco@example.com', 'tomi@example.org', 'Cartola', 'Adjunta otra.', locked='nada-que-ver')
+A._mail_intake_pass()
+check('one nothing opens is filed locked', len(filed_data) == 1 and PdfReader(io.BytesIO(filed_data[0])).is_encrypted)
+check('...and the person is told', any('cartola.pdf is locked' in t for _, t in told), str(told))
+A._paperless_file = fake_file
+
+# A plugin that takes statements: the model names it, the portal sends the
+# (unlocked) file there as its owner, and says so in one line.
+A.PLUGIN_DOCUMENTS = [{'name': 'finance', 'url': 'http://finance.test/api/statements/ingest',
+                       'takes': 'bank and credit card statements'}]
+sent, told[:] = [], []
+taken = {'ok': True}
+A._document_send = lambda u, dest, att: (sent.append((u, dest, att.filename, att.data)) or
+                                         (taken['ok'], '12 movements' if taken['ok'] else 'not a statement'))
+asked.clear()
+model['reply'] = A.WA_SCOUT_SILENT + '\nSEND: cartola.pdf -> finance\nSEND: inventado.pdf -> finance\nSEND: cartola.pdf -> nadie'
+FakeIMAP.box[16] = mail('banco@example.com', 'tomi@example.org', 'Cartola', 'Su cartola.', locked='0011')
+A._mail_intake_pass()
+check('the model is told where documents may go', asked and 'finance takes bank and credit card statements' in asked[-1][2], str(len(asked)) + (asked[-1][2][-600:] if asked else ''))
+check('the statement is sent to the destination named, as its owner, unlocked',
+      [(u, d, n) for u, d, n, _ in sent] == [(TOMI, 'finance', 'cartola.pdf')]
+      and not PdfReader(io.BytesIO(sent[0][3])).is_encrypted, str([(u, d, n) for u, d, n, _ in sent]))
+check('...and it is said, with what the service answered',
+      any('cartola.pdf → finance: 12 movements' in t for _, t in told), str(told))
+check('a silent verdict stays silent: the SEND lines are not the answer',
+      not any('SEND' in t for _, t in told), str(told))
+sent.clear(); told.clear(); asked.clear()
+taken['ok'] = False
+model['reply'] = 'SEND: 1 -> finance'
+FakeIMAP.box[17] = mail('banco@example.com', 'tomi@example.org', 'Otra', 'Otra cartola.', locked='0011')
+A._mail_intake_pass()
+check('an attachment named by its number is sent too', [d for _, d, _, _ in sent] == ['finance'], str(sent))
+check('one it did not take is said, and is still in Paperless',
+      any('not taken by finance (not a statement) — it is in Paperless' in t for _, t in told), str(told))
+check('...and the mail is deleted all the same', 17 not in FakeIMAP.box)
+sent.clear(); asked.clear()
+model['reply'] = 'PHISHING: pretends to be the bank\nSEND: cartola.pdf -> finance'
+FakeIMAP.box[18] = mail('banco@example.com', 'tomi@example.org', 'Urgente', 'Verifique.', locked='0011')
+A._mail_intake_pass()
+check('phishing is never sent anywhere', sent == [], str(sent))
+check('a line written with a real arrow is read the same',
+      A._mail_intake_sends('SILENCE\nSEND: cartola.pdf → finance', ['cartola.pdf'])
+      == ('SILENCE', [('cartola.pdf', 'finance')]))
+A.PLUGIN_DOCUMENTS = []
+asked.clear()
+model['reply'] = A.WA_SCOUT_SILENT
+FakeIMAP.box[19] = mail('banco@example.com', 'tomi@example.org', 'Sin destinos', 'Cartola.', pdf=True)
+A._mail_intake_pass()
+check('with no destination declared, the model is not asked about one', 'SEND:' not in asked[-1][2])
 
 # The API: a person reads their own, never somebody else's.
 c = A.app.test_client()

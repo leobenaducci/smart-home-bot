@@ -7,8 +7,11 @@ invented people, no server.
 
     python test_mail_intake.py
 """
+import io
 import sys
 from email.message import EmailMessage
+
+from pypdf import PdfReader, PdfWriter
 
 import mail_intake as mi
 
@@ -152,8 +155,37 @@ def main():
     m = mi.parse(message('mora@example.net', INTAKE, body='palabra ' * 5000))
     check('a long body is cut for the model', len(m.body) <= mi.MAX_BODY_CHARS)
 
+    # Locked PDFs: a statement locked with a piece of the person's ID number.
+    c = mi.password_candidates(TOMI)
+    check('the id without its check digit is tried first', c[0] == '99900011', str(c))
+    check('...the whole id and its last four digits too', {'999000111', '0011'} <= set(c), str(c))
+    check('a check letter is tried in both cases', '12345678K' in mi.password_candidates('12345678k'))
+    check('a login too short to be an id gives nothing', mi.password_candidates('ab') == [])
+    plain = blank_pdf()
+    check('an unlocked PDF is filed as it came', mi.unlock_pdf(plain, c) == (plain, False))
+    restricted = blank_pdf(user='', owner='dueño')
+    check('a PDF that only restricts printing is filed as it came',
+          mi.unlock_pdf(restricted, c) == (restricted, False))
+    for pw in ('0011', '99900011', '999000111'):
+        out, still = mi.unlock_pdf(blank_pdf(user=pw), c)
+        check(f'a PDF locked with {pw} is filed unlocked',
+              not still and not PdfReader(io.BytesIO(out)).is_encrypted)
+    locked = blank_pdf(user='otra-clave')
+    check('one nothing opens is filed locked, and said', mi.unlock_pdf(locked, c) == (locked, True))
+    check('a photo is not touched', mi.unlock_pdf(PHOTO, c) == (PHOTO, False))
+
     print('\nall checks passed' if not failed else f'\n{failed} failed')
     return 1 if failed else 0
+
+
+def blank_pdf(user=None, owner=None):
+    w = PdfWriter()
+    w.add_blank_page(200, 200)
+    if user is not None:
+        w.encrypt(user_password=user, owner_password=owner or user, algorithm='AES-256')
+    out = io.BytesIO()
+    w.write(out)
+    return out.getvalue()
 
 
 if __name__ == '__main__':

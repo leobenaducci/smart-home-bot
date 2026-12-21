@@ -893,6 +893,55 @@ raises("two plugins cannot declare the same member secret",
        lambda: D.plugin_member_secrets(D.load_plugins(cfg_with("photos", "photos-two"))),
        "two plugins declare")
 
+# --- documents: a document the mail intake hands a plugin ---------------------
+#
+# A bank statement forwarded to the house goes to Paperless and, when a plugin
+# says it takes statements, to that plugin too -- sent by the portal as the
+# person it belongs to. Only while the plugin's service is on: the model would
+# otherwise pick a destination every send to fails.
+print("\ndocuments")
+
+LEDGER_PLUGIN = GOOD.replace("contract: 1", "contract: 5").replace(
+    "name: home-switches\n", "name: ledger\n", 1).replace("  home-switches:\n", "  ledger:\n") + """
+documents:
+  - name: books
+    path: /api/statements/ingest
+    takes: bank and credit card statements
+"""
+write_plugin("ledger", LEDGER_PLUGIN)
+_ledger_cfg = cfg_with("ledger", hosts={"hub": {"address": "10.0.0.5"}},
+                       services={"ledger": {"enabled": True, "port": 8123}})
+check("a declared destination reaches the portal with its address and what it takes",
+      D.plugin_documents(_ledger_cfg) == [{"name": "books",
+                                           "url": "http://10.0.0.5:8123/api/statements/ingest",
+                                           "takes": "bank and credit card statements"}],
+      D.plugin_documents(_ledger_cfg))
+_ledger_cfg["services"]["ledger"]["enabled"] = False
+check("a destination whose service is off is left out", D.plugin_documents(_ledger_cfg) == [])
+check("no plugin, no destinations", D.plugin_documents(cfg_with()) == [])
+
+for label, body, needle in (
+    ("documents need contract 5", LEDGER_PLUGIN.replace("contract: 5", "contract: 4"), "contract: 5"),
+    ("a destination says what it takes",
+     LEDGER_PLUGIN.replace("    takes: bank and credit card statements\n", ""), "takes:"),
+    ("a destination has a path", LEDGER_PLUGIN.replace("/api/statements/ingest", "api"), "path:"),
+    ("a path does not climb", LEDGER_PLUGIN.replace("/api/statements/ingest", "/api/../x"), "path:"),
+    ("a destination's name is a word", LEDGER_PLUGIN.replace("- name: books", "- name: Mis Libros"),
+     "lower case"),
+    ("a destination names one of its own services",
+     LEDGER_PLUGIN.replace("    path:", "    service: someone-else\n    path:"), "service:"),
+):
+    write_plugin("ledger-bad", body.replace("name: ledger\n", "name: ledger-bad\n", 1)
+                 .replace("  ledger:\n", "  ledger-bad:\n"))
+    raises(label, lambda: D.load_plugins(cfg_with("ledger-bad")), needle)
+
+write_plugin("ledger-two", LEDGER_PLUGIN.replace("name: ledger\n", "name: ledger-two\n", 1)
+             .replace("  ledger:\n", "  ledger-two:\n"))
+raises("two plugins cannot declare the same destination",
+       lambda: D.plugin_documents(cfg_with("ledger", "ledger-two"))
+       or (_ for _ in ()).throw(AssertionError("accepted")), "two plugins declare")
+
+
 # --- the floor marker is one string in two repositories ----------------------
 # The deployer writes it beside a staged floor; nanobot reads it to tell a
 # floor from a skill this package ships. Renamed on one side only, the two

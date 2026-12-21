@@ -276,6 +276,63 @@ def _attachments(msg: EmailMessage) -> list[Attachment]:
     return out
 
 
+def password_candidates(login: str) -> list[str]:
+    """What a sender is likely to have locked a person's PDF with.
+
+    Banks and insurers lock a statement with the customer's ID number or a
+    piece of it, and a login here is that number with its check character
+    last: so the whole id, the id without that character, and the leading
+    and trailing four to six digits of it, most likely first."""
+    login = re.sub(r"[^0-9a-zA-Z]", "", login or "")
+    if len(login) < 5:
+        return []
+    body, dv = login[:-1], login[-1]
+    out = [body, login, f"{body}-{dv}", body[-4:], body[:4], login[-4:],
+           body[-5:], body[-6:], body[:5], body[:6]]
+    if dv.isalpha():
+        out += [login.swapcase(), f"{body}-{dv.swapcase()}"]
+    seen = []
+    for c in out:
+        if c and c not in seen:
+            seen.append(c)
+    return seen
+
+
+def unlock_pdf(data: bytes, passwords: list[str]) -> tuple[bytes, bool]:
+    """(the file to file, whether it is still locked).
+
+    A PDF that opens without a password is returned as it came, even when
+    it carries an owner password (printing or copying restricted): Paperless
+    reads those. One that needs a password is rewritten without it when one
+    of `passwords` opens it, so Paperless can read and search it."""
+    if not data.startswith(b"%PDF"):
+        return data, False
+    try:
+        from pypdf import PdfReader, PdfWriter
+        import io
+        reader = PdfReader(io.BytesIO(data))
+        if not reader.is_encrypted:
+            return data, False
+        try:
+            if reader.decrypt(""):
+                return data, False
+        except Exception:                                    # noqa: BLE001
+            pass
+        for pw in passwords:
+            reader = PdfReader(io.BytesIO(data))
+            try:
+                if not reader.decrypt(pw):
+                    continue
+            except Exception:                                # noqa: BLE001 -- a bad try is not an answer
+                continue
+            out = io.BytesIO()
+            PdfWriter(clone_from=reader).write(out)
+            return out.getvalue(), False
+        return data, True
+    except Exception:                                        # noqa: BLE001 -- a damaged PDF is filed as it came
+        return data, False
+
+
 def _safe_name(name: str) -> str:
     name = re.sub(r"[\\/\x00-\x1f]", "_", name).strip() or "document"
     return name[:150]
