@@ -162,6 +162,7 @@ services:
           SMB_PASSWORD: $SHARE_SMB_PASSWORD
           SMB_HOST: "{derived.share_host}"
           NTFY_BASE_URL: "{derived.ntfy_url}"
+          PAPERLESS_URL: "http://{dns.paperless}:{services.home-paperless.port}"
           VOICE_GATEWAY_URL: "http://{dns.voice}:{services.home-voice.port}"
           # The vision model, resolved from cloud.ollama — local or ollama.com,
           # the same pair either way. See ollama_endpoint() in deploy.py.
@@ -436,8 +437,10 @@ services:
                  OPENCODE_PASSWORD, OPENCODE_BASIC_AUTH,
                  # Derived (derive_omp_password): what it presents to omp-serve.
                  OMP_PASSWORD]
-      # Per-member, expanded from services.nanobot.members
-      per_member: ["NANOBOT_API_SECRET_{M}"]
+      # Per-member, expanded from services.nanobot.members.
+      # PAPERLESS_API_TOKEN_{M}: forwarded mail is filed in its owner's
+      # Paperless with their own token (_mail_intake_* in app.py).
+      per_member: ["NANOBOT_API_SECRET_{M}", "PAPERLESS_API_TOKEN_{M}"]
 
   admin:
     description: Local settings and service-enable page. Never exposed off the LAN.

@@ -309,7 +309,7 @@
     }
 
     function renderProfileMail(p) {
-      const boxes = p.accounts.filter(a => !a.is_alfred);
+      const boxes = p.accounts.filter(a => !a.is_alfred && a.purpose !== 'intake');
       return `<details class="group" ${boxes.length ? 'open' : ''}>
         <summary>
           <h3>${esc(p.display_name || p.instance)}</h3>
@@ -342,11 +342,74 @@
       </details>`;
     }
 
+    /* ── Forwarded mail ─────────────────────────────────────────────────
+       Not Alfred's mail and not a mailbox he answers in: the address the
+       household forwards its own inboxes to. The portal reads it, files the
+       documents in the owner's Paperless, hands the text to their Alfred on
+       the local model only, and deletes it. Whose a message is comes from the
+       list below -- each person's own addresses -- and a message from or to
+       nobody on it is deleted unread. */
+    function renderIntake(profiles, intake) {
+      const boxes = [];
+      profiles.forEach(p => p.accounts.filter(a => a.purpose === 'intake')
+        .forEach(a => boxes.push(a)));
+      const byPerson = {};
+      intake.addresses.forEach(a => (byPerson[a.username] = byPerson[a.username] || []).push(a));
+      return `<details class="group" open>
+        <summary><h3>Correo reenviado</h3>
+          <span class="meta">${boxes.length ? 'lo lee sólo el modelo local, y lo borra' : 'sin buzón todavía'}</span>
+        </summary>
+        <div class="body">
+          <p class="note">El buzón al que cada uno reenvía su correo. Cada pocos minutos se
+            lee: los documentos van al Paperless de su dueño, el texto lo lee su Alfred con
+            el modelo de la casa (nunca uno de afuera) y puede anotar un recordatorio,
+            preguntar o avisar. Después se borra. Lo que no es de nadie de la lista de
+            abajo se borra sin leerlo.</p>
+          ${!intake.running ? '<p class="note"><strong>El lector está apagado (MAIL_INTAKE=0).</strong></p>' : ''}
+          ${!intake.paperless ? '<p class="note"><strong>Paperless no está configurado:</strong> los adjuntos no se pueden archivar.</p>' : ''}
+          ${boxes.map(a => `<div class="mailbox">
+              <div class="addr">${esc(a.address)} <span class="badge">reenviado</span>
+                ${a.enabled ? '' : '<span class="badge">apagada</span>'}</div>
+              <div class="sub">entra como ${esc(a.imap_username || '—')} en ${esc(a.imap_host)}
+                ${a.has_imap_secret ? '· con clave guardada' : '· sin clave'}</div>
+              ${renderProbe(PROBES[a.id])}
+              <div class="row" style="margin-top:.4rem">
+                <button class="secondary small" data-test-account="${a.id}">Probar conexión</button>
+                <button class="secondary small" data-del-account="${a.id}">Quitar</button>
+              </div>
+            </div>`).join('')}
+          ${boxes.length ? '' : `<div class="block">
+            <h4>Agregar el buzón</h4>
+            <div class="row">
+              <input type="text" id="in-address" placeholder="documentos@example.com">
+              <input type="text" id="in-host" placeholder="imap.example.com">
+              <input type="text" id="in-user" placeholder="usuario de la cuenta">
+              <input type="password" id="in-secret" placeholder="clave IMAP">
+              <button class="secondary small" data-add-intake="${esc(profiles[0] ? profiles[0].instance : '')}">Agregar</button>
+            </div>
+          </div>`}
+          <h4 style="margin-top:.8rem">Las direcciones de cada uno</h4>
+          <p class="note">Un correo es de quien lo mandó o de quien lo recibió antes del
+            reenvío, si esa dirección está acá.</p>
+          ${intake.people.map(person => `<div class="rule">
+              <strong>${esc(person.name)}</strong>
+              ${person.paperless ? '' : '<span class="badge">sin Paperless</span>'}
+              ${(byPerson[person.username] || []).map(a =>
+                `<code>${esc(a.address)}</code>
+                 <button class="secondary small" data-del-intake-addr="${esc(a.address)}" title="Quitar">✕</button>`).join('')}
+              <input type="text" data-intake-addr="${esc(person.username)}" placeholder="su@correo.com" style="max-width:14rem">
+              <button class="secondary small" data-add-intake-addr="${esc(person.username)}">Agregar</button>
+            </div>`).join('')}
+        </div>
+      </details>`;
+    }
+
     async function loadMail() {
-      const data = await api('/profiles/api');
+      const [data, intake] = await Promise.all([api('/profiles/api'), api('/profiles/api/intake')]);
       learnDomains(data.profiles);
       document.getElementById('mailboxes').innerHTML =
-        renderAlfred(data.profiles) + data.profiles.map(renderProfileMail).join('');
+        renderAlfred(data.profiles) + renderIntake(data.profiles, intake)
+        + data.profiles.map(renderProfileMail).join('');
       const which = document.getElementById('which');
       const keep = which.value;
       which.innerHTML = data.profiles.map(p =>
@@ -435,6 +498,31 @@
           if (r && r.test) PROBES[r.account_id] = r.test;
           await loadMail();
           toast('Alfred ya contesta a ' + address);
+        } else if (t.dataset.addIntake !== undefined && t.dataset.addIntake) {
+          const address = document.getElementById('in-address').value.trim();
+          if (!address) return toast('Escribe la dirección del buzón', true);
+          const r = await api(`/profiles/api/${encodeURIComponent(t.dataset.addIntake)}/accounts`, {
+            method: 'POST', body: JSON.stringify({
+              address, purpose: 'intake', is_alfred: false,
+              imap_host: document.getElementById('in-host').value.trim(),
+              imap_username: document.getElementById('in-user').value.trim(),
+              imap_secret: document.getElementById('in-secret').value,
+            }),
+          });
+          if (r && r.test) PROBES[r.account_id] = r.test;
+          await loadMail();
+          toast(probeSummary(r && r.test) || 'Buzón agregado', probeFailed(r && r.test));
+        } else if (t.dataset.addIntakeAddr) {
+          const who = t.dataset.addIntakeAddr;
+          const address = document.querySelector(`[data-intake-addr="${who}"]`).value.trim();
+          if (!address) return toast('Escribe la dirección', true);
+          await api('/profiles/api/intake/addresses',
+                    { method: 'POST', body: JSON.stringify({ address, username: who }) });
+          await loadMail(); toast('Dirección agregada');
+        } else if (t.dataset.delIntakeAddr) {
+          await api(`/profiles/api/intake/addresses/${encodeURIComponent(t.dataset.delIntakeAddr)}`,
+                    { method: 'DELETE' });
+          await loadMail(); toast('Dirección quitada');
         } else if (t.dataset.editAccount) {
           const box = document.querySelector(`[data-editor="${t.dataset.editAccount}"]`);
           box.hidden = !box.hidden;

@@ -96,6 +96,14 @@ services:
       - NANOBOT_API_SECRET_USER_3=${NANOBOT_API_SECRET_USER_3:-}
       - NANOBOT_API_SECRET_USER_4=${NANOBOT_API_SECRET_USER_4:-}
       - NANOBOT_API_SECRET_USER_5=${NANOBOT_API_SECRET_USER_5:-}
+      # Forwarded mail (_mail_intake_* in app.py): each person's documents are
+      # filed with their own token, so what lands in Paperless is theirs.
+      - PAPERLESS_URL=${PAPERLESS_URL:-}
+      - PAPERLESS_API_TOKEN_USER_1=${PAPERLESS_API_TOKEN_USER_1:-}
+      - PAPERLESS_API_TOKEN_USER_2=${PAPERLESS_API_TOKEN_USER_2:-}
+      - PAPERLESS_API_TOKEN_USER_3=${PAPERLESS_API_TOKEN_USER_3:-}
+      - PAPERLESS_API_TOKEN_USER_4=${PAPERLESS_API_TOKEN_USER_4:-}
+      - PAPERLESS_API_TOKEN_USER_5=${PAPERLESS_API_TOKEN_USER_5:-}
       - NTFY_TOKEN=${NTFY_TOKEN:-}
       # The voice gateway on compute, for the TTS bench in the chat's debug
       # menu — hearing Alfred's replies in the browser is the only way to
