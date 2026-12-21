@@ -22082,6 +22082,17 @@ def init_mail_archive_db():
     conn.close()
 
 
+def _mail_archive_has(username, message_id):
+    if not message_id:
+        return False
+    conn = _mail_conn()
+    try:
+        return conn.execute('SELECT 1 FROM mail_archive WHERE username=? AND message_id=?',
+                            (username, message_id)).fetchone() is not None
+    finally:
+        conn.close()
+
+
 def _mail_archive_keep(username, mail, how, filed, verdict):
     conn = _mail_conn()
     try:
@@ -22184,6 +22195,11 @@ def _mail_intake_message(conn, account_id, uid, raw, whitelist):
         return True
     username, how = found
     sender = mail.sender_name or mail.sender
+    if _mail_archive_has(username, mail.message_id):
+        # The same letter by a second road (one of their addresses forwards to
+        # another, and both forward here): handled once, so not asked twice.
+        app.logger.info('mail intake: a copy already handled for %s, deleted', username)
+        return True
     if mail.spam:
         # Said quietly, so a real mail a filter got wrong can still be found
         # (the original is still in the person's own mailbox).

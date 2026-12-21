@@ -282,6 +282,17 @@ check('an email that could not be kept is not deleted', 11 in FakeIMAP.box, str(
 A._mail_intake_pass()
 check('...and is kept and deleted on the next pass', 11 not in FakeIMAP.box)
 
+# The same letter twice (forwarded on by a second address): asked once.
+asked.clear()
+dup = mail('colegio@example.com', 'tomi@example.org', 'Acto', 'El acto es el viernes.',
+           headers={'Message-ID': '<acto-1@example.com>'})
+FakeIMAP.box[12] = dup
+A._mail_intake_pass()
+FakeIMAP.box[13] = dup
+A._mail_intake_pass()
+check('the same email by a second road is not read twice', len(asked) == 1 and 13 not in FakeIMAP.box,
+      str((len(asked), sorted(FakeIMAP.box))))
+
 # The API: a person reads their own, never somebody else's.
 c = A.app.test_client()
 def as_user(u):
