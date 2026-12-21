@@ -2120,7 +2120,7 @@ def _professions_hint_block():
 # had been typed and nothing has to be remembered between turns.
 #
 # Carried on *every* turn, professions and normal chat alike, so it is written
-# to be short — about 210 tokens. The rules that cost the most are the two that
+# to be short — about 280 tokens. The rules that cost the most are the two that
 # stop it being annoying: never ask what you can look up, and never ask twice.
 _ASK_BLOCK = (
     '[Asking without making anybody type]\n'
@@ -2145,11 +2145,15 @@ _ASK_BLOCK = (
     '5. If you can start on a reasonable assumption, **start and say so** ("I '
     'built it for Year 4"). Asking is for when being wrong costs redoing all '
     'the work.\n'
-    'If the answer is simply yes or no ("shall I tell Sam?", "shall I add it to '
-    'the list?"), use the short version and don\'t write the two options:\n'
+    'Those rules decide whether to ask about something *unclear*. They do not '
+    'stop you offering or confirming: **any question you end with whose answer '
+    'is yes or no** -- an offer ("shall I remind you on Thursday?"), a check '
+    'before acting ("shall I send it?") -- always goes as the short block, never '
+    'as a sentence, and you don\'t write the two options:\n'
     '```\n:::yes-no\nq: Shall I tell Sam you will be late?\n:::\n```\n'
-    'The same five rules hold. It is one tap for them; for you it is one line '
-    'less.'
+    'Put the question in `q:` and not also in the text above it. A choice '
+    'between two or three things ("today or Monday?") is an `:::ask` with those '
+    'things as the options. It is one tap for them; for you it is one line less.'
 )
 
 
