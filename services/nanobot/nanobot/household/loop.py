@@ -71,6 +71,17 @@ def _someone_elses_whatsapp(session_key: Any) -> bool:
 
     return is_whatsapp_session(str(session_key or ""))
 
+def _email_turn(session_key: Any) -> bool:
+    """A turn from the email channel (``email:<sender>``). Somebody's mailbox
+    is read on the local model and nothing else (household decision,
+    2026-12-21), the same as a stranger on WhatsApp."""
+    return str(session_key or "").startswith("email:")
+
+
+def _local_only(session_key: Any) -> bool:
+    return _someone_elses_whatsapp(session_key) or _email_turn(session_key)
+
+
 class HouseholdAgentLoop(AgentLoop):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -110,7 +121,7 @@ class HouseholdAgentLoop(AgentLoop):
         from nanobot.household import private, private_memory
 
         key = getattr(session, "key", None)
-        if private_memory.is_private_key(key) or _someone_elses_whatsapp(key):
+        if private_memory.is_private_key(key) or _local_only(key):
             try:
                 return private.runtime(self)
             except private.PrivateUnavailable as exc:
@@ -192,11 +203,12 @@ class HouseholdAgentLoop(AgentLoop):
             self._ensure_describe_image()
             self._images_to_describe_image(ctx)
         if (ctx.runtime is None and ctx.kind is TurnKind.USER and RUNTIME.config is not None
-                and _someone_elses_whatsapp(ctx.session_key)):
-            # Somebody other than the owner, on WhatsApp: the Private
-            # profile's model -- local, no chain -- and never a hosted one
-            # (household decision, 2026-12-19: the only way off it is the
-            # owner, from his own account, saying "alfred"). Only the model:
+                and _local_only(ctx.session_key)):
+            # Somebody other than the owner on WhatsApp, or any email: the
+            # Private profile's model -- local, no chain -- and never a hosted
+            # one (household decisions 2026-12-19 and 2026-12-21; on WhatsApp
+            # the only way off it is the owner, from his own account, saying
+            # "alfred"). Only the model:
             # the Private space's memory is the owner's and never reaches a
             # stranger's turn, and the third-party allowlist still holds.
             from nanobot.household import private
@@ -204,8 +216,8 @@ class HouseholdAgentLoop(AgentLoop):
             try:
                 ctx.runtime = private.runtime(self)
             except private.PrivateUnavailable as exc:
-                logger.warning("whatsapp: no local model for {} ({}); not answering",
-                               ctx.session_key, exc)
+                logger.warning("{}: no local model ({}); not answering",
+                               str(ctx.session_key).split(":", 1)[0], exc)
                 raise
         if (ctx.runtime is None and not inline and ctx.kind is TurnKind.USER
                 and RUNTIME.config is not None):

@@ -94,3 +94,36 @@ async def test_their_session_is_compacted_on_the_local_model_too(tmp_path, monke
     local = object()
     monkeypatch.setattr(private, "runtime", lambda _loop, config=None: local)
     assert await loop.runtime_for_session(SimpleNamespace(key="whatsapp:5491100000000", metadata={})) is local
+
+
+# Email (2026-12-21): somebody's mailbox is read on the local model only, from
+# anybody -- there is no owner's way off it as there is on WhatsApp.
+
+@pytest.mark.asyncio
+async def test_an_email_gets_the_local_model(built):
+    loop, local = built
+    ctx = _ctx("email:juana@example.com")
+    await loop._household_build_turn(ctx)
+    assert ctx.runtime is local
+
+
+@pytest.mark.asyncio
+async def test_an_email_is_not_answered_by_a_hosted_model_when_the_local_one_is_down(built, monkeypatch):
+    loop, _ = built
+
+    def unavailable(_loop, config=None):
+        raise private.PrivateUnavailable("no local model")
+
+    monkeypatch.setattr(private, "runtime", unavailable)
+    ctx = _ctx("email:juana@example.com")
+    with pytest.raises(private.PrivateUnavailable):
+        await loop._household_build_turn(ctx)
+    assert ctx.runtime is None
+
+
+@pytest.mark.asyncio
+async def test_an_email_session_is_compacted_on_the_local_model(tmp_path, monkeypatch):
+    loop = _loop(tmp_path)
+    local = object()
+    monkeypatch.setattr(private, "runtime", lambda _loop, config=None: local)
+    assert await loop.runtime_for_session(SimpleNamespace(key="email:juana@example.com", metadata={})) is local
