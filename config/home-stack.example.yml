@@ -347,6 +347,11 @@ services:
     # that should reach it. It had no key here at all and was a literal
     # 8081 in the compose file and both of its health checks.
     entry_port: 21004
+    # The model that lets Alfred find a topic in kept WhatsApp messages and
+    # email when it was said in other words. The household's own Ollama only;
+    # unset, services.home-paperless.embeddings is used, and with neither the
+    # search matches words.
+    # search_embeddings: ollama:embeddinggemma
   admin:
     enabled: true
     host: hub

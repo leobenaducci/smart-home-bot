@@ -139,6 +139,21 @@ check("one conversation can be read on its own",
 
 
 # --- Muting a chat stops it being kept -----------------------------------------
+print("\nand by topic, in stretches of conversation")
+send('56977@s.whatsapp.net', 'el plomero viene el jueves', name='Nico')
+_p = client.get('/chat/whatsapp/search?q=cuando viene el plomero', headers=_h()).get_json()
+check("a question finds the stretch it is about",
+      len(_p['passages']) == 1 and 'plomero viene' in _p['passages'][0]['text']
+      and _p['passages'][0]['chat'] == 'Nico' and _p['entries'] == [], _p)
+_p = client.get('/chat/whatsapp/search?q=plomero&chat=nadie', headers=_h()).get_json()
+check("kept to one chat, both lists", _p['passages'] == [] and _p['entries'] == [], _p)
+client.post('/chat/whatsapp/chats', headers=_h(), json={'chat_id': '56977@s.whatsapp.net', 'can_read': False})
+check("a chat muted later is left out of them",
+      client.get('/chat/whatsapp/search?q=plomero', headers=_h()).get_json()['passages'] == [])
+_WHO['u'] = USER2
+check("and nobody else's", client.get('/chat/whatsapp/search?q=plomero', headers=_h()).get_json()['passages'] == [])
+_WHO['u'] = USER1
+
 print("\nmuting a chat")
 r = client.post('/chat/whatsapp/chats', headers=_h(),
                 json={'chat_id': '120363@g.us', 'can_read': False}).get_json()
@@ -176,25 +191,132 @@ def approve(chat_id):
 
 
 JANA = '56911@s.whatsapp.net'          # left in reply_mode 'ask' above
-_pushed, _told = [], []
-A._alfred_notify = lambda username, prompt, **kw: (_told.append(prompt) or 'Tenía una respuesta para Jana. ¿Se la envío?')
+_pushed, _told, _hist = [], [], []
+A._alfred_notify = lambda username, prompt, **kw: _told.append(prompt)
 A._ntfy_topic = lambda username: 'topic'
 A._user_watching = lambda username: False
 A.send_ntfy = lambda topic, message, **kw: _pushed.append((message, kw))
-check("with no approval, nothing goes out", outbound(JANA).get('allowed') is False,
-      outbound(JANA))
-for _ in range(100):
-    if _pushed:
-        break
-    time.sleep(0.02)
-check("the held reply is put to the user by Alfred", _told and 'ask' in _told[0], _told)
-check("  and a push says a reply is waiting, so the question is not missed",
-      _pushed and _pushed[0][0].startswith('Tenía una respuesta') and 'Jana' in _pushed[0][1].get('title', ''),
-      _pushed)
-check("  and Alfred is given the chat to send to, so a yes cannot go nowhere",
-      _told and f'"chat":"{JANA}"' in _told[0] and f'chat_id "{JANA}"' in _told[0], _told[:1])
+_real_append = A.append_user_history
+A.append_user_history = lambda username, entry, *a, **kw: _hist.append(entry)
 
-_hist = []
+
+def until(cond):
+    for _ in range(100):
+        if cond():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def answer(draft, send, who=USER1):
+    _WHO['u'] = who
+    try:
+        return client.post('/chat/whatsapp/draft', headers=_h(), json={'id': draft, 'send': send})
+    finally:
+        _WHO['u'] = USER1
+
+
+_sent = []
+
+
+class _Ok:
+    ok, status_code, text = True, 200, ''
+
+
+def bridge(url, json=None, **kw):
+    """The assistant's bridge: asks the gate, then sends."""
+    if outbound(json['chat_id'], json['text']).get('allowed'):
+        _sent.append((json['chat_id'], json['text']))
+    return _Ok()
+
+
+A._nanobot_for = lambda username: ('http://nanobot/v1', 2)
+A.WA_DRAFT_SEND_WAIT_S = 0.3
+_real_post = A.requests.post
+A.requests.post = bridge
+
+check("with no approval, nothing goes out", outbound(JANA, 'Hola, ya le aviso').get('allowed') is False)
+check("the user is shown the held reply, with the draft it is about",
+      len(_hist) == 1 and _hist[0].get('wa_draft') and _hist[0]['ev'] == 'ev-notif', _hist)
+check("  written by the portal, not by a model turn", _told == [], _told)
+check("  and a push says a reply is waiting",
+      until(lambda: _pushed) and _pushed[0][0] == 'Hola, ya le aviso'
+      and 'Jana' in _pushed[0][1].get('title', ''), _pushed)
+check("the same words held again do not ask twice",
+      outbound(JANA, 'Hola, ya le aviso').get('allowed') is False and len(_hist) == 1, _hist)
+d1 = _hist[0]['wa_draft']
+check("another member cannot send it", answer(d1, True, USER2).status_code == 404 and not _sent, _sent)
+check("nor drop it", answer(d1, False, USER2).status_code == 404)
+r = answer(d1, True).get_json()
+check("Send sends those words to that chat", r['state'] == 'sent' and _sent == [(JANA, 'Hola, ya le aviso')],
+      (r, _sent))
+check("a second tap sends nothing more", answer(d1, True).get_json()['state'] == 'sent' and len(_sent) == 1, _sent)
+check("the same words from the message tool afterwards: not sent, not asked again",
+      outbound(JANA, 'Hola, ya le aviso').get('allowed') is False and len(_hist) == 1, _hist)
+
+outbound(JANA, 'primera')
+outbound(JANA, 'segunda')
+d2, d3 = _hist[-2]['wa_draft'], _hist[-1]['wa_draft']
+check("a newer reply for the chat replaces the older one",
+      answer(d2, True).get_json()['state'] == 'replaced' and len(_sent) == 1, _sent)
+check("a send of other words is not let out by a waiting draft",
+      outbound(JANA, 'tercera cosa').get('allowed') is False)
+d4 = _hist[-1]['wa_draft']
+check("Don't send drops it", answer(d4, False).get_json()['state'] == 'dropped')
+check("  and it cannot be sent after", answer(d4, True).get_json()['state'] == 'dropped' and len(_sent) == 1, _sent)
+
+_n = len(_hist)
+check("  nor is it asked again in the same words", outbound(JANA, 'tercera cosa').get('allowed') is False
+      and len(_hist) == _n, _hist)
+_day = '2001-01-01'          # and the ts below are of that day or later
+_q = {'role': 'bot', 'text': '¿La envío?', 'ts': 978500000000}
+_real_append(USER1, {**_q, 'wa_draft': 1}, _day)
+_real_append(USER1, {**_q, 'wa_draft': 2, 'ts': 978500001000}, _day)
+check("a new draft's question is never dropped as a repeat of the last",
+      [m.get('wa_draft') for m in A.load_user_history(USER1, _day)] == [1, 2], A.load_user_history(USER1, _day))
+
+outbound(JANA, 'puente caido')
+d5 = _hist[-1]['wa_draft']
+A.requests.post = lambda *a, **kw: _Ok()        # handed over, never reaches the gate
+check("a send that did not go out says so", answer(d5, True).get_json()['state'] == 'failed')
+A.requests.post = bridge
+check("  and can be tried again", answer(d5, True).get_json()['state'] == 'sent' and _sent[-1][1] == 'puente caido')
+
+outbound(JANA, 'vieja')
+d6 = _hist[-1]['wa_draft']
+_c = A._wa_conn()
+_c.execute('UPDATE wa_drafts SET created = created - ? WHERE id = ?', (A.WA_DRAFT_TTL_S + 5, d6))
+_c.close()
+check("an old draft is not sent", answer(d6, True).get_json()['state'] == 'expired' and _sent[-1][1] != 'vieja')
+check("a malformed answer is refused", answer('1', True).status_code == 400 and answer(d6, 1).status_code == 400)
+
+print("\na yes typed in whatever conversation is on screen")
+outbound(JANA, 'Llego a las 6')
+d7 = _hist[-1]['wa_draft']
+_now = int(time.time() * 1000)
+_real_load = A.load_user_history
+A.load_user_history = lambda username, day=None, space=None: ([
+    {'role': 'bot', 'text': 'Jana te escribió', 'ts': _now - 3000, 'conv': _now - 3000},
+    dict(_hist[-1], ts=_now - 2000),
+    {'role': 'user', 'text': 'Yes', 'ts': _now, 'conv': _now - 3000}]
+    if day == A._tasks_today().isoformat() else [])
+_ctx = A._event_context_block(USER1, 'Yes')
+check("the turn is told what is waiting and the exact call that sends it",
+      'approve_reply' in _ctx and JANA in _ctx and 'held, not sent' in _ctx, _ctx)
+_page = client.get('/chat/history?date=' + A._tasks_today().isoformat(), headers=_h()).get_json()
+check("the page is told the draft is waiting", _page[1].get('wa_draft_state') == 'pending', _page)
+r = client.post('/chat/whatsapp/approve', headers=_h(), json={'chat_id': JANA}).get_json()
+check("approve_reply sends the held words itself", r.get('sent') is True and _sent[-1] == (JANA, 'Llego a las 6'),
+      (r, _sent))
+_ctx = A._event_context_block(USER1, 'Yes')
+check("once sent, the call is no longer offered", 'approve_reply' not in _ctx and 'sent' in _ctx, _ctx)
+A.load_user_history = _real_load
+_c = A._wa_conn()
+_c.execute('DELETE FROM wa_drafts')
+_c.close()
+_pushed.clear()
+
+_hist.clear()
 A.append_user_history = lambda username, entry, *a, **kw: _hist.append(entry)
 _pushed.clear()
 r = outbound('homeweb:999:2026-12-19:1', 'para Jana')

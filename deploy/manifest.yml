@@ -179,6 +179,10 @@ services:
           STUDIO_VISION_MODEL: "{derived.studio_vision_model}"
           STUDIO_VISION_URL: "{derived.studio_vision_url}"
           STUDIO_VISION_KEY: "{derived.studio_vision_key}"
+          # Finding a topic in kept WhatsApp and email (message_search.py):
+          # a local embedding model, or both empty and only words are matched.
+          MESSAGE_SEARCH_MODEL: "{derived.search_model}"
+          MESSAGE_SEARCH_URL: "{derived.search_url}"
           CHAT_TITLE_MODEL: "{derived.title_model}"
           CHAT_TITLE_URL: "{derived.title_url}"
           CHAT_TITLE_KEY: "{derived.title_key}"
