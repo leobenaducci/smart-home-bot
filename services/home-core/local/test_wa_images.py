@@ -154,6 +154,31 @@ A._wa_images_pass()
 check("  or a plain one when it has none", filed[-1][1].filename.startswith('whatsapp_'), filed[-1][1].filename)
 check("  and a muted chat's is not taken", offer('r', PDF, 'muda@lid', 'x.pdf')['queued'] is False)
 
+print("some that always fail do not hold up the rest")
+real_judge = A._wa_image_judge
+sizes = {'bad': (801, 1000), 'good': (802, 1000)}
+
+
+def judge(data):
+    if Image.open(io.BytesIO(data)).size == sizes['bad']:
+        raise RuntimeError('boom')
+    return True, 'Turno'
+
+
+A._wa_image_judge = judge
+for i in range(3):
+    offer(f'bad{i}', picture(sizes['bad']))
+offer('good', picture(sizes['good']))
+A._wa_images_pass()
+A._wa_images_pass()
+check("the next one is filed on the following pass", state('good')[0] == 'filed', state('good'))
+conn = A._wa_conn()
+conn.execute("UPDATE wa_images SET created = 1 WHERE wa_id LIKE 'bad%'")
+conn.close()
+A._wa_images_pass()
+check("and one that crashes is dropped in the end", state('bad0')[0] == 'failed' and waiting() == 0, state('bad0'))
+A._wa_image_judge = real_judge
+
 print("no local model")
 A.WA_IMAGES = False
 check("a PDF needs none", offer('s', PDF, name='x.pdf')['queued'] is True)

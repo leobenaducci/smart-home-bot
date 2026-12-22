@@ -1,5 +1,6 @@
 import base64
 import collections
+import contextlib
 import errno
 import json
 import logging
@@ -21326,6 +21327,9 @@ def init_wa_db():
     # What the sender called it: a PDF has a name, a photo does not.
     if 'name' not in {r[1] for r in conn.execute('PRAGMA table_info(wa_images)')}:
         conn.execute("ALTER TABLE wa_images ADD COLUMN name TEXT NOT NULL DEFAULT ''")
+        conn.execute('ALTER TABLE wa_images ADD COLUMN tries INTEGER NOT NULL DEFAULT 0')
+    elif 'tries' not in {r[1] for r in conn.execute('PRAGMA table_info(wa_images)')}:
+        conn.execute('ALTER TABLE wa_images ADD COLUMN tries INTEGER NOT NULL DEFAULT 0')
     conn.commit()
     conn.close()
 
@@ -22122,13 +22126,13 @@ def _wa_image_one(conn, row):
 
 
 def _wa_images_pass():
-    """Oldest first. Stops at the first that has to wait: the card or Paperless
-    is away, and the rest would only wait for the same thing -- unless it was
-    that one picture, so a few are tried."""
+    """Least tried first, then oldest. Stops after three that have to wait: the
+    card or Paperless is away and the rest would wait for the same thing. One
+    that fails on its own goes behind the others, so it never holds them up."""
     conn = _wa_conn()
     try:
         rows = conn.execute("SELECT id, username, chat_id, file, created, title, state, name FROM wa_images "
-                            "WHERE state IN ('pending', 'document') ORDER BY id").fetchall()
+                            "WHERE state IN ('pending', 'document') ORDER BY tries, id").fetchall()
         waiting = 0
         for row in rows:
             try:
@@ -22136,7 +22140,13 @@ def _wa_images_pass():
             except Exception:                                      # noqa: BLE001
                 app.logger.exception('wa images: picture %s', row[0])
                 ok = False
-            waiting += not ok
+                if time.time() - row[4] > WA_IMAGE_MAX_AGE_S:
+                    conn.execute("UPDATE wa_images SET state = 'failed', title = '' WHERE id = ?", (row[0],))
+                    with contextlib.suppress(OSError):
+                        os.unlink(os.path.join(WA_IMAGE_DIR, row[3]))
+            if not ok:
+                conn.execute('UPDATE wa_images SET tries = tries + 1 WHERE id = ?', (row[0],))
+                waiting += 1
             if waiting >= 3:
                 break
     finally:
