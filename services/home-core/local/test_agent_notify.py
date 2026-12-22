@@ -124,6 +124,8 @@ r = notify({"topic": "Mora", "message": "ya llegué", "from": "Pili", "alert_fro
 last = A.load_user_history(USER2, day)[-1]
 check("an ordinary one is not urgent, and the sender cannot be made up",
       pushes[-1][2].get("priority") is None and last["alert_from"] == "Tomi", (pushes[-1], last))
+notify({"topic": "Mora", "message": "a" * 600})
+check("an alert is pushed whole", len(pushes[-1][1]) == 600, len(pushes[-1][1]))
 ntfy_up["on"] = False
 r = notify({"topic": "Mora", "message": "otra cosa"})
 check("a push that fails is left to the script", r.status_code == 502 and r.get_json().get("filed") is False,

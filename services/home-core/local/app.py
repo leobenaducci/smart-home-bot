@@ -6480,7 +6480,7 @@ def _family_alert(sender, username, title, message, priority):
             'role': 'bot', 'text': f'{head}{message}\n\n— {name}', 'ts': int(time.time() * 1000),
             'ev': 'ev-alert', 'alert_from': name}):
         return jsonify(ok=True, filed=True, duplicate=True)
-    pushed = send_ntfy(_ntfy_topic(username), _strip_ui_blocks(message)[:200],
+    pushed = send_ntfy(_ntfy_topic(username), _strip_ui_blocks(message)[:1500],
                        title=name if title == 'Alfred' else title,
                        tags='rotating_light' if priority else 'bell',
                        click=chat_link(), priority=priority)
