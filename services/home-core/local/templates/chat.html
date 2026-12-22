@@ -1189,6 +1189,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     /* A yes/no card is two symbols, so they are sized to be tapped without
        aiming — the whole point of it existing instead of a typed "yes". */
     .ask-opt.ask-big { font-size:1.5rem; line-height:1; padding:9px 22px; text-align:center; }
+    .ask-q[hidden], .ask-opts[hidden] { display:none; }
     .ask-other { background:transparent; color:var(--ink-soft); }
     /* Answered: it stays legible in the transcript but stops inviting a tap. */
     .ask-card.spent { border-left-color:var(--line); }
@@ -2381,7 +2382,8 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     (msgs || []).forEach(function(m) {
       if (m.role === 'bot' && m.plan) paintPlan(planCard(null), m.plan);
       addMessage(m.text || '', m.role, null, m.ts,
-                 { interrupted: m.interrupted, fromParent: m.from_parent, feedback: m.feedback });
+                 { interrupted: m.interrupted, fromParent: m.from_parent, feedback: m.feedback,
+                   waDraft: m.wa_draft, waDraftState: m.wa_draft_state });
     });
     markFixConversation(msgs);
     paintBranchSwitch(msgs);
@@ -4507,7 +4509,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     if (last < text.length) appendInlineMarkdown(textSpan, text.slice(last));
     // Alfred's own replies only (addMessage marks them), and only when he did
     // not already draw a card for it.
-    if (textSpan._bot && !blocks.some(function (b) { return b.type === 'ask' || b.type === 'sino'; })
+    if (textSpan._bot && !textSpan._waDraft && !blocks.some(function (b) { return b.type === 'ask' || b.type === 'sino'; })
         && yesNoTail(text)) {
       var yn = parseYesNoBlock('');
       textSpan.appendChild(buildAskEl({ q: '', opts: yn.opts, values: yn.values, big: true }));
@@ -4516,6 +4518,48 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       try { renderMathInElement(textSpan, { delimiters: KATEX_DELIMS, throwOnError: false }); } catch (e) {}
     }
     return true;
+  }
+
+  /* Send / Don't send under a WhatsApp reply that was held for a yes. The tap
+     goes to the portal, which holds the exact words and the chat they are for;
+     Alfred is not asked, so the answer cannot land in a conversation that does
+     not know what it is about. */
+  var WA_DRAFT_T = { send: {{ t('chat.wa.draft_send') | tojson }}, drop: {{ t('chat.wa.draft_drop') | tojson }},
+                     sending: {{ t('chat.wa.draft_sending') | tojson }}, sent: {{ t('chat.wa.draft_sent') | tojson }},
+                     dropped: {{ t('chat.wa.draft_dropped') | tojson }}, replaced: {{ t('chat.wa.draft_replaced') | tojson }},
+                     expired: {{ t('chat.wa.draft_expired') | tojson }}, off: {{ t('chat.wa.draft_off') | tojson }},
+                     failed: {{ t('chat.wa.draft_failed') | tojson }} };
+  function buildWaDraftEl(id, state) {
+    var box = document.createElement('div'); box.className = 'ask-card';
+    var note = document.createElement('div'); note.className = 'ask-q';
+    var list = document.createElement('div'); list.className = 'ask-opts';
+    function show(st) {
+      note.textContent = st === 'pending' ? '' : (WA_DRAFT_T[st] || WA_DRAFT_T.failed);
+      note.hidden = st === 'pending';
+      list.hidden = st !== 'pending' && st !== 'failed';
+    }
+    [[WA_DRAFT_T.send, true], [WA_DRAFT_T.drop, false]].forEach(function (o) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'ask-opt'; b.textContent = o[0];
+      b.addEventListener('click', async function () {
+        show('sending');
+        var st = 'failed';
+        try {
+          var r = await fetch('/chat/whatsapp/draft', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN },
+            body: JSON.stringify({ id: id, send: o[1] }) });
+          if (r.ok) st = (await r.json()).state;
+        } catch (e) {}
+        // Repaints of this same page draw from here, not from the server.
+        allMsgs.forEach(function (m) { if (m.wa_draft === id) m.wa_draft_state = st === 'failed' ? 'pending' : st; });
+        show(st);
+      });
+      list.appendChild(b);
+    });
+    box.appendChild(note); box.appendChild(list);
+    show(state || 'pending');
+    return box;
   }
 
   var CHAT_INTERRUPTED_T = {{ t('chat.interrupted') | tojson }};
@@ -4536,7 +4580,9 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     div.appendChild(imgWrap);
     var textSpan = document.createElement('span'); textSpan.className = 'msg-text';
     textSpan._bot = role === 'bot';
+    textSpan._waDraft = !!opts.waDraft;   // has its own buttons, below
     if (textContent) renderMessageContent(textSpan, textContent);
+    if (opts.waDraft) textSpan.appendChild(buildWaDraftEl(opts.waDraft, opts.waDraftState));
     div.appendChild(textSpan);
     var timeSpan = document.createElement('span'); timeSpan.className = 'msg-time'; timeSpan.textContent = formatTime(now);
     timeSpan.title = formatDayFull(now) + ' · ' + formatTime(now);

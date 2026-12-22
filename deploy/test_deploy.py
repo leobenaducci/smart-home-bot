@@ -1487,6 +1487,27 @@ try:
 except D.DeployError as _exc:
     check("  a hosted index on another provider than the documents model is refused",
           "one API key" in str(_exc), _exc)
+# The same model reads kept WhatsApp and email for the portal's search, and that
+# one may never be hosted.
+print("\nthe portal's message search: a local model, or words only")
+_cfg_ms = copy.deepcopy(CFG)
+_d_ms = D.derive(_cfg_ms, {})["derived"]
+check("  no embedding model: both empty", (_d_ms["search_model"], _d_ms["search_url"]) == ("", ""), _d_ms["search_url"])
+_cfg_ms.setdefault("services", {}).setdefault("home-paperless", {})["embeddings"] = "ollama:embeddinggemma"
+_d_ms = D.derive(_cfg_ms, {})["derived"]
+check("  Paperless's local one serves it, at the server's root",
+      _d_ms["search_model"] == "embeddinggemma" and _d_ms["search_url"].startswith("http")
+      and not _d_ms["search_url"].endswith("/v1"), _d_ms["search_url"])
+_cfg_ms["services"]["home-paperless"]["embeddings"] = "together:BAAI/bge-m3"
+_cfg_ms.setdefault("assistant", {}).setdefault("models", {})["documents"] = "together:some/model"
+check("  Paperless's hosted one does not",
+      D.derive(_cfg_ms, {"TOGETHER_API_KEY": "tk"})["derived"]["search_model"] == "")
+_cfg_ms["services"].setdefault("home-core", {})["search_embeddings"] = "together:BAAI/bge-m3"
+try:
+    D.derive(_cfg_ms, {"TOGETHER_API_KEY": "tk"})
+    check("  and naming a hosted one for it is refused", False, "no error")
+except D.DeployError as _exc:
+    check("  and naming a hosted one for it is refused", "search_embeddings" in str(_exc), _exc)
 _om_env = D.collect_env({}, {"name": "t", "env": {"GONE": "", "KEPT": "x", "EMPTY_OK": ""},
                               "env_omit_empty": ["GONE", "KEPT"]}, {}, copy.deepcopy(CFG))
 check("  env_omit_empty drops an empty value rather than exporting it",

@@ -74,7 +74,7 @@ A.append_user_history = lambda username, entry, *a, **kw: history.append(entry)
 A._tasks_display_name = lambda username: 'Tomi'
 # A send the gate holds back pushes "a reply is waiting" from a thread of its
 # own; test_whatsapp_store.py covers it, and here it would race the pushes below.
-A._wa_draft_tell = lambda *a, **kw: None
+A._wa_draft_hold = lambda *a, **kw: None
 
 NOW = int(time.time())
 _ids = iter(range(1, 10_000))

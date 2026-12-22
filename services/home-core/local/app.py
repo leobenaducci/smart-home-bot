@@ -2603,7 +2603,9 @@ def append_user_history(username, msg, day=None, space=None):
         # true isn't what holds the conversation split together.
         ts = msg.get('ts') or int(time.time() * 1000)
         msg = {**msg, 'ts': ts}
-        key = _dedup_key(msg.get('text'))
+        # A held WhatsApp reply is filed once, by _wa_draft_hold, and its buttons
+        # are on this copy: never taken for a repeat of an earlier one.
+        key = '' if msg.get('wa_draft') else _dedup_key(msg.get('text'))
         for prev in reversed(msgs[-10:]):
             if (prev.get('role') == msg.get('role')
                     and key and _dedup_key(prev.get('text')) == key
@@ -2638,6 +2640,11 @@ def get_chat_history():
             msgs = _session_read(msgs, int(start), _valid_space(request.args.get('space')))
         except (TypeError, ValueError):
             pass
+    # What became of a held WhatsApp reply, so its buttons are drawn only while
+    # they still do something.
+    drafts = _wa_draft_rows(session['user'], [m.get('wa_draft') for m in msgs if isinstance(m, dict)])
+    msgs = [{**m, 'wa_draft_state': (drafts.get(m['wa_draft']) or (None, 'expired'))[1]}
+            if isinstance(m, dict) and m.get('wa_draft') else m for m in msgs]
     return jsonify(msgs)
 
 
@@ -7244,10 +7251,20 @@ def _event_context_block(username, content, space=None, now_ms=None):
     if not found:
         return ''
     lines = []
+    drafts = _wa_draft_rows(username, [m.get('wa_draft') for m in found])
     for m in reversed(found):
         when = datetime.fromtimestamp(int(m.get("ts") or 0) / 1000, TASKS_TZ).strftime("%H:%M")
         kind = EVENT_KINDS.get(re.sub(r'-\d+$', '', m.get('ev') or ''), 'background message')
         text = re.sub(r'\s+', ' ', m.get('text') or '').strip()[:600]
+        chat_id, state = drafts.get(m.get('wa_draft')) or (None, None)
+        if state == 'pending':
+            text += (' [This WhatsApp reply is held, not sent. Only if they say to send it: '
+                     f'{{"skill":"whatsapp","action":"approve_reply","chat":"{chat_id}"}} -- that call '
+                     'sends it as written; do nothing else to send it. If they want it worded '
+                     f'differently, use the message tool with channel "whatsapp", chat_id "{chat_id}" '
+                     'and the new text, which will be held for their yes in turn.]')
+        elif state:
+            text += f' [That WhatsApp reply is no longer waiting: {state}.]'
         lines.append(f'- {when} ({kind}): {text}')
     return ('[Shown in this chat since the person last wrote: messages you (Alfred) sent from '
             'a background task, which you have no other record of. What they write next may be '
@@ -21160,13 +21177,12 @@ def notif_search():
 #              that sends something out of the house under the user's own name,
 #              and it stays deliberate: 'ask' drafts and waits, 'auto' sends.
 WA_DB_PATH = os.path.join('backup_data', 'whatsapp.db')
-# Per user. Higher than NOTIF_LOG_KEEP by a lot because the traffic is: one
-# active family group can outrun 500 rows in a couple of days, and a store you
-# cannot ask about last week is most of the point thrown away.
-WA_LOG_KEEP = 20000
+# Every message is kept (household decision, 2026-12-21). There was a cap of
+# 20,000 a person, which one account filled in ten weeks: "what did they say in
+# September" had no answer. The text is small -- about 330 bytes a message.
 WA_TEXT_MAX = 4000
 WA_NAME_MAX = 120
-WA_SEARCH_DEFAULT_DAYS = 90
+WA_SEARCH_DEFAULT_DAYS = 3650    # everything is kept, so everything is searched
 
 
 def init_wa_db():
@@ -21238,6 +21254,14 @@ def init_wa_db():
                  'chat_id TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY (username, job))')
     conn.execute('CREATE TABLE IF NOT EXISTS wa_owner_pass (username TEXT NOT NULL, chat_id TEXT NOT NULL, '
                  'until INTEGER NOT NULL, PRIMARY KEY (username, chat_id))')
+    # A reply held for the user's yes ('ask', 'urgent'), word for word: what
+    # the Send button, or a typed yes, releases. state: pending | sending |
+    # sent | dropped | replaced (a newer one for the same chat took its place).
+    conn.execute("CREATE TABLE IF NOT EXISTS wa_drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                 "username TEXT NOT NULL, chat_id TEXT NOT NULL, text TEXT NOT NULL, "
+                 "created INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending', "
+                 "changed INTEGER NOT NULL DEFAULT 0)")
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_wa_drafts ON wa_drafts(username, chat_id, state)')
     conn.commit()
     conn.close()
 
@@ -21255,14 +21279,6 @@ def _wa_chat_row(conn, username, chat_id):
     return conn.execute(
         'SELECT name, is_group, can_read, reply_mode, approved_until FROM wa_chats '
         'WHERE username = ? AND chat_id = ?', (username, chat_id)).fetchone()
-
-
-def _wa_prune(conn, username):
-    """Keep the newest WA_LOG_KEEP rows for this user."""
-    conn.execute(
-        'DELETE FROM wa_log WHERE username = ? AND id NOT IN '
-        '(SELECT id FROM wa_log WHERE username = ? ORDER BY ts DESC, id DESC LIMIT ?)',
-        (username, username, WA_LOG_KEEP))
 
 
 @app.route('/chat/whatsapp/message', methods=['POST'])
@@ -21312,8 +21328,6 @@ def wa_ingest():
                 'VALUES (?,?,?,?,?,?,?,?)',
                 (username, chat_id, sender, sender_name, body, wa_id, ts, from_me))
             stored = cur.rowcount > 0
-            if stored:
-                _wa_prune(conn, username)
     finally:
         conn.close()
     return jsonify(ok=True, stored=stored, can_read=can_read, reply_mode=reply_mode)
@@ -21895,6 +21909,7 @@ def start_wa_scout():
 # holds mail for minutes rather than for ever. Mail nobody listed is deleted
 # unread (household decision, 2026-12-21). The parsing is mail_intake.py.
 import mail_intake  # noqa: E402
+import message_search
 
 MAIL_INTAKE = os.environ.get('MAIL_INTAKE', '1') not in ('0', 'off', 'false', '')
 MAIL_INTAKE_EVERY_S = 180
@@ -22201,7 +22216,10 @@ def _mail_row(r, full=False):
 @app.route('/mail/api/search')
 @api_login_required
 def mail_api_search():
-    """The person's own kept mail: words (all of them), a sender, how far back."""
+    """The person's own kept mail: words, a sender, how far back.
+
+    First the emails with every word, newest first; then, while there is room,
+    the ones about the same thing in other words (`related`)."""
     me = session['user']
     q = (request.args.get('q') or '').strip()
     sender = (request.args.get('from') or '').strip().lower()
@@ -22211,24 +22229,32 @@ def mail_api_search():
     except ValueError:
         return jsonify(error='days and limit are numbers'), 400
     where, args = ['username=?'], [me]
-    for word in q.split()[:8]:
-        like = f'%{word}%'
-        where.append('(subject LIKE ? OR body LIKE ? OR sender LIKE ? OR sender_name LIKE ?)')
-        args += [like, like, like, like]
     if sender:
         where.append('(sender LIKE ? OR lower(sender_name) LIKE ?)')
         args += [f'%{sender}%', f'%{sender}%']
     if days:
         where.append('received_ts >= ?')
         args.append(int(time.time()) - days * 86400)
+    words, word_args = list(where), list(args)
+    for word in q.split()[:8]:
+        like = f'%{word}%'
+        words.append('(subject LIKE ? OR body LIKE ? OR sender LIKE ? OR sender_name LIKE ?)')
+        word_args += [like, like, like, like]
+    about = list(dict.fromkeys(int(p['place']) for p in _msg_search(me, 'mail', q, limit=40))) if q else []
     conn = _mail_conn()
     try:
-        rows = conn.execute(f'SELECT * FROM mail_archive WHERE {" AND ".join(where)} '
-                            'ORDER BY received_ts DESC LIMIT ?', (*args, limit)).fetchall()
+        rows = conn.execute(f'SELECT * FROM mail_archive WHERE {" AND ".join(words)} '
+                            'ORDER BY received_ts DESC LIMIT ?', (*word_args, limit)).fetchall()
+        about = [i for i in about if i not in {r['id'] for r in rows}]
+        more = {r['id']: r for r in conn.execute(
+            f'SELECT * FROM mail_archive WHERE {" AND ".join(where)} '
+            f'AND id IN ({",".join("?" * len(about))})', (*args, *about)).fetchall()} if about else {}
         total = conn.execute('SELECT COUNT(*) FROM mail_archive WHERE username=?', (me,)).fetchone()[0]
     finally:
         conn.close()
-    return jsonify(results=[_mail_row(r) for r in rows], kept_in_total=total)
+    related = [more[i] for i in about if i in more][:limit - len(rows)]
+    return jsonify(results=[_mail_row(r) for r in rows]
+                   + [{**_mail_row(r), 'related': True} for r in related], kept_in_total=total)
 
 
 @app.route('/mail/api/message/<int:mail_id>')
@@ -22505,6 +22531,154 @@ def wa_recent():
     return jsonify(entries=[_wa_entry(r) for r in rows])
 
 
+# The derived index over kept messages (message_search.py). Safe to delete: it
+# is rebuilt from whatsapp.db and mail.db. The model is one of the household's
+# own Ollama models or nothing -- deploy.py refuses a hosted one, since every
+# message of the house goes through it.
+MSG_SEARCH_DB_PATH = os.path.join('backup_data', 'message_search.db')
+MSG_SEARCH_URL = os.environ.get('MESSAGE_SEARCH_URL', '').rstrip('/')
+MSG_SEARCH_MODEL = os.environ.get('MESSAGE_SEARCH_MODEL', '').strip() if MSG_SEARCH_URL else ''
+MSG_SEARCH_EVERY_S = 60
+MSG_SEARCH_PASSAGES = 8
+_msg_search_lock = threading.Lock()
+
+
+def _msg_search_embed(texts, timeout=120):
+    # On the processor: the cards belong to the chat model and the Studio, and
+    # sixteen passages take a few seconds there. A caller that loads the same
+    # model on a card (Paperless, when it files a document) costs one reload.
+    r = requests.post(f'{MSG_SEARCH_URL}/api/embed', timeout=timeout, json={
+        'model': MSG_SEARCH_MODEL, 'input': texts, 'truncate': True,
+        'keep_alive': '30m', 'options': {'num_gpu': 0}})
+    r.raise_for_status()
+    return r.json()['embeddings']
+
+
+def _msg_search_query_embed(texts):
+    """For a search somebody is waiting on: the words answer alone after this."""
+    return _msg_search_embed(texts, timeout=8)
+
+
+def _msg_search_update(conn, username, source):
+    """Bring one person's index up to the newest message. Cheap when it is."""
+    if source == 'wa':
+        owners = _wa_scout_owner_ids(username)
+
+        def fetch(last_id, limit):
+            c = _wa_conn()
+            try:
+                rows = c.execute(
+                    "SELECT l.id, l.chat_id, COALESCE(c.name, ''), COALESCE(c.is_group, 0), l.sender, "
+                    'l.sender_name, l.from_me, l.body, l.ts FROM wa_log l LEFT JOIN wa_chats c '
+                    'ON c.username = l.username AND c.chat_id = l.chat_id '
+                    'WHERE l.username = ? AND l.id > ? ORDER BY l.id LIMIT ?',
+                    (username, last_id, limit)).fetchall()
+            finally:
+                c.close()
+            return [(i, chat, name,
+                     'You' if mine or snd in owners else (who or (snd if group else name)), body, ts)
+                    for i, chat, name, group, snd, who, mine, body, ts in rows]
+        step, limit = message_search.add_whatsapp, 2000
+    else:
+        def fetch(last_id, limit):
+            c = _mail_conn()
+            try:
+                return [(r['id'], f"{r['sender_name']} {r['sender']}".strip(), r['subject'], r['body'],
+                         r['received_ts']) for r in c.execute(
+                    'SELECT * FROM mail_archive WHERE username = ? AND id > ? ORDER BY id LIMIT ?',
+                    (username, last_id, limit)).fetchall()]
+            finally:
+                c.close()
+        step, limit = message_search.add_mail, 200
+    with _msg_search_lock:
+        while step(conn, username, fetch, limit) == limit:
+            pass
+
+
+def _msg_search_pass():
+    """Everybody's new messages into the index, then vectors for what has none."""
+    people = set()
+    for connect, sql, source in ((_wa_conn, 'SELECT DISTINCT username FROM wa_chats', 'wa'),
+                                 (_mail_conn, 'SELECT DISTINCT username FROM mail_archive', 'mail')):
+        c = connect()
+        try:
+            people |= {(r[0], source) for r in c.execute(sql).fetchall()}
+        finally:
+            c.close()
+    conn = message_search.connect(MSG_SEARCH_DB_PATH)
+    try:
+        for username, source in sorted(people):
+            _msg_search_update(conn, username, source)
+        done = 0
+        while MSG_SEARCH_MODEL:
+            n = message_search.embed_some(conn, MSG_SEARCH_MODEL, _msg_search_embed)
+            if not n:
+                break
+            done += n
+            time.sleep(0.2)          # a first run is minutes long; the house comes first
+        if done >= 50:
+            app.logger.info('message search: %d passages given vectors', done)
+    finally:
+        conn.close()
+
+
+def _msg_search_loop():
+    while True:
+        try:
+            _msg_search_pass()
+        except sqlite3.OperationalError as e:      # busy: try again next time
+            app.logger.warning('message search: %s', e)
+        except sqlite3.DatabaseError as e:
+            # A damaged index (a restore, a full disk) is only ever rebuilt.
+            app.logger.warning('message search: the index is damaged (%s); making it again', e)
+            for suffix in ('', '-wal', '-shm'):
+                try:
+                    os.remove(MSG_SEARCH_DB_PATH + suffix)
+                except FileNotFoundError:
+                    pass
+        except Exception as e:  # noqa: BLE001 - try again next time
+            app.logger.warning('message search: %s', e)
+        time.sleep(MSG_SEARCH_EVERY_S)
+
+
+def _msg_search(username, source, q, **kw):
+    """Passages about *q* in this person's messages; [] when the index cannot
+    answer, because the plain matches beside it still can."""
+    try:
+        conn = message_search.connect(MSG_SEARCH_DB_PATH)
+        try:
+            _msg_search_update(conn, username, source)
+            return message_search.search(conn, username, source, q, model=MSG_SEARCH_MODEL,
+                                         embed=_msg_search_query_embed, **kw)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        app.logger.warning('message search: %s', e)
+        return []
+
+
+def _wa_passages(username, q, since, chat=''):
+    """Stretches of conversation about *q*. A chat the user muted is left out,
+    whatever was indexed before they did."""
+    conn = _wa_conn()
+    try:
+        chats = conn.execute('SELECT chat_id, name, can_read FROM wa_chats WHERE username = ?',
+                             (username,)).fetchall()
+    finally:
+        conn.close()
+    names = {c: n or c for c, n, _ in chats}
+    places = None
+    if chat:
+        low = chat.lower()
+        places = [c for c, n, _ in chats if c == chat or low in (n or '').lower()]
+    found = _msg_search(username, 'wa', q, since=since, places=places,
+                        hidden=[c for c, _, can in chats if not can], limit=MSG_SEARCH_PASSAGES)
+    return [{'chat_id': p['place'], 'chat': names.get(p['place'], p['place']),
+             'when': datetime.fromtimestamp(p['first_ts'], TASKS_TZ).strftime('%Y-%m-%d %H:%M'),
+             'until': datetime.fromtimestamp(p['last_ts'], TASKS_TZ).strftime('%Y-%m-%d %H:%M'),
+             'text': p['text']} for p in found]
+
+
 @app.route('/chat/whatsapp/search')
 @api_login_required
 def wa_search():
@@ -22514,6 +22688,10 @@ def wa_search():
     reason: in a group the useful handle is the chat's name ("Colegio 5°B"),
     while in a one-to-one it is the person's. Searching one field would miss
     whichever the user happened to think of.
+
+    `entries` are the messages with those exact letters, newest first;
+    `passages` are the stretches of conversation most about it, by words and by
+    meaning, best first. `chat` keeps both to one chat.
     """
     username = session['user']
     q = (request.args.get('q') or '').strip()
@@ -22528,6 +22706,7 @@ def wa_search():
     except (TypeError, ValueError):
         days = WA_SEARCH_DEFAULT_DAYS
     since = int(time.time()) - days * 86400
+    chat = (request.args.get('chat') or '').strip()
     like = '%' + q.lower().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
     conn = _wa_conn()
     try:
@@ -22535,11 +22714,13 @@ def wa_search():
             _WA_SELECT + 'WHERE l.username = ? AND l.ts >= ? AND ('
             "lower(l.body) LIKE ? ESCAPE '\\' OR lower(l.sender) LIKE ? ESCAPE '\\' "
             "OR lower(COALESCE(c.name, '')) LIKE ? ESCAPE '\\') "
+            "AND (? = '' OR l.chat_id = ? OR instr(lower(COALESCE(c.name, '')), lower(?)) > 0) "
             'ORDER BY l.ts DESC, l.id DESC LIMIT ?',
-            (username, since, like, like, like, limit)).fetchall()
+            (username, since, like, like, like, chat, chat, chat, limit)).fetchall()
     finally:
         conn.close()
-    return jsonify(query=q, days=days, entries=[_wa_entry(r) for r in rows])
+    return jsonify(query=q, days=days, entries=[_wa_entry(r) for r in rows],
+                   passages=_wa_passages(username, q, since, chat))
 
 
 @app.route('/chat/whatsapp/outbound', methods=['POST'])
@@ -22555,10 +22736,8 @@ def wa_outbound():
     from anything a prompt can reach.
 
     - `off` (the default, and where every chat starts): nothing is sent.
-    - `ask`: nothing is sent, and the draft goes to the user, who can pass it on
-      if they want it. The one-tap Enviar button needs a path in the phone
-      app's ACTION_PATHS allowlist and therefore an APK; until then this is the
-      honest version of "ask" rather than a button that does nothing.
+    - `ask`: nothing is sent. The reply is held and shown to the user with
+      Send / Don't send (_wa_draft_hold).
     - `auto`: sent.
     """
     username = session['user']
@@ -22590,7 +22769,11 @@ def wa_outbound():
     # message `fromMe`, and by the time a reply comes back out there is nothing
     # left in it that says who asked. So the channel asserts the fact and this
     # stays the place that decides what follows from it.
-    # First, so nothing else answers for it: the window is open only while
+    # A draft the user just said yes to: this text, in this chat, once.
+    if _wa_draft_take(username, chat_id, text):
+        app.logger.info('whatsapp: sending to %s for %s (the draft they approved)', chat_id, username)
+        return jsonify(allowed=True, mode='ask', approved=True)
+    # Before the rest, so nothing else answers for it: the window is open only while
     # _wa_urgent_send hands over the one reply the reader wrote, and that send
     # must be the one that closes it, or HomeCore cannot tell it went out.
     if _wa_urgent_take(username, chat_id, int(time.time())):
@@ -22630,17 +22813,7 @@ def wa_outbound():
         app.logger.info('whatsapp: sending to %s for %s (approved)', name, username)
         return jsonify(allowed=True, mode=mode, approved=True)
     if mode in ('ask', 'urgent') and text:
-        # Through their own Alfred, like every other thing that wants a person's
-        # attention here; ntfy when they are not looking.
-        prompt = (f'[HomeCore system] You were about to reply this to {name} on WhatsApp: '
-                  f'"{text}". It was not sent: that chat is in "ask" mode. '
-                  f'Tell the user in one line and ask whether to send it. '
-                  f'If they say yes, do exactly two things, in this order: '
-                  f'{{"skill":"whatsapp","action":"approve_reply","chat":"{chat_id}"}}, then the '
-                  f'message tool with channel "whatsapp" and chat_id "{chat_id}" -- that chat_id, '
-                  f'never left out, or the message goes nowhere.')
-        threading.Thread(target=_wa_draft_tell, args=(username, name, prompt, text),
-                         daemon=True).start()
+        _wa_draft_hold(username, chat_id, name, text)
     app.logger.info('whatsapp: NOT sending to %s for %s (mode %s)', name, username, mode)
     return jsonify(allowed=False, mode=mode)
 
@@ -22674,19 +22847,195 @@ def _wa_approval_watch(username, chat_id, name, until, wait=None):
         _wa_tell_user(username, t_for(username, 'chat.wa.approved_not_sent', chat=name))
 
 
-def _wa_draft_tell(username, name, prompt, text):
-    """A reply held back in an 'ask' or 'urgent' chat: Alfred tells the user in
-    their chat, and a push says so when they are not looking -- a draft that
-    waits for a yes nobody knows is wanted is the same as 'off'. Never a push
-    of his silence; when he cannot be reached, the held reply itself."""
-    reply = (_alfred_notify(username, prompt, scope='ev-notif', profile=NOTIF_PROFILE) or '').strip()
-    if reply and (reply.upper().startswith(NOTIF_SILENT_TOKEN) or _NOTIF_SILENT_RE.match(reply)):
-        return
+# A held reply can be sent for this long. After it the conversation has moved
+# on, and the button says so instead of sending yesterday's answer.
+WA_DRAFT_TTL_S = 12 * 3600
+# A send that never reported back (the portal restarted under it) can be tried
+# again after this.
+WA_DRAFT_STUCK_S = 120
+# The skill's call gives up at 20 s, so the hand-over and the wait fit in it.
+WA_DRAFT_SEND_WAIT_S = 10
+
+
+def _wa_draft_text(text):
+    """The text as it is held, shown and sent -- one form, so what the user
+    said yes to is what the gate lets out."""
+    return (_strip_skill_blocks(text or '') or '').strip()
+
+
+def _wa_draft_hold(username, chat_id, name, text):
+    """Keep a reply an 'ask' chat did not let out, and ask the user about it.
+
+    The question is written here, not by Alfred. It used to be a turn of his in
+    a background session, which was the only place that knew the chat's id and
+    how to send: a "Yes" typed in the conversation on screen reached an Alfred
+    who had neither, and nothing was sent (2026-12-21). Now the message carries
+    the draft's id, the page draws Send / Don't send under it, and
+    _event_context_block tells whichever conversation comes next.
+    """
+    text = _wa_draft_text(text)
+    if not text:
+        return None
+    now = int(time.time())
+    conn = _wa_conn()
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        # The same words again: still waiting for an answer, or just answered --
+        # sent (a turn that approved it and then also used the message tool) or
+        # turned down.
+        same = conn.execute(
+            "SELECT id FROM wa_drafts WHERE username = ? AND chat_id = ? AND text = ? AND "
+            "((state IN ('pending', 'sending') AND created > ?) OR (state IN ('sent', 'dropped') AND changed > ?))",
+            (username, chat_id, text, now - WA_DRAFT_TTL_S, now - WA_APPROVAL_WINDOW_S)).fetchone()
+        if same:
+            conn.execute('COMMIT')
+            return None
+        conn.execute("UPDATE wa_drafts SET state = 'replaced', changed = ? "
+                     "WHERE username = ? AND chat_id = ? AND state = 'pending'", (now, username, chat_id))
+        draft = conn.execute('INSERT INTO wa_drafts (username, chat_id, text, created) VALUES (?,?,?,?)',
+                             (username, chat_id, text, now)).lastrowid
+        conn.execute('COMMIT')
+    finally:
+        conn.close()
+    quoted = '\n'.join('> ' + line for line in text.split('\n'))
+    append_user_history(username, {
+        'role': 'bot', 'ts': int(time.time() * 1000), 'ev': 'ev-notif', 'wa_draft': draft,
+        'text': t_for(username, 'chat.wa.draft_question', chat=name, text=quoted)})
     topic = _ntfy_topic(username)
     if topic and not _user_watching(username):
-        send_ntfy(topic, (reply or f'"{text}"')[:200],
-                  title=f"{t_for(username, 'chat.wa.draft_waiting')} · {name}",
-                  tags='speech_balloon', click=chat_link())
+        # Off the request: the bridge is waiting for the gate's answer.
+        threading.Thread(target=send_ntfy, args=(topic, text[:200]), daemon=True, kwargs=dict(
+            title=f"{t_for(username, 'chat.wa.draft_waiting')} · {name}",
+            tags='speech_balloon', click=chat_link())).start()
+    return draft
+
+
+def _wa_draft_take(username, chat_id, text):
+    """The gate's half: a draft being sent right now, matched on its words."""
+    text = _wa_draft_text(text)
+    if not text:
+        return False
+    conn = _wa_conn()
+    try:
+        return conn.execute(
+            "UPDATE wa_drafts SET state = 'sent', changed = ? "
+            "WHERE username = ? AND chat_id = ? AND text = ? AND state = 'sending'",
+            (int(time.time()), username, chat_id, text)).rowcount > 0
+    finally:
+        conn.close()
+
+
+def _wa_draft_state(state, created, changed, now=None):
+    now = now or int(time.time())
+    if state == 'sending' and changed < now - WA_DRAFT_STUCK_S:
+        state = 'pending'
+    return 'expired' if state == 'pending' and created <= now - WA_DRAFT_TTL_S else state
+
+
+def _wa_draft_rows(username, ids):
+    """{id: (chat_id, state)} for this user's drafts among *ids*."""
+    ids = [i for i in ids if isinstance(i, int)]
+    if not ids:
+        return {}
+    conn = _wa_conn()
+    try:
+        rows = conn.execute(
+            f"SELECT id, chat_id, state, created, changed FROM wa_drafts WHERE username = ? "
+            f"AND id IN ({','.join('?' * len(ids))})", (username, *ids)).fetchall()
+    finally:
+        conn.close()
+    return {r[0]: (r[1], _wa_draft_state(*r[2:])) for r in rows}
+
+
+def _wa_draft_waiting(username, chat_id):
+    """The id of the draft waiting for a yes in this chat, or None."""
+    conn = _wa_conn()
+    try:
+        rows = conn.execute('SELECT id, state, created, changed FROM wa_drafts WHERE username = ? '
+                            'AND chat_id = ? ORDER BY id DESC LIMIT 5', (username, chat_id)).fetchall()
+    finally:
+        conn.close()
+    return next((r[0] for r in rows if _wa_draft_state(*r[1:]) == 'pending'), None)
+
+
+def _wa_draft_send(username, draft, wait=None):
+    """The user said yes: send this draft, once. Returns its state afterwards:
+    'sent', what it already was, 'off' for a chat since turned off, or 'failed'
+    -- still waiting, so the button can be pressed again."""
+    now = int(time.time())
+    conn = _wa_conn()
+    try:
+        row = conn.execute(
+            'SELECT d.chat_id, d.text, d.state, d.created, d.changed, c.reply_mode FROM wa_drafts d '
+            'LEFT JOIN wa_chats c ON c.username = d.username AND c.chat_id = d.chat_id '
+            'WHERE d.id = ? AND d.username = ?', (draft, username)).fetchone()
+        if not row:
+            return None
+        chat_id, text, state, created, changed, mode = row
+        shown = _wa_draft_state(state, created, changed, now)
+        if shown != 'pending':
+            return shown
+        if (mode or 'off') == 'off':
+            return 'off'
+        # Claimed on the state that was read: two taps send one message.
+        if not conn.execute("UPDATE wa_drafts SET state = 'sending', changed = ? "
+                            'WHERE id = ? AND state = ? AND changed = ?',
+                            (now, draft, state, changed)).rowcount:
+            return 'sending'
+    finally:
+        conn.close()
+    api, nanobot_id = _nanobot_for(username)
+    handed = False
+    if api:
+        try:
+            r = requests.post(f'{api}/whatsapp/send', headers=nanobot_auth_headers(nanobot_id),
+                              json={'chat_id': chat_id, 'text': text}, timeout=6)
+            handed = r.ok
+            if not r.ok:
+                app.logger.warning('whatsapp: the assistant refused a draft: %s %s',
+                                   r.status_code, r.text[:200])
+        except requests.RequestException as e:
+            app.logger.warning('whatsapp: a draft could not be handed over: %s', e)
+    # The bridge asks the gate before it sends, and the gate marks it sent.
+    deadline = time.time() + (WA_DRAFT_SEND_WAIT_S if wait is None else wait)
+    conn = _wa_conn()
+    try:
+        while handed and time.time() < deadline:
+            if conn.execute('SELECT state FROM wa_drafts WHERE id = ?', (draft,)).fetchone()[0] == 'sent':
+                return 'sent'
+            time.sleep(0.2)
+        # Back to waiting, unless the gate took it this instant.
+        back = conn.execute("UPDATE wa_drafts SET state = 'pending', changed = ? "
+                            "WHERE id = ? AND state = 'sending'", (int(time.time()), draft)).rowcount
+        return 'failed' if back else 'sent'
+    finally:
+        conn.close()
+
+
+@app.route('/chat/whatsapp/draft', methods=['POST'])
+@api_login_required
+def wa_draft_answer():
+    """Send / Don't send, from the buttons under a held reply."""
+    username = session['user']
+    data = request.get_json(silent=True) or {}
+    draft, send = data.get('id'), data.get('send')
+    if type(draft) is not int or type(send) is not bool:
+        return jsonify(error='id and send are required'), 400
+    if send:
+        state = _wa_draft_send(username, draft)
+    else:
+        conn = _wa_conn()
+        try:
+            conn.execute("UPDATE wa_drafts SET state = 'dropped', changed = ? "
+                         "WHERE id = ? AND username = ? AND state = 'pending'",
+                         (int(time.time()), draft, username))
+        finally:
+            conn.close()
+        state = (_wa_draft_rows(username, [draft]).get(draft) or (None, None))[1]
+    if state is None:
+        return jsonify(error='no such draft'), 404
+    app.logger.info('whatsapp: draft %s for %s: %s', draft, username, state)
+    return jsonify(ok=state in ('sent', 'dropped'), state=state)
 
 
 # How long an approval stays good for. Long enough for Alfred to compose and
@@ -22725,6 +23074,16 @@ def wa_approve():
             # setting whose whole meaning is that there is no way around it.
             return jsonify(error='That chat is "off": you cannot reply there',
                            mode=mode), 409
+        draft = _wa_draft_waiting(username, chat_id)
+        if draft:
+            # The held reply itself goes out, not whatever is written next.
+            state = _wa_draft_send(username, draft)
+            app.logger.info('whatsapp: %s approved draft %s: %s', username, draft, state)
+            if state == 'sent':
+                return jsonify(ok=True, sent=True, chat=row[0] or chat_id,
+                               note='The held reply was sent, word for word. Do not send it again.')
+            return jsonify(ok=False, sent=False, state=state,
+                           error='The held reply was NOT sent. Tell the person so.'), 502
         until = int(time.time()) + WA_APPROVAL_WINDOW_S
         conn.execute('UPDATE wa_chats SET approved_until = ? '
                      'WHERE username = ? AND chat_id = ?', (until, username, chat_id))
@@ -30117,6 +30476,7 @@ if __name__ == '__main__':
     threading.Thread(target=_tasks_daily_worker, daemon=True).start()
     threading.Thread(target=_geo_sync_worker, daemon=True).start()
     threading.Thread(target=_chat_title_worker, daemon=True).start()
+    threading.Thread(target=_msg_search_loop, daemon=True, name='message-search').start()
     threading.Thread(target=_family_chat_worker, daemon=True).start()
 
     main_port = int(os.environ.get('PORT', '8443'))

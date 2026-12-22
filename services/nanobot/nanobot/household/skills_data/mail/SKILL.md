@@ -23,8 +23,10 @@ it. Never exec, curl, or Python you write. Answer in the person's language.
 {"skill": "mail", "action": "search_mail", "days": 7}
 ```
 
-Every word of `query` must appear (subject, text or sender). Newest first, up to
-10 by default (`limit` up to 20). Each result has an `id`, who it was from, the
+Emails with every word of `query` (subject, text or sender) come first, newest
+first; then, marked `related`, ones about the same thing in other words -- those
+may be about something else, so read before using one. Up to 10 by default
+(`limit` up to 20). Each result has an `id`, who it was from, the
 subject, the date and a snippet. No match: try fewer or other words before
 saying there is none; `kept_in_total` says how many are kept at all.
 

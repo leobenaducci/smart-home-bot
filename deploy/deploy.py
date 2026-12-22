@@ -2783,6 +2783,20 @@ def derive(cfg: dict, secrets: dict) -> dict:
             f"    Paperless has one API key for both. Use a local Ollama model "
             f"or the documents model's provider.")
     emb_on = bool(emb_base and docs_base)
+    # `services.home-core.search_embeddings`: what the portal reads kept
+    # WhatsApp messages and email with, to find a topic said in other words.
+    # Unset, Paperless's own local model serves both. Never a hosted one: every
+    # private message of the house goes through it.
+    search_value = str(((cfg.get("services") or {}).get("home-core") or {})
+                       .get("search_embeddings") or "")
+    if search_value and not ollama_instances.is_local_provider(split_model(search_value)[1]):
+        raise DeployError(
+            f"services.home-core.search_embeddings is {search_value!r}, a hosted "
+            f"model.\n    It would be sent every WhatsApp message and email the "
+            f"house keeps. Name a model on the household's own Ollama.")
+    if not search_value and emb_native:
+        search_value = emb_value
+    search_name, search_base, _search_key = model_endpoint(cfg, secrets, search_value, host_network=True)
     cloud_url, cloud_key = endpoints.get("ollama_cloud", ("", ""))
     compat_url, compat_key = openai_compatible_endpoint(cfg, secrets)
     # Called for its validation as much as its value: a `cloud.opencode` that
@@ -3069,6 +3083,8 @@ def derive(cfg: dict, secrets: dict) -> dict:
         "title_model": title_name if title_base else "",
         "title_url": f"{title_base}/chat/completions" if title_base else "",
         "title_key": title_key if title_base else "",
+        "search_model": search_name if search_base else "",
+        "search_url": search_base.removesuffix("/v1"),
         "studio_vision_model": vision_name if vision_base else "",
         "studio_vision_url": f"{vision_base}/chat/completions" if vision_base else "",
         "studio_vision_key": vision_key if vision_base else "",

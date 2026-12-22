@@ -20,17 +20,23 @@ language.
 **This is the main action, and almost always the first.**
 
 ```json
-{"skill": "whatsapp", "action": "search_messages", "query": "jana"}
-{"skill": "whatsapp", "action": "search_messages", "query": "meeting", "days": 15}
+{"skill": "whatsapp", "action": "search_messages", "query": "how much was the building fee"}
+{"skill": "whatsapp", "action": "search_messages", "query": "meeting", "chat": "Year 5", "days": 15}
 ```
 
-It searches the text, who wrote it and the chat name all at once — so
-`"school"` finds the school group and `"jana"` finds what Jana sent. 90 days by
-default.
+Ask with the topic in the person's own words and language: it finds messages by
+meaning as well as by word, so "building fee" also finds "we each owe 80 this
+month". `chat` (part of its name) keeps it to one chat; `days` to recent ones.
+Everything ever kept is searched otherwise. The answer has two lists:
 
-Search by **one word**, not by the whole sentence of the question: `"bill"`,
-not `"how much was the bill they sent"`. If nothing comes back, try the other
-term — the person's name, or the chat's — before saying there is nothing.
+- `passages`: the stretches of conversation most about it, best first, with the
+  chat, when, and who said what ("You" is the person). **Read these first.** The
+  last ones may be about something else: use only what answers the question.
+- `entries`: single messages with those exact letters, newest first -- best for
+  a name, a number or a code.
+
+Nothing useful: try once more with a name or another word before saying there
+is nothing.
 
 ## See a conversation
 
@@ -52,17 +58,22 @@ Each carries `name`, `is_group`, `can_read` and `reply_mode`.
 
 ## Send a reply that was left waiting
 
-When a chat is in "ask" mode you don't send: you prepare the reply and the
-system shows it to the person. If they say yes — "send it", "go ahead" — you do
-two things, in this order:
+When a chat is in "ask" mode you don't send: you write the reply and the system
+holds it, shows it to the person, and gives them Send / Don't send buttons. If
+they answer in words instead — "yes", "send it" — it takes one call:
 
 ```json
 {"skill": "whatsapp", "action": "approve_reply", "chat": "<the chat_id the system gave you>"}
 ```
 
-and only then send the message over WhatsApp with the message tool
-(`channel: "whatsapp"`, the same `chat_id`). Without the first step the second
-does not go out: the permission comes from the server, not from you.
+`"sent": true` means the held reply went out, word for word: say so and stop --
+don't also use the message tool. `"sent": false` or an error means it did not:
+say that. Only when the answer has neither (`expires_in` instead) was nothing
+held; then send the message with the message tool (`channel: "whatsapp"`, the
+same `chat_id`). To change the wording, use the message tool with the new text:
+it is held and shown for a yes in turn.
+
+Never look for a phone notification to answer a held reply through.
 
 **It enables one single message.** If the person wants to send something else
 afterwards, ask them to confirm again. And if they never said yes, don't
