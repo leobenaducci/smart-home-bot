@@ -500,7 +500,9 @@ async def test_a_picture_is_offered_and_a_quoted_or_other_file_is_not():
     await ch._handle_bridge_message(with_media(["/m/wa_2.mp4"], "p2"))
     await ch._handle_bridge_message(with_media(
         [], "p3", content="y esto?", quoted={"text": "", "kind": "image", "media": "/m/wa_1.jpeg"}))
-    assert offered == [("56911111111@s.whatsapp.net", "p1", ["/m/wa_1.jpeg"])]
+    await ch._handle_bridge_message(with_media(["/m/wa_4_ab_Contrato.PDF"], "p4"))
+    assert offered == [("56911111111@s.whatsapp.net", "p1", ["/m/wa_1.jpeg"]),
+                       ("56911111111@s.whatsapp.net", "p4", ["/m/wa_4_ab_Contrato.PDF"])]
     assert ch.bus.inbound == [], "a picture is never a turn"
 
 

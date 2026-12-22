@@ -63,9 +63,9 @@ def chat(chat_id, name, can_read=1):
     conn.close()
 
 
-def offer(wa_id, data, chat_id='mora@lid'):
+def offer(wa_id, data, chat_id='mora@lid', name='wa.jpeg'):
     r = client.post('/chat/whatsapp/image', headers={'X-Proxy-Secret': 'p' * 32, 'X-Proxy-User': TOMI},
-                    data={'chat_id': chat_id, 'message_id': wa_id, 'file': (io.BytesIO(data), 'wa.jpeg')})
+                    data={'chat_id': chat_id, 'message_id': wa_id, 'file': (io.BytesIO(data), name)})
     return r.get_json()
 
 
@@ -139,8 +139,24 @@ conn.close()
 A._wa_images_pass()
 check("not for ever", state('h')[0] == 'failed' and waiting() == 0, state('h'))
 
+print("a PDF")
+PDF = b'%PDF-1.4\n' + b'x' * 500
+A.mail_intake.unlock_pdf = lambda data, pw: (data + b'opened', False)
+n = len(looked)
+offer('p', PDF, name='wa_1797000000000_0a1b2c3d_Contrato 2026.pdf')
+A._wa_images_pass()
+check("is filed unlocked under its own name, without a look",
+      len(looked) == n and state('p')[0] == 'filed' and filed[-1][1].filename == 'Contrato 2026.pdf'
+      and filed[-1][1].content_type == 'application/pdf' and filed[-1][1].data == PDF + b'opened'
+      and filed[-1][2] == 'Contrato 2026 — WhatsApp Mora', filed[-1][1:])
+offer('q', PDF, name='wa_1797000000000_0a1b2c3d.pdf')
+A._wa_images_pass()
+check("  or a plain one when it has none", filed[-1][1].filename.startswith('whatsapp_'), filed[-1][1].filename)
+check("  and a muted chat's is not taken", offer('r', PDF, 'muda@lid', 'x.pdf')['queued'] is False)
+
 print("no local model")
 A.WA_IMAGES = False
+check("a PDF needs none", offer('s', PDF, name='x.pdf')['queued'] is True)
 check("nothing is taken", offer('i', picture())['queued'] is False and state('i') is None)
 
 shutil.rmtree(tmp, ignore_errors=True)

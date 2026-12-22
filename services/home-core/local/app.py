@@ -21323,6 +21323,9 @@ def init_wa_db():
                  "username TEXT NOT NULL, chat_id TEXT NOT NULL, wa_id TEXT NOT NULL, "
                  "file TEXT NOT NULL, created INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', "
                  "state TEXT NOT NULL DEFAULT 'pending', UNIQUE(username, wa_id))")
+    # What the sender called it: a PDF has a name, a photo does not.
+    if 'name' not in {r[1] for r in conn.execute('PRAGMA table_info(wa_images)')}:
+        conn.execute("ALTER TABLE wa_images ADD COLUMN name TEXT NOT NULL DEFAULT ''")
     conn.commit()
     conn.close()
 
@@ -21966,6 +21969,9 @@ def start_wa_scout():
 # house's own vision model says whether it is a document, and one that is goes
 # to the account owner's Paperless. Everything else is deleted unread by anyone.
 # Local model or nothing: these are other people's pictures too.
+#
+# A PDF is a document already: it is filed without being looked at, model or no
+# model, opened first when it is locked with the owner's ID number (as in mail).
 
 WA_IMAGE_DIR = os.path.join('backup_data', 'wa_images')
 WA_IMAGE_MAX_BYTES = 20_000_000
@@ -21995,10 +22001,8 @@ WA_IMAGE_PROMPT = (
 @app.route('/chat/whatsapp/image', methods=['POST'])
 @api_login_required
 def wa_image():
-    """One picture from the user's WhatsApp, from the bridge. Queued, not
+    """One picture or PDF from the user's WhatsApp, from the bridge. Queued, not
     judged here: the card may be busy with something else for an hour."""
-    if not WA_IMAGES:
-        return jsonify(ok=True, queued=False)
     username = session['user']
     chat_id = str(request.form.get('chat_id') or '').strip()[:200]
     wa_id = str(request.form.get('message_id') or '').strip()[:200]
@@ -22008,6 +22012,11 @@ def wa_image():
     data = up.read(WA_IMAGE_MAX_BYTES + 1)
     if not data or len(data) > WA_IMAGE_MAX_BYTES:
         return jsonify(error='empty or too large'), 400
+    pdf = _is_pdf(data)
+    if not pdf and not WA_IMAGES:
+        return jsonify(ok=True, queued=False)
+    # The bridge stores a file as wa_<time>_<random>_<its name>.
+    called = re.sub(r'^wa_\d+_[0-9a-f]+_?', '', os.path.basename(up.filename or ''))[:120] if pdf else ''
     conn = _wa_conn()
     try:
         row = _wa_chat_row(conn, username, chat_id)
@@ -22022,13 +22031,18 @@ def wa_image():
         path = os.path.join(WA_IMAGE_DIR, name)
         with open(path, 'wb') as f:
             f.write(data)
-        cur = conn.execute('INSERT OR IGNORE INTO wa_images (username, chat_id, wa_id, file, created) '
-                           'VALUES (?,?,?,?,?)', (username, chat_id, wa_id, name, int(time.time())))
+        cur = conn.execute('INSERT OR IGNORE INTO wa_images (username, chat_id, wa_id, file, created, name) '
+                           'VALUES (?,?,?,?,?,?)',
+                           (username, chat_id, wa_id, name, int(time.time()), called))
         if not cur.rowcount:
             os.unlink(path)
         return jsonify(ok=True, queued=bool(cur.rowcount))
     finally:
         conn.close()
+
+
+def _is_pdf(data):
+    return b'%PDF-' in data[:1024]
 
 
 def _wa_image_judge(data):
@@ -22052,7 +22066,7 @@ def _wa_image_judge(data):
 def _wa_image_one(conn, row):
     """Judge and file one picture. False when it has to wait for a later pass."""
     from PIL import Image
-    iid, username, chat_id, name, created, title, state = row
+    iid, username, chat_id, name, created, title, state, called = row
     path = os.path.join(WA_IMAGE_DIR, name)
 
     def done(new):
@@ -22070,9 +22084,14 @@ def _wa_image_one(conn, row):
     try:
         with open(path, 'rb') as f:
             data = f.read()
-        with Image.open(io.BytesIO(data)) as im:
-            kind, side = WA_IMAGE_TYPES.get(im.format), min(im.size)
-            im.load()
+        if _is_pdf(data):
+            kind, side, state = ('pdf', 'application/pdf'), WA_IMAGE_MIN_SIDE, 'document'
+            title = title or re.sub(r'\.pdf$', '', called, flags=re.I).strip()[:80]
+            data, _locked = mail_intake.unlock_pdf(data, mail_intake.password_candidates(username))
+        else:
+            with Image.open(io.BytesIO(data)) as im:
+                kind, side = WA_IMAGE_TYPES.get(im.format), min(im.size)
+                im.load()
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         return done('failed')
     if not kind or side < WA_IMAGE_MIN_SIDE:
@@ -22091,7 +22110,8 @@ def _wa_image_one(conn, row):
         title = said[1]
         conn.execute("UPDATE wa_images SET state = 'document', title = ? WHERE id = ?", (title, iid))
     ext, mime = kind
-    att = mail_intake.Attachment(f'whatsapp_{iid}.{ext}', mime, data)
+    att = mail_intake.Attachment(called if re.search(r'[^.]\.pdf$', called, re.I) else f'whatsapp_{iid}.{ext}',
+                                 mime, data)
     where = f'WhatsApp {chat[0]}'.strip()[:40]
     if not _paperless_file(username, att, f'{title} — {where}' if title else where):
         if expired:
@@ -22107,7 +22127,7 @@ def _wa_images_pass():
     that one picture, so a few are tried."""
     conn = _wa_conn()
     try:
-        rows = conn.execute("SELECT id, username, chat_id, file, created, title, state FROM wa_images "
+        rows = conn.execute("SELECT id, username, chat_id, file, created, title, state, name FROM wa_images "
                             "WHERE state IN ('pending', 'document') ORDER BY id").fetchall()
         waiting = 0
         for row in rows:
@@ -22135,7 +22155,7 @@ def _wa_images_loop():
 
 def start_wa_images():
     global _wa_images_started
-    if _wa_images_started or not WA_IMAGES:
+    if _wa_images_started or not PAPERLESS_URL:
         return False
     _wa_images_started = True
     threading.Thread(target=_wa_images_loop, daemon=True, name='wa-images').start()

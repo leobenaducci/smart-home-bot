@@ -592,8 +592,8 @@ class WhatsAppChannel(BaseChannel):
         return "off"
 
     def _offer_images(self, chat_id: str, message_id: str, paths: list[str]) -> None:
-        """Hand the pictures of a stored message to HomeCore, which keeps the
-        ones that are documents. In the background: nothing waits for it."""
+        """Hand the pictures and PDFs of a stored message to HomeCore, which
+        keeps the ones that are documents. In the background: nothing waits for it."""
         for n, path in enumerate(paths):
             task = asyncio.create_task(self._offer_image(
                 chat_id, message_id if n == 0 else f"{message_id}-{n}", path))
@@ -711,9 +711,10 @@ class WhatsAppChannel(BaseChannel):
             # own reply come back, is decided on these words only: a quoted
             # message that happens to say "alfred" did not call him.
             own_text = content
-            # Its own pictures, not the one it replies to: that came before.
+            # Its own pictures and PDFs, not the one it replies to: that came before.
             images = [p for p in media_paths
-                      if (mimetypes.guess_type(p)[0] or "").startswith("image/")]
+                      if (mimetypes.guess_type(p)[0] or "").startswith("image/")
+                      or p.lower().endswith(".pdf")]
             quoted = data.get("quoted") if isinstance(data.get("quoted"), dict) else None
             if quoted:
                 quote, quoted_media = await self._quote_text(quoted)
