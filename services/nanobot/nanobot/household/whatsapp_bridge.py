@@ -32,6 +32,7 @@ from loguru import logger
 from pydantic import Field
 
 from nanobot.bus.events import OutboundMessage
+from nanobot.bus.outbound_events import SideChannelReplyEvent, StreamedResponseEvent
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.base import BaseChannel
 from nanobot.config_base import Base
@@ -386,6 +387,15 @@ class WhatsAppChannel(BaseChannel):
 
     async def send(self, msg: OutboundMessage) -> None:
         """Send a message through WhatsApp."""
+        # Only what was written to be said. Everything else on the bus is the
+        # runtime talking about itself -- progress, retries, "Compressing
+        # context…" when a chat goes idle -- and here the reader is somebody
+        # else's phone: one was put to the owner as a reply to a friend
+        # (2026-12-21), and a chat on 'auto' would have been sent it.
+        if msg.event is not None and not isinstance(
+                msg.event, (StreamedResponseEvent, SideChannelReplyEvent)):
+            logger.debug("whatsapp: not a message for people: {}", type(msg.event).__name__)
+            return
         if not self._ws or not self._connected:
             logger.warning("WhatsApp bridge not connected")
             return
