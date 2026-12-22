@@ -191,6 +191,31 @@ async def test_a_reply_says_it_is_alfreds():
     assert sent["text"] == "Alfred: son las 8"
 
 
+async def test_what_the_runtime_says_about_itself_is_never_a_message():
+    """"Compressing context…" was held as a reply to a friend (2026-12-21)."""
+    from unittest.mock import AsyncMock
+
+    from nanobot.bus.events import OutboundMessage
+    from nanobot.bus.outbound_events import (
+        ContextCompactionEvent,
+        ProgressEvent,
+        StreamedResponseEvent,
+    )
+
+    ch = make_channel()
+    ch._ws = AsyncMock()
+    ch._connected = True
+    ch._may_send = AsyncMock(return_value=True)
+    for event in (ContextCompactionEvent(compaction_id="c1", phase="started", notify=True),
+                  ProgressEvent(content="looking")):
+        await ch.send(OutboundMessage(channel="whatsapp", chat_id="c", content="x", event=event))
+    ch._may_send.assert_not_awaited()      # not even put to the owner
+    ch._ws.send.assert_not_awaited()
+    await ch.send(OutboundMessage(channel="whatsapp", chat_id="c", content="hola",
+                                  event=StreamedResponseEvent()))
+    ch._ws.send.assert_awaited_once()
+
+
 async def test_the_prefix_is_not_applied_twice():
     from unittest.mock import AsyncMock
 
