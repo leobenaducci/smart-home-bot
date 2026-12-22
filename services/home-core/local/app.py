@@ -313,7 +313,7 @@ def _ntfy_header(value: str) -> str:
                 + base64.b64encode(value.encode('utf-8')).decode('ascii') + '?=')
 
 
-def send_ntfy(topic, message, title=None, tags=None, click=None, actions=None):
+def send_ntfy(topic, message, title=None, tags=None, click=None, actions=None, priority=None):
     """Push a message to an ntfy topic. No-op unless NTFY_BASE_URL is set.
 
     The body is sent as UTF-8. Header values go through `_ntfy_header`, which
@@ -347,6 +347,8 @@ def send_ntfy(topic, message, title=None, tags=None, click=None, actions=None):
                 payload['tags'] = tags.split(',') if isinstance(tags, str) else list(tags)
             if click:
                 payload['click'] = click
+            if priority:
+                payload['priority'] = int(priority)
             resp = requests.post(NTFY_BASE_URL, json=payload,
                                  headers=extra_headers, auth=auth, timeout=5)
         else:
@@ -357,6 +359,8 @@ def send_ntfy(topic, message, title=None, tags=None, click=None, actions=None):
                 headers['Tags'] = _ntfy_header(tags)
             if click:
                 headers['Click'] = _ntfy_header(click)
+            if priority:
+                headers['Priority'] = str(int(priority))
             resp = requests.post(f'{NTFY_BASE_URL}/{topic}',
                                  data=message.encode('utf-8'),
                                  headers=headers, auth=auth, timeout=5)
@@ -6454,6 +6458,38 @@ def chat_agent_event():
     return jsonify(error='type desconocido'), 400
 
 
+NTFY_HIGH = 4
+
+
+def _family_alert(sender, username, title, message, priority):
+    """An alert one member's assistant sends another member, kept in their chat.
+
+    It used to go straight to ntfy: the tap drew its words on the page and
+    nowhere else, so an "Ok" to "Pili needs an adult" reached an assistant that
+    had never heard of it and took it for the answer to an old email warning
+    (2026-12-21). Filed as a background message (no `conv`), it is in
+    _event_context_block of whatever they write next.
+
+    The sender's name comes from who called, never from the words. Pushed even
+    with the chat open: an open page does not draw what is filed behind it. A
+    push that fails answers `filed: false`, so the script still sends its own.
+    """
+    name = _tasks_display_name(sender)
+    head = '' if title == 'Alfred' else f'**{title}**\n\n'
+    if not append_user_history(username, {
+            'role': 'bot', 'text': f'{head}{message}\n\n— {name}', 'ts': int(time.time() * 1000),
+            'ev': 'ev-alert', 'alert_from': name}):
+        return jsonify(ok=True, filed=True, duplicate=True)
+    pushed = send_ntfy(_ntfy_topic(username), _strip_ui_blocks(message)[:200],
+                       title=name if title == 'Alfred' else title,
+                       tags='rotating_light' if priority else 'bell',
+                       click=chat_link(), priority=priority)
+    app.logger.info('push: alert from %s to %s pushed=%s urgent=%s', sender, username, pushed, bool(priority))
+    if not pushed:
+        return jsonify(ok=False, filed=False, error='the push failed'), 502
+    return jsonify(ok=True, filed=True, pushed=True)
+
+
 @app.route('/chat/agent-notify', methods=['POST'])
 def chat_agent_notify():
     """`ntfy-send` from inside an assistant: a push that is also in the chat.
@@ -6466,10 +6502,13 @@ def chat_agent_notify():
     had no chat to reply in. Here the message is filed as a conversation of
     its own in today's chat, titled, and pushed with a link that opens it.
 
+    Another member's topic is an alert for them ("Pili needs an adult"): see
+    _family_alert. `urgent` makes the push a high-priority one.
+
     Proxy-authenticated, like /chat/agent-event, so an instance writes only as
-    its own person -- and only to that person's own topic. Any other topic is
-    refused with `filed: false`, and the script publishes it straight to ntfy
-    as it always did (the house assistant, a message for somebody else).
+    its own person. Any other topic is refused with `filed: false`, and the
+    script publishes it straight to ntfy as it always did (a group topic, the
+    house assistant).
     """
     if not getattr(g, 'is_proxy', False):
         return jsonify(error='forbidden'), 403
@@ -6478,11 +6517,17 @@ def chat_agent_notify():
     topic = str(body.get('topic') or '').strip()
     message = _strip_skill_blocks(str(body.get('message') or '').strip())
     title = str(body.get('title') or '').strip()[:80] or 'Alfred'
+    priority = NTFY_HIGH if body.get('urgent') is True else None
     own = _ntfy_topic(username)
     if not message:
         return jsonify(ok=False, filed=False, error='empty'), 400
     if not own or topic.lower() != own.lower():
-        return jsonify(ok=False, filed=False, error='not this person\'s topic'), 409
+        them = [u['username'] for u in load_users()
+                if u.get('username') and u['username'] != username
+                and (_ntfy_topic(u['username']) or '').lower() == topic.lower()] if topic else []
+        if len(them) != 1:
+            return jsonify(ok=False, filed=False, error='not a member\'s topic'), 409
+        return _family_alert(username, them[0], title, message, priority)
     day = _tasks_today().isoformat()
     conv = int(time.time() * 1000)
     text = message if title == 'Alfred' else f'**{title}**\n\n{message}'
@@ -6492,7 +6537,7 @@ def chat_agent_notify():
     if _user_watching(username):
         return jsonify(ok=True, filed=True, pushed=False)
     pushed = send_ntfy(own, _strip_ui_blocks(message)[:200], title=title, tags='bell',
-                       click=chat_link(date=day, conv=conv))
+                       click=chat_link(date=day, conv=conv), priority=priority)
     app.logger.info('push: agent-notify for %s (%s) pushed=%s', username, title, pushed)
     return jsonify(ok=True, filed=True, pushed=bool(pushed), conv=conv, date=day)
 
@@ -7205,7 +7250,7 @@ def _reply_block(quoted):
 EVENT_CONTEXT_MAX = 3
 EVENT_CONTEXT_WINDOW_MS = 6 * 3600 * 1000
 EVENT_KINDS = {'ev-task': 'chore reminder', 'ev-geo': 'location alert',
-               'ev-notif': 'phone notification', 'ev-ask': 'message from the family',
+               'ev-notif': 'phone notification', 'ev-alert': 'alert from the family', 'ev-ask': 'message from the family',
                'mail-intake': 'forwarded email', 'wa-scout': 'WhatsApp reader'}
 
 
@@ -7256,6 +7301,15 @@ def _event_context_block(username, content, space=None, now_ms=None):
         when = datetime.fromtimestamp(int(m.get("ts") or 0) / 1000, TASKS_TZ).strftime("%H:%M")
         kind = EVENT_KINDS.get(re.sub(r'-\d+$', '', m.get('ev') or ''), 'background message')
         text = re.sub(r'\s+', ' ', m.get('text') or '').strip()[:600]
+        if m.get('alert_from'):
+            who = m['alert_from']
+            kind = f"alert from {who}'s assistant"
+            # Household decision, 2026-12-21: an alert is for the parent to act
+            # on. Alfred answers it only when told to.
+            text += (f' [This was sent to them, for them to handle. Do not answer it: send {who} '
+                     f'nothing and do nothing about it unless they specifically tell you to '
+                     f'(e.g. "tell {who} I am coming"). "Ok" or "I saw it" only means they read '
+                     f'it: acknowledge in a few words, with no advice and no offer to write to {who}.]')
         chat_id, state = drafts.get(m.get('wa_draft')) or (None, None)
         if state == 'pending':
             text += (' [This WhatsApp reply is held, not sent. Only if they say to send it: '

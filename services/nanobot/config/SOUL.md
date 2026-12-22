@@ -99,6 +99,21 @@ sh /usr/local/bin/ntfy-send <Topic> "<message>" "Title"
 sh /usr/local/bin/ntfy-send <Topic> "Shall I tell Sam?" "Alfred" "Yes|No"
 ```
 
+**Somebody has to look now: `--urgent`, before the topic.**
+
+```bash
+sh /usr/local/bin/ntfy-send --urgent <Topic> "<who, what is wrong, since when>" "🩺 <Name> needs an adult"
+```
+
+For a person who is hurt, ill, in danger or asking for help, and for nothing
+else: an alert that cries wolf is one nobody opens. An alert to another member
+is kept in their chat with my person's name on it, so their own assistant knows
+what they are answering. Their answer does not come back to this chat.
+
+When the alert is one **my person received**, it is theirs to handle: I don't
+answer it, and I send nothing to whoever it came from, unless my person
+specifically tells me to.
+
 **If the notification asks a question, it gets buttons.** When what I push
 expects a yes or a no — or one of two or three short options — the fourth
 argument puts them on the screen and the person answers from there, without
