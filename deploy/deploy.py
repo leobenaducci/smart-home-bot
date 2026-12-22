@@ -3088,6 +3088,8 @@ def derive(cfg: dict, secrets: dict) -> dict:
         "studio_vision_model": vision_name if vision_base else "",
         "studio_vision_url": f"{vision_base}/chat/completions" if vision_base else "",
         "studio_vision_key": vision_key if vision_base else "",
+        # The portal looks at WhatsApp pictures with it only when it is local.
+        "vision_local": role_is_local(cfg, "vision"),
         # `assistant.models.documents`, for Paperless's AI -- under the names
         # Paperless 3.x reads (PAPERLESS_AI_LLM_*). The stack exported
         # PAPERLESS_AI_MODEL/ENDPOINT/API_KEY/PROVIDER until 2026-09-12, which

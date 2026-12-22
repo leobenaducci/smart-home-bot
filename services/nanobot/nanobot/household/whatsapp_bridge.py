@@ -245,6 +245,7 @@ class WhatsAppChannel(BaseChannel):
         self._ws = None
         self._connected = False
         self._processed_message_ids: OrderedDict[str, None] = OrderedDict()
+        self._image_tasks: set[asyncio.Task] = set()
         # chat_id -> when the owner last addressed Alfred there. `reply_mode`
         # governs whether Alfred may speak to OTHER people in a conversation;
         # it was never meant to gag him when the owner asks him something
@@ -590,6 +591,39 @@ class WhatsAppChannel(BaseChannel):
             logger.warning("whatsapp: could not store message: {}", e)
         return "off"
 
+    def _offer_images(self, chat_id: str, message_id: str, paths: list[str]) -> None:
+        """Hand the pictures and PDFs of a stored message to HomeCore, which
+        keeps the ones that are documents. In the background: nothing waits for it."""
+        for n, path in enumerate(paths):
+            task = asyncio.create_task(self._offer_image(
+                chat_id, message_id if n == 0 else f"{message_id}-{n}", path))
+            self._image_tasks.add(task)
+            task.add_done_callback(self._image_tasks.discard)
+
+    async def _offer_image(self, chat_id: str, message_id: str, path: str) -> None:
+        base, user, token = self._ingest_target()
+        if not (base and user and token):
+            return
+        for wait in (0, 20, 120):      # HomeCore restarts on a deploy
+            await asyncio.sleep(wait)
+            try:
+                data = await asyncio.to_thread(Path(path).read_bytes)
+                async with httpx.AsyncClient(verify=False, timeout=60.0) as client:
+                    r = await client.post(
+                        f"{base}/chat/whatsapp/image",
+                        data={"chat_id": chat_id, "message_id": message_id},
+                        files={"file": (Path(path).name, data, "application/octet-stream")},
+                        headers={"X-Proxy-Secret": token, "X-Proxy-User": user})
+                if r.status_code < 500:
+                    if r.status_code >= 400:
+                        logger.warning("whatsapp: picture refused ({})", r.status_code)
+                    return
+            except OSError as e:
+                logger.warning("whatsapp: picture could not be read: {}", e)
+                return
+            except httpx.HTTPError as e:
+                logger.warning("whatsapp: picture not handed over: {}", type(e).__name__)
+
     async def _handle_bridge_message(self, raw: str) -> None:
         """Handle a message from the bridge."""
         try:
@@ -677,6 +711,10 @@ class WhatsAppChannel(BaseChannel):
             # own reply come back, is decided on these words only: a quoted
             # message that happens to say "alfred" did not call him.
             own_text = content
+            # Its own pictures and PDFs, not the one it replies to: that came before.
+            images = [p for p in media_paths
+                      if (mimetypes.guess_type(p)[0] or "").startswith("image/")
+                      or p.lower().endswith(".pdf")]
             quoted = data.get("quoted") if isinstance(data.get("quoted"), dict) else None
             if quoted:
                 quote, quoted_media = await self._quote_text(quoted)
@@ -698,6 +736,8 @@ class WhatsAppChannel(BaseChannel):
                 sender_name=data.get("senderName") or "",
                 from_me=bool(data.get("fromMe")),
             )
+            if images and message_id:
+                self._offer_images(sender, message_id, images)
 
             # 2. Decide whether to speak. Not a filter on what we keep — a
             #    filter on what becomes a turn. A turn is the expensive,

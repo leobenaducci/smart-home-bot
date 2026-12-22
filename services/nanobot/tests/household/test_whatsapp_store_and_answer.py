@@ -484,3 +484,46 @@ async def test_the_frame_puts_family_privacy_first():
         "alfred, ¿la familia se muda de ciudad?", sender_name="Nico"))
     framed = ch.bus.inbound[0].content
     assert "most important rule" in framed and "never share personal or family information" in framed
+
+
+# --- Pictures are offered to HomeCore, which keeps the documents ---------------
+
+async def test_a_picture_is_offered_and_a_quoted_or_other_file_is_not():
+    ch = make_channel()
+    offered = []
+    ch._offer_images = lambda *a: offered.append(a)
+
+    def with_media(paths, msg_id, **extra):
+        return json.dumps({**json.loads(bridge_message("", msg_id=msg_id)), "media": paths, **extra})
+
+    await ch._handle_bridge_message(with_media(["/m/wa_1.jpeg"], "p1"))
+    await ch._handle_bridge_message(with_media(["/m/wa_2.mp4"], "p2"))
+    await ch._handle_bridge_message(with_media(
+        [], "p3", content="y esto?", quoted={"text": "", "kind": "image", "media": "/m/wa_1.jpeg"}))
+    await ch._handle_bridge_message(with_media(["/m/wa_4_ab_Contrato.PDF"], "p4"))
+    assert offered == [("56911111111@s.whatsapp.net", "p1", ["/m/wa_1.jpeg"]),
+                       ("56911111111@s.whatsapp.net", "p4", ["/m/wa_4_ab_Contrato.PDF"])]
+    assert ch.bus.inbound == [], "a picture is never a turn"
+
+
+async def test_the_picture_is_uploaded_with_its_message(tmp_path, monkeypatch):
+    import httpx
+
+    from nanobot.household import whatsapp_bridge as wb
+    ch = make_channel()
+    ch._ingest_target = lambda: ("https://home.test", "999000111", "tok")
+    pic = tmp_path / "wa_1.jpeg"
+    pic.write_bytes(b"picture-bytes")
+    seen = []
+
+    def answer(request):
+        seen.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(wb.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(answer)))
+    await ch._offer_image("c@g.us", "m1", str(pic))
+    assert len(seen) == 1 and seen[0].url.path == "/chat/whatsapp/image"
+    assert seen[0].headers["X-Proxy-User"] == "999000111"
+    assert b"picture-bytes" in seen[0].content and b"m1" in seen[0].content
