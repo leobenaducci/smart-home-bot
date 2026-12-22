@@ -21284,6 +21284,9 @@ def init_wa_db():
     cols = {r[1] for r in conn.execute('PRAGMA table_info(wa_chats)')}
     if 'approved_until' not in cols:
         conn.execute('ALTER TABLE wa_chats ADD COLUMN approved_until INTEGER')
+    # The account's chat with itself, as the bridge says: notes, so reminders.
+    if 'is_self' not in cols:
+        conn.execute('ALTER TABLE wa_chats ADD COLUMN is_self INTEGER NOT NULL DEFAULT 0')
     # 'urgent' mode: the window the WhatsApp reader opens while it reads this
     # chat (one message may go out through it), and what went out today.
     if 'urgent_until' not in cols:
@@ -21324,6 +21327,8 @@ def init_wa_db():
                  "username TEXT NOT NULL, chat_id TEXT NOT NULL, wa_id TEXT NOT NULL, "
                  "file TEXT NOT NULL, created INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', "
                  "state TEXT NOT NULL DEFAULT 'pending', UNIQUE(username, wa_id))")
+    if 'sha' not in {r[1] for r in conn.execute('PRAGMA table_info(wa_images)')}:
+        conn.execute("ALTER TABLE wa_images ADD COLUMN sha TEXT NOT NULL DEFAULT ''")
     # What the sender called it: a PDF has a name, a photo does not.
     if 'name' not in {r[1] for r in conn.execute('PRAGMA table_info(wa_images)')}:
         conn.execute("ALTER TABLE wa_images ADD COLUMN name TEXT NOT NULL DEFAULT ''")
@@ -21386,6 +21391,9 @@ def wa_ingest():
             'is_group=excluded.is_group, seen_count=wa_chats.seen_count+1, '
             'last_seen=excluded.last_seen',
             (username, chat_id, name, is_group, ts))
+        if data.get('is_self') is True and not is_group:
+            conn.execute('UPDATE wa_chats SET is_self = 1 WHERE username = ? AND chat_id = ?',
+                         (username, chat_id))
         row = _wa_chat_row(conn, username, chat_id)
         can_read = bool(row[2]) if row else True
         reply_mode = (row[3] if row else 'off') or 'off'
@@ -21725,7 +21733,21 @@ def _wa_scout_transcript(rows, owner_ids):
     return '\n'.join(out)
 
 
-def _wa_scout_prompt(chat, is_group, transcript, today, urgent_chat_id=''):
+# A reminder is skipped only for the very same thing (household decision,
+# 2026-12-22): one for a similar matter, or for another hour, is made.
+SAME_REMINDER = (
+    '(1b) They have it already. When there is a day in it, list your reminders and look at '
+    'their calendar for that day, and compare four things: what it is, who it is for, the '
+    'date, and the time of the event itself (not the time a reminder rings, which may be '
+    'earlier). All four equal, in whatever words: make nothing, ask nothing, answer exactly '
+    f'"{WA_SCOUT_SILENT}". Any one different: it is a separate event and needs its own '
+    'reminder under (2), and you do not ask whether it is a change or a repeat. With '
+    '"Pili, dentist, Monday 4th 9:00" in the list: "Pili\'s dentist on Monday 4th at 9" is '
+    'the same; Nico\'s dentist on Monday 4th at 9:00, Pili\'s on Tuesday 5th at 9:00 and '
+    'Pili\'s on Monday 4th at 9:30 are three new ones.')
+
+
+def _wa_scout_prompt(chat, is_group, transcript, today, urgent_chat_id='', is_self=False):
     where = f'the group "{chat}"' if is_group else f'the chat with {chat}' if chat else 'a one-to-one chat'
     # No rules here. The notification rules are for other apps' alerts on the
     # phone ("solo leelas" is about those); what in WhatsApp is worth telling
@@ -21770,11 +21792,17 @@ def _wa_scout_prompt(chat, is_group, transcript, today, urgent_chat_id=''):
         "(health, safety, a school or work emergency, something that must be dealt with "
         'now): answer one short line starting "ALERT:" with who wrote it, in which chat, '
         "and what it says. Do this even when it is nothing to put in the calendar.",
+        SAME_REMINDER,
         "(2) It clearly affects the user at a known day and time "
-        "(an appointment, a plan they agreed to, a deadline, a payment due): first list "
-        "your reminders; if one already covers it, stop at (4). Otherwise make it now "
-        "with your reminder tool, at the event's time or a sensible time before it, and "
+        "(an appointment, a plan they agreed to, a deadline, a payment due): make it now with your reminder tool, at the event's time or a sensible time before it, and "
         'answer in one short line starting "CREATED:" saying what and when.',
+        *([
+            "This chat is the user's own notes: they send things here to themselves to be "
+            "reminded of them. Whatever has a day and a time here, and is not there already, is (2), for them or "
+            "their family, whoever's name is on it: make the reminder, do not ask whether "
+            "they want it or whose it is. Ask (3) only when the day or the time is missing "
+            "or cannot be read."
+        ] if is_self else []),
         "(3) It might need one but you are not sure (no clear time, not clear it affects "
         'them, not clearly agreed): make nothing, and answer one short question starting "ASK:" '
         "that the user can answer yes or no.",
@@ -21806,7 +21834,7 @@ def _wa_scout_chat(username, name, chat_id, chat, is_group, owner_ids):
         before = conn.execute('SELECT id, sender, body, ts, sender_name, from_me FROM wa_log WHERE username = ? AND chat_id = ? '
                               'AND id <= ? ORDER BY id DESC LIMIT ?',
                               (username, chat_id, max(last, new[0][0] - 1), WA_SCOUT_CONTEXT)).fetchall()[::-1]
-        mode_row = conn.execute('SELECT reply_mode FROM wa_chats WHERE username = ? AND chat_id = ?',
+        mode_row = conn.execute('SELECT reply_mode, is_self FROM wa_chats WHERE username = ? AND chat_id = ?',
                                 (username, chat_id)).fetchone()
     finally:
         conn.close()
@@ -21839,7 +21867,8 @@ def _wa_scout_chat(username, name, chat_id, chat, is_group, owner_ids):
             # through the gate's one-reply window (_wa_urgent_send).
             urgent = _wa_urgent_allowed(username, chat_id)
             reply = _alfred_notify(username, _wa_scout_prompt(chat, is_group, shown, today,
-                                                              chat_id if urgent else ''),
+                                                              chat_id if urgent else '',
+                                                              bool(mode_row and mode_row[1])),
                                    persist=False, scope=WA_SCOUT_SCOPE, profile=WA_SCOUT_PROFILE,
                                    timeout=420)   # a cold local model loads for minutes
             # The Private profile answers a busy or absent local model with
@@ -22074,6 +22103,8 @@ def _wa_image_one(conn, row):
     path = os.path.join(WA_IMAGE_DIR, name)
 
     def done(new):
+        if new == 'filed':
+            conn.execute('UPDATE wa_images SET sha = ? WHERE id = ?', (sha, iid))
         conn.execute('UPDATE wa_images SET state = ?, title = ? WHERE id = ?',
                      (new, title if new == 'filed' else '', iid))
         try:
@@ -22088,6 +22119,12 @@ def _wa_image_one(conn, row):
     try:
         with open(path, 'rb') as f:
             data = f.read()
+        # The same file sent again, in this chat or another. As it came: an
+        # unlocked PDF is not the same bytes twice.
+        sha = hashlib.sha256(data).hexdigest()
+        if conn.execute("SELECT 1 FROM wa_images WHERE username = ? AND state = 'filed' AND sha = ?",
+                        (username, sha)).fetchone():
+            return done('other')
         if _is_pdf(data):
             kind, side, state = ('pdf', 'application/pdf'), WA_IMAGE_MIN_SIDE, 'document'
             title = title or re.sub(r'\.pdf$', '', called, flags=re.I).strip()[:80]
@@ -22222,15 +22259,31 @@ def _paperless_token(username):
     return os.environ.get(f'PAPERLESS_API_TOKEN_USER_{m.group(1)}', '') if m else ''
 
 
+def _paperless_has(token, data):
+    """Whether this exact file is in Paperless. No answer is no: a second copy
+    is better than a lost document."""
+    try:
+        r = requests.get(f'{PAPERLESS_URL}/api/documents/',
+                         headers={'Authorization': f'Token {token}'},
+                         params={'checksum__iexact': hashlib.sha256(data).hexdigest(), 'page_size': 1},
+                         timeout=MAIL_INTAKE_TIMEOUT_S)
+        return bool(r.ok and r.json().get('count'))
+    except (requests.RequestException, ValueError, AttributeError):
+        return False
+
+
 def _paperless_file(username, att, title):
     """Hand one attachment to Paperless. True when it took it.
 
-    Paperless answers with a task id and consumes in the background; a file it
-    already has fails there as a duplicate, which is what makes a retry after
-    a half-finished pass harmless."""
+    Paperless answers with a task id and consumes in the background. It files a
+    second copy of a file it already has, with a warning, so an identical one
+    this person can already see there is left out here and counts as taken."""
     token = _paperless_token(username)
     if not PAPERLESS_URL or not token:
         return False
+    if _paperless_has(token, att.data):
+        app.logger.info('paperless: an identical file is already there, for %s', username)
+        return True
     try:
         r = requests.post(f'{PAPERLESS_URL}/api/documents/post_document/',
                           headers={'Authorization': f'Token {token}'},
@@ -22342,10 +22395,9 @@ def _mail_intake_prompt(mail, how, filed, today):
         '(1) An alert or warning that needs dealing with now (a security notice about '
         'their accounts, a payment that failed, health, safety, school): answer one short '
         'line starting "ALERT:" saying who wrote and what it says.',
+        SAME_REMINDER,
         '(2) It clearly asks something of them at a known day and time (an appointment, '
-        'a payment due date, a deadline, a delivery that needs them home): first list '
-        'your reminders; if one already covers it, stop at (4). Otherwise make it now '
-        'with your reminder tool, at the time or a sensible time before it, and answer one '
+        'a payment due date, a deadline, a delivery that needs them home): make it now with your reminder tool, at the time or a sensible time before it, and answer one '
         'short line starting "CREATED:" saying what and when.',
         '(3) It might need one but you are not sure: make nothing, and answer one short '
         'question starting "ASK:" that the user can answer yes or no.',

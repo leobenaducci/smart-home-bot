@@ -341,6 +341,10 @@ class CronTool(Tool):
             parts = [f"- {j.name} (id: {j.id}, {timing})"]
             if include_disabled:
                 parts.append(f"  Status: {'enabled' if j.enabled else 'disabled'}")
+            # household: what it says. The name and the time it rings do not
+            # tell whether it is for the same event at the same hour.
+            if j.payload.kind == "agent_turn" and j.payload.message:
+                parts.append(f"  Says: {' '.join(j.payload.message.split())[:300]}")
             if j.payload.kind == "system_event":
                 parts.append(f"  Purpose: {self._system_job_purpose(j)}")
                 parts.append("  Protected: visible for inspection, but cannot be removed.")

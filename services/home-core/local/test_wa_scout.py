@@ -354,6 +354,22 @@ check("the owner's own 'Alfred, ...' stays the bridge's, by WhatsApp's word, not
       'avisale a Pili' not in shown, shown)
 check("  and his other messages read as 'You', so Alfred sees he already answered",
       'You: yo los busco' in shown, shown)
+print("the notes chat")
+plain = A._wa_scout_prompt('Pili', False, 'x', 'hoy')
+notes = A._wa_scout_prompt('Yo', False, 'x', 'hoy', '', True)
+check("there, a day and a time are a reminder without asking", 'own notes' in notes and 'own notes' not in plain)
+check("anywhere, only the very same one is skipped",
+      'All four equal' in plain and 'already covers it' not in plain)
+chat('notas@lid', 'Yo')
+msg('notas@lid', 'dentista viernes 10:30', 300, sender='me@lid', from_me=1)
+conn = A._wa_conn()
+conn.execute("UPDATE wa_chats SET is_self = 1 WHERE chat_id = 'notas@lid'")
+conn.close()
+reset()
+seen_prompts = []
+A._alfred_notify = lambda u, p, **kw: seen_prompts.append(p) or 'SILENCE'
+A._wa_scout_pass()
+check("the reader knows which chat it is", any('own notes' in p for p in seen_prompts), len(seen_prompts))
 A._alfred_notify = real_notify
 A.requests.post = real_post
 
