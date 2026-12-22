@@ -89,6 +89,19 @@ def main():
         (PDF, 'application', 'pdf', 'contrato.pdf', False)]))
     check('a logo and an .ics are not filed', [a.filename for a in m.attachments] == ['contrato.pdf'])
 
+    # A print-size signature is over the byte floor; its name gives it away. A
+    # signed page, or a full phone photo, is kept whatever it is called.
+    m = mi.parse(message('mora@example.net', INTAKE, parts=[
+        (PHOTO, 'image', 'jpeg', 'signature_mora_perez.jpg', True),
+        (PHOTO, 'image', 'jpeg', 'Firma correo.jpg', True),
+        (PHOTO, 'image', 'png', 'logo-empresa.png', True),
+        (PHOTO, 'image', 'jpeg', 'signature page.jpg', False),
+        (PHOTO, 'image', 'jpeg', 'firma contrato.jpg', False),
+        (PHOTO * 10, 'image', 'jpeg', 'signature.jpg', False)]))
+    check('a big signature image is not filed, a signed page is',
+          [a.filename for a in m.attachments] == ['signature page.jpg', 'firma contrato.jpg', 'signature.jpg'],
+          str([a.filename for a in m.attachments]))
+
     # A file name cannot reach outside where it is written.
     m = mi.parse(message('mora@example.net', INTAKE,
                          parts=[(PDF, 'application', 'pdf', '../../etc/x.pdf', False)]))

@@ -60,6 +60,15 @@ DOCUMENT_TYPES = {
 # Smaller than this, an image is a logo, a signature or a tracking pixel. A
 # photo of a receipt from a phone is hundreds of kilobytes.
 MIN_IMAGE_BYTES = 30_000
+# A signature or a letterhead made for print is far bigger than that, so an
+# image that says what it is in its name is left out too. Only up to a size: a
+# phone photo is megabytes, whatever somebody called it. A signed page or a
+# contract is a document, and its name says so.
+MAX_SIGNATURE_BYTES = 1_000_000
+_SIGNATURE_NAME = re.compile(
+    r"^(?:e?mail[\s_-]*)?(?:signature|logo)(?![a-z])"
+    r"|^firma(?:[\s_-]*(?:mail|e-?mail|correo|\d+))*\.\w+$", re.I)
+_SIGNED_DOCUMENT = re.compile(r"page|contract|signed|document|form|p[aá]gina|contrato", re.I)
 MAX_ATTACHMENT_BYTES = 40_000_000
 # What the model is shown of a body. A newsletter is tens of thousands of
 # characters, and what decides a reminder is in the first screenful.
@@ -258,6 +267,11 @@ def html_to_text(markup: str) -> str:
     return html.unescape(markup)
 
 
+def _is_signature(filename: str, size: int) -> bool:
+    return (size <= MAX_SIGNATURE_BYTES and bool(_SIGNATURE_NAME.search(filename))
+            and not _SIGNED_DOCUMENT.search(filename))
+
+
 def _attachments(msg: EmailMessage) -> list[Attachment]:
     out = []
     for part in msg.walk():
@@ -270,7 +284,8 @@ def _attachments(msg: EmailMessage) -> list[Attachment]:
         data = part.get_payload(decode=True) or b""
         if not data or len(data) > MAX_ATTACHMENT_BYTES:
             continue
-        if ctype.startswith("image/") and len(data) < MIN_IMAGE_BYTES:
+        if ctype.startswith("image/") and (
+                len(data) < MIN_IMAGE_BYTES or _is_signature(filename, len(data))):
             continue
         out.append(Attachment(_safe_name(filename), ctype, data))
     return out

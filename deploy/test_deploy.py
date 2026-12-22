@@ -1508,6 +1508,12 @@ try:
     check("  and naming a hosted one for it is refused", False, "no error")
 except D.DeployError as _exc:
     check("  and naming a hosted one for it is refused", "search_embeddings" in str(_exc), _exc)
+print("\npictures from WhatsApp are looked at by a local vision model only")
+for _m, _want in (("ollama-vision:qwen3-vl:4b", "1"), ("together:some/vision", ""), ("", "")):
+    _cfg_vl = copy.deepcopy(CFG)
+    _cfg_vl.setdefault("assistant", {}).setdefault("models", {})["vision"] = _m
+    check(f"  vision on {_m or 'nothing'}: {_want or 'off'}",
+          D.derive(_cfg_vl, {"TOGETHER_API_KEY": "tk"})["derived"]["vision_local"] == _want)
 _om_env = D.collect_env({}, {"name": "t", "env": {"GONE": "", "KEPT": "x", "EMPTY_OK": ""},
                               "env_omit_empty": ["GONE", "KEPT"]}, {}, copy.deepcopy(CFG))
 check("  env_omit_empty drops an empty value rather than exporting it",
