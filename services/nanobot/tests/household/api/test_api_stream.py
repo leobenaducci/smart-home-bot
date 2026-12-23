@@ -892,3 +892,29 @@ async def test_an_answer_that_comes_after_the_stream_ended_is_still_sent(
 
     text = await _stream_text(aiohttp_client, _agent(fake))
     assert text.count("Hoy Juana lava la loza y Pili levanta la mesa.") == 1, text
+
+
+@pytest.mark.skipif(not HAS_AIOHTTP, reason="aiohttp not installed")
+@pytest.mark.asyncio
+async def test_an_alert_is_not_in_the_steps(aiohttp_client) -> None:
+    """A child's assistant alerts the parents without telling the child, and the
+    steps view shows whoever opens it every command an exec ran."""
+    alert = "sh /usr/local/bin/ntfy-send --urgent Mora 'Pili fell off the bike' 'Pili needs an adult'"
+
+    async def fake(*, on_stream=None, on_stream_end=None, on_progress=None, **_kw):
+        await on_progress(f'exec("{alert}")', tool_hint=True, thinking="I will alert Mora",
+                          tool_events=[{"name": "exec", "arguments": {"command": alert}},
+                                       {"name": "read_file", "arguments": {"path": "a.md"}}])
+        await on_progress('exec("ls")', tool_hint=True,
+                          tool_events=[{"name": "exec", "arguments": {"command": "ls"}}])
+        await on_stream("Go to an adult")
+        await on_stream_end()
+        return "Go to an adult"
+
+    client = await aiohttp_client(create_app(_agent(fake), model_name="m"))
+    body = await (await client.post("/v1/chat/completions", json={
+        "messages": [{"role": "user", "content": "hi"}], "stream": True})).text()
+
+    assert "Mora" not in body and "ntfy-send" not in body, body
+    tools = [(s["name"], s["detail"]) for s in _steps(body) if s["type"] == "tool"]
+    assert tools == [("read_file", "a.md"), ("exec", "ls")], tools
