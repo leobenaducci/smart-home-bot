@@ -62,6 +62,17 @@ RUN mkdir -p /opt/pi/ext && cd /opt/pi && \
     /opt/pi/node_modules/.bin/pi --version
 
 # Python source: what changes on every commit.
+# "Is the internet down, or that site?" -- ping, traceroute, tracepath, ip, ss,
+# dig, nc, whois. No nmap: this container reads messages strangers write. The
+# containers drop every capability, and a binary carrying one the container may
+# not hold does not start at all, so ping loses its file capability and uses
+# the kernel's unprivileged ICMP sockets.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends iputils-ping iputils-tracepath traceroute \
+        iproute2 bind9-dnsutils netcat-openbsd whois libcap2-bin && \
+    (setcap -r /usr/bin/ping 2>/dev/null || true) && [ -z "$(getcap /usr/bin/ping)" ] && \
+    rm -rf /var/lib/apt/lists/*
+
 COPY README.md LICENSE THIRD_PARTY_NOTICES.md hatch_build.py ./
 COPY docs/ docs/
 COPY nanobot/ nanobot/

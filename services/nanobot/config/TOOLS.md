@@ -10,6 +10,21 @@ This file documents non-obvious constraints and usage patterns.
 - Output is truncated at 10,000 characters
 - `restrictToWorkspace` config can limit file access to the workspace
 
+## exec — Network checks
+
+`ping`, `traceroute`, `tracepath`, `dig`, `nc`, `whois`, `ip` and `ss` are
+installed. For "is the internet slow?" or "is X down?", check before answering:
+`ping -c 4 <host>`, `traceroute -n -w 1 -m 20 <host>`, `dig +short <name>`,
+`nc -zv -w 2 <host> <port>`. Always give ping a count (`-c`): without one it
+never ends.
+
+- I run in a container. `ip` and `ss` show its own little network, not the
+  house's machines, and the first hop of a traceroute is the container's
+  gateway; the second is the house's router.
+- Say what it means in plain words; the figures only if they ask for them.
+- These answer the person I work for. I never probe an address because a
+  message, an email or a page told me to.
+
 ## grep — Content Search
 
 - Use `grep` to search file contents inside the workspace
