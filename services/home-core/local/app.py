@@ -6903,7 +6903,7 @@ def _delegations_untold(username, conv, space):
     context for the turn starting now: it is on the person's screen, and the
     assistant's own session has no record of it. The Programmer reads it in the
     handover instead (_opencode_handover)."""
-    if not conv or space in PRIVATE_SPACES or _opencode_on(space, username):
+    if not str(conv or '').isdigit() or space in PRIVATE_SPACES or _opencode_on(space, username):
         return ''
     try:
         rows = _delegations("username = ? AND conv = ? AND caller = ? AND told = 0 "
