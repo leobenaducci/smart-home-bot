@@ -1647,7 +1647,7 @@ services:
           # backup API, never as a file copy.
           - { path: "{paths.state}/home-studio/data", mount: /data, env: STUDIO_DATA_DIR,
               sqlite_backup: true }
-          # WanGP's checkpoints, ~52 GB for video, pictures and songs, and
+          # WanGP's checkpoints, ~100 GB for video, pictures and songs, and
           # downloaded again on demand -- the same trade audio-cpp's make.
           - { path: "{paths.state}/home-studio/models", mount: /opt/wangp/ckpts,
               env: STUDIO_MODELS_DIR, backup: skip }

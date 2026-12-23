@@ -2626,8 +2626,9 @@ def append_user_history(username, msg, day=None, space=None):
         msg = {**msg, 'ts': ts}
         # A held WhatsApp reply is filed once, by _wa_draft_hold, and its buttons
         # are on this copy: never taken for a repeat of an earlier one.
-        # A commission's result is filed once too, and two may end in the same words.
-        key = '' if msg.get('wa_draft') or msg.get('ev') == 'ev-dlg' else _dedup_key(msg.get('text'))
+        # A commission's result and a finished picture are filed once too, and
+        # two may end in the same words.
+        key = '' if msg.get('wa_draft') or msg.get('ev') in ('ev-dlg', 'ev-studio') else _dedup_key(msg.get('text'))
         for prev in reversed(msgs[-10:]):
             if (prev.get('role') == msg.get('role')
                     and key and _dedup_key(prev.get('text')) == key
@@ -6624,6 +6625,11 @@ def init_delegations_db():
                 error TEXT NOT NULL DEFAULT '',
                 told INTEGER NOT NULL DEFAULT 0    -- the profession that asked has had the result
             );
+            -- Pictures the Studio is still drawing for somebody who asked in a
+            -- chat, and the conversation each goes back to.
+            CREATE TABLE IF NOT EXISTS studio_replies (
+                job TEXT PRIMARY KEY, username TEXT NOT NULL, day TEXT NOT NULL,
+                conv INTEGER NOT NULL, space TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS idx_delegations_user ON delegations(username, created DESC);
         """)
         conn.commit()
@@ -18358,6 +18364,7 @@ LOGIN_KEYED_TABLES = (
     ('menu.db', 'menu_rules', 'added_by'),
     # Work one profession asked another for, on this person's behalf.
     ('bgtasks.db', 'delegations', 'username'),
+    ('bgtasks.db', 'studio_replies', 'username'),
     # The phone's calendars: whose phone sent them.
     ('calendar.db', 'cal_events', 'username'),
     ('calendar.db', 'cal_sync', 'username'),
@@ -29711,7 +29718,7 @@ STUDIO_UI_KEYS = (
     'rec_desc_copy', 'rec_desc_copied', 'rec_desc_failed',
     'lyrics_ph', 'style', 'style_ph', 'inst_ph', 'seconds', 'bpm', 'voice_sample',
     'voice_sample_help', 'voice_text', 'voice_text_ph', 'add_image', 'image_prompt',
-    'image_prompt_ph', 'size', 'size_square', 'size_wide', 'size_tall', 'upload', 'upload_ref',
+    'image_prompt_ph', 'quality', 'quality_quick', 'quality_high', 'size', 'size_square', 'size_wide', 'size_tall', 'upload', 'upload_ref',
     'upload_voice', 'uploading', 'no_files', 'queue', 'card_free', 'card_busy', 'card_paused', 'card_paused_update', 'card_paused_programmer', 'card_paused_bench', 'card_taken', 'card_paused_after', 'card_lent', 'card_lent_over', 'card_reserved_next', 'rec_retry',
     'pause_after', 'pause_now', 'pause_stop_running', 'pause_now_about', 'pause_now_confirm',
     'rec_pc', 'rec_apart', 'rec_pc_none', 'rec_track_failed', 'cam_off', 'cam_tl', 'cam_tr', 'cam_bl', 'cam_br',
@@ -29842,6 +29849,68 @@ def studio_practice():
     return render_template('studio_practice.html', strings=strings, title=title, project=pid, cfg=cfg)
 
 
+def _studio_picture_remember(username, job, origin):
+    """The conversation a picture still being drawn goes back to: the one the
+    assistant's session key names, or, for work done on commission, the one
+    that commissioned it. None to remember: the Studio's own notice says it."""
+    bits = ('homeweb:' + origin.split('homeweb:', 1)[1]).split(':') if 'homeweb:' in origin else []
+    if len(bits) < 4 or bits[1] != username:
+        return False
+    conv, space = _chat_id_conv(bits)
+    day = _valid_day(bits[2])
+    if not conv and bits[3].startswith(f'{DELEGATE_SCOPE}-'):
+        rows = _delegations("username = ? AND status = 'running'", (username,), limit=1)
+        if rows:
+            conv, space, day = rows[0]['conv'], rows[0]['caller'] or None, rows[0]['day']
+    if not conv:
+        return False
+    conn = _bgtask_conn()
+    try:
+        conn.execute('DELETE FROM studio_replies WHERE created < ?', (int(time.time()) - 7 * 86400,))
+        conn.execute('INSERT OR REPLACE INTO studio_replies (job, username, day, conv, space, created) '
+                     'VALUES (?,?,?,?,?,?)', (job, username, day, int(conv), space or '', int(time.time())))
+        conn.commit()
+    finally:
+        conn.close()
+    return True
+
+
+def _studio_picture_deliver(login, job, project, told):
+    """A picture asked for in a chat, put there when it is done -- or why not."""
+    conn = _bgtask_conn()
+    try:
+        row = conn.execute('SELECT day, conv, space FROM studio_replies WHERE job = ? AND username = ?',
+                           (job, login)).fetchone()
+        conn.execute('DELETE FROM studio_replies WHERE job = ? AND username = ?', (job, login))
+        conn.commit()
+    except sqlite3.Error as e:
+        app.logger.warning('studio: could not tell where a picture goes: %s', e)
+        return False
+    finally:
+        conn.close()
+    if not row:
+        return False
+    rel = next((f for f in told.get('files') or [] if re.fullmatch(r'[\w./-]+\.(png|jpe?g|webp)', str(f), re.I)
+                and '..' not in f), None)
+    done = bool(told.get('ok') and rel and project)
+    title = re.sub(r'[\[\]()<>\n]', ' ', str(told.get('title') or '')).strip()[:80]
+    head = t_for(login, 'studio.picture_ready' if done else 'studio.picture_failed')
+    text = (f'🖼️ **{head}**\n\n![{title}](/studio/api/projects/{project}/file/{rel})' if done
+            else f"⚠️ **{head}**\n\n{str(told.get('text') or title)[:300]}")
+    conv, space = row[1], row[2] or None
+    day = _conversation_day(login, _tasks_today().isoformat(), conv, space)
+    entry = {'role': 'bot', 'text': text, 'ts': int(time.time() * 1000), 'conv': conv, 'ev': 'ev-studio'}
+    project_of = _conversation_project(login, conv) if space in PROJECT_SPACES else None
+    if project_of:
+        entry['project'] = project_of
+    if append_user_history(login, entry, day, space) and not _user_watching(login):
+        topic = _ntfy_topic(login)
+        if topic:
+            send_ntfy(topic, title or head, title=head, tags='frame_with_picture' if done else 'warning',
+                      click=chat_link(date=day, space=space, conv=conv))
+    return True
+
+
 @app.route('/studio/api/notify', methods=['POST'])
 def studio_notify():
     """The studio says a job finished. Its own secret, no session: it is a
@@ -29854,6 +29923,8 @@ def studio_notify():
     if not find_user(login):
         return jsonify(ok=False), 404
     project = re.sub(r'[^a-z0-9]', '', str(d.get('project') or ''))[:32]
+    if d.get('job') and _studio_picture_deliver(login, str(d['job']), project, d):
+        return jsonify(ok=True)
     if d.get('ok') and d.get('job'):
         threading.Thread(target=_wa_studio_deliver, daemon=True,
                          args=(login, str(d['job']), project, d.get('files') or [],
@@ -31698,19 +31769,29 @@ def studio_describe():
 @api_login_required
 def studio_images():
     """The assistant's drawing skill, pointed at the house's Studio
-    (`studio:z_image` on an image slot): forwarded as the member it serves, so
-    the picture lands in their default project and waits in the one queue.
-    The Studio answers within ~4 minutes -- the picture, or "queued"."""
+    (`studio:<model>` on an image slot): forwarded as the member it serves, so
+    the picture lands in their default project and waits in the one queue. The
+    Studio answers with the picture, or "queued" -- always, for a high-quality
+    one -- and then it goes to the conversation that asked when it is done."""
     if not _studio_configured():
         return jsonify(error=t('studio.not_configured')), 503
     if not _studio_reachable():
         abort(404)
+    body = request.get_json(silent=True) or {}
+    origin = str(body.pop('origin', '') or '')[:200]
     try:
         r = requests.post(f'{STUDIO_URL}/v1/images/generations', headers=_studio_headers(session['user']),
-                          json=request.get_json(silent=True) or {}, timeout=(5, 270))
+                          json=body, timeout=(5, 290))
     except requests.RequestException as exc:
         app.logger.warning('studio: drawing failed: %s', exc)
         return jsonify(error=t('studio.unreachable')), 502
+    if r.status_code == 202 and origin:
+        try:
+            told = r.json()
+            told['comes_to_chat'] = _studio_picture_remember(session['user'], str(told.get('id') or ''), origin)
+            return jsonify(told), 202
+        except (ValueError, sqlite3.Error) as exc:
+            app.logger.warning('studio: could not remember who asked for a picture: %s', exc)
     return Response(r.content, status=r.status_code, content_type=r.headers.get('Content-Type', 'application/json'))
 
 

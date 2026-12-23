@@ -65,8 +65,8 @@ EDITABLE = {
     # `seed`: the same picture again from the same words; -1 (or none) draws
     # a new one each time. `refs`: pictures of this project's own uploads it
     # is drawn from (FLUX.2 klein, recipes.MAX_SHOT_REFS of them) -- a street
-    # photo for a frontal facade; none is Z-Image from the words alone.
-    "images": ("prompt", "size", "chosen", "title", "seed", "refs"),
+    # photo for a frontal facade; none is a picture from the words alone.
+    "images": ("prompt", "size", "chosen", "title", "seed", "refs", "backdrop", "quality"),
 }
 TRASH_DAYS = 14
 # Where an item taken out of the timeline keeps its full record -- versions
@@ -1037,13 +1037,15 @@ def _clean(key: str, value: Any, item: dict) -> Any:
             return max(1.0, min(600.0, round(float(value), 4)))
         except (TypeError, ValueError):
             return item.get("seconds", 5.0)
+    if key == "quality":
+        return value if value in ("normal", "high") else "normal"
     if key == "chosen":
         n = len(item.get("takes") or [])
         return value if isinstance(value, int) and -1 <= value < n else item.get("chosen", -1)
     if key == "board":
         n = len(item.get("boards") or [])
         return value if isinstance(value, int) and -1 <= value < n else item.get("board", -1)
-    if key in ("continuity", "exact", "alone"):
+    if key in ("continuity", "exact", "alone", "backdrop"):
         return bool(value)
     if key == "start":
         try:

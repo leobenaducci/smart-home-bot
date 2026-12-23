@@ -29,6 +29,8 @@ ACTIVE = ("queued", "running")
 DEFAULT_SECONDS = {"image": 60, "song": 330, "instrumental": 300, "voice": 90,
                    "video_shot": 1800, "edit": 1800, "analyze": 60, "repaint": 120, "board": 60, "portrait": 60,
                    "score": 120, "eyes": 40}
+# Measured 2026-12-23 (docs/home-studio.md), until this house has its own.
+MODEL_SECONDS = {"minimax_h3_image_pruned": 210, "flux3_klein": 45}
 # Kinds whose time grows with the seconds they make: estimated per second of
 # video, so a 20-second shot is not promised in the time of a 5-second one --
 # a music video queues dozens of them.
@@ -236,14 +238,17 @@ class Store:
         return None
 
     # -- estimates ----------------------------------------------------------
-    def seconds_for(self, kind: str) -> float:
-        """The median of what this kind took here lately, else the default."""
+    def seconds_for(self, kind: str, model: str = "") -> float:
+        """The median of what this kind took here lately, on *model* when it is
+        given -- a quick picture and a high-quality one are minutes apart --
+        else the default."""
         with self._conn() as c:
             rows = [r[0] for r in c.execute(
                 "SELECT finished - started FROM jobs WHERE kind=? AND state='done' "
-                "AND started IS NOT NULL ORDER BY finished DESC LIMIT 15", (kind,))]
+                "AND started IS NOT NULL" + (" AND model=?" if model else "") +
+                " ORDER BY finished DESC LIMIT 15", (kind, *([model] if model else [])))]
         if not rows:
-            return float(DEFAULT_SECONDS.get(kind, 300))
+            return float(MODEL_SECONDS.get(model) or DEFAULT_SECONDS.get(kind, 300))
         rows.sort()
         return float(rows[len(rows) // 2])
 
@@ -274,7 +279,7 @@ class Store:
             except (TypeError, ValueError):
                 secs = 5.0
             return self.rate(job["kind"]) * max(1.0, secs)
-        return self.seconds_for(job["kind"])
+        return self.seconds_for(job["kind"], job.get("model") or "")
 
     def schedule(self, loaded_model: str = "") -> list[dict]:
         """The order with a start estimate for each job, from now."""

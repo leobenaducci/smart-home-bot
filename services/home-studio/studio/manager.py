@@ -756,7 +756,7 @@ class Manager:
             dest_root = self.projects.dir(owner, pid)
         take_dir = dest_root / "takes" / (job["target"] or job["id"])
         take_dir.mkdir(parents=True, exist_ok=True)
-        rel_files, take = [], {"job": job["id"], "kind": job["kind"]}
+        rel_files, take = [], {"job": job["id"], "kind": job["kind"], "model": job["model"]}
         # A song's version remembers the words it was sung with: a retouch can
         # change them, and the version kept should not say otherwise.
         if job["kind"] in ("song", "repaint") and job["params"].get("lyrics") is not None:

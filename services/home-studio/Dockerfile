@@ -19,8 +19,10 @@ ENV PATH=/opt/venv/bin:$PATH VIRTUAL_ENV=/opt/venv
 RUN uv pip install torch==2.10.0 torchvision==0.25.0 torchaudio==2.10.0 \
         --index-url https://download.pytorch.org/whl/cu130
 # WanGP at the commit the prototype measured. Bump deliberately and measure
-# again: its model defaults and settings move between releases.
-ARG WANGP_REF=91301f0e
+# again: its model defaults and settings move between releases. This one reads
+# part of a model from disk at every step, so the checkpoints belong on an SSD
+# (docs/home-studio.md, "Where the checkpoints live").
+ARG WANGP_REF=57dacc4
 RUN git clone https://github.com/deepbeepmeep/Wan2GP.git /opt/wangp && \
     git -C /opt/wangp checkout -q ${WANGP_REF} && rm -rf /opt/wangp/.git
 # Its requirements must not move torch: on 2026-11-25 a rebuild without cache

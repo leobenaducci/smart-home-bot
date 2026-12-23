@@ -230,6 +230,7 @@ class TestTheHouseStudio:
         def fake(req, timeout=None, context=None):
             seen["headers"] = {k.lower(): v for k, v in req.header_items()}
             seen["context"] = context
+            seen["body"] = json.loads(req.data)
             return R(payload)
         monkeypatch.setattr(fi.urllib.request, "urlopen", fake)
         return seen
@@ -249,6 +250,17 @@ class TestTheHouseStudio:
         out = fi.draw({"prompt": "a boat"})
         assert out["queued"] is True and "file" not in out
         assert out["starts_in_minutes"] == 15 and "NO" in out["message"]
+
+    def test_high_quality_comes_to_the_conversation_later(self, monkeypatch):
+        monkeypatch.setenv("IMAGE_API_MODEL_HIGH", "minimax_h3_image_pruned")
+        monkeypatch.setenv("IMAGE_API_URL_HIGH", self.URL)
+        monkeypatch.setenv("NANOBOT_SESSION_KEY", "websocket:homeweb:999000111:2026-12-09:1797000000000")
+        seen = self._answer(monkeypatch, {"queued": True, "quality": "high", "starts_in": 60, "takes": 210,
+                                          "comes_to_chat": True})
+        out = fi.draw({"prompt": "a portrait", "quality": "high"})
+        assert (seen["body"]["model"], seen["body"]["quality"]) == ("minimax_h3_image_pruned", "high")
+        assert seen["body"]["origin"].endswith(":1797000000000")
+        assert out["queued"] and out["ready_in_minutes"] == 4 and out["comes_to_chat"] and "NO" in out["message"]
 
     def test_the_room_assistant_has_no_person_to_draw_for(self, monkeypatch):
         monkeypatch.delenv("HOMECORE_USER_ID")

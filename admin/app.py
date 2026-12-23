@@ -3339,7 +3339,11 @@ def _t_or(key: str, fallback: str, **params) -> str:
 
 # An image slot pointed at the house's Studio
 # (the deployer turns it into the Studio's door behind the portal).
-STUDIO_IMAGE_MODEL = "studio:z_image"
+STUDIO_IMAGE_MODELS = {"studio:flux3_klein": "FLUX 3 Klein",
+                       "studio:minimax_h3_image_pruned": "MiniMax H3-Image"}
+# What both slots said while the Studio had one model for everything; the
+# deployer reads it as each slot's own (deploy.py STUDIO_IMAGE_SLOTS).
+STUDIO_IMAGE_WAS = {"image_normal": "studio:flux3_klein", "image_high": "studio:minimax_h3_image_pruned"}
 
 
 def refresh_catalogue(cfg: dict, recheck: bool = False) -> dict:
@@ -3790,12 +3794,14 @@ def models_page():
     # is on, and kept while a slot names it even if it is not, so a save of
     # this card can never quietly clear a slot that points there.
     studio_on = bool(((cfg.get("services") or {}).get("home-studio") or {}).get("enabled"))
-    if studio_on or STUDIO_IMAGE_MODEL in (chosen.get("image_normal"), chosen.get("image_high")):
-        image_choices = [{"id": STUDIO_IMAGE_MODEL, "name": "Z-Image Turbo", "provider": "studio"}]
+    slot_now = {key: STUDIO_IMAGE_WAS[key] if chosen.get(key) == "studio:z_image" else chosen.get(key, "")
+                for key in STUDIO_IMAGE_WAS}
+    if studio_on or any(v in STUDIO_IMAGE_MODELS for v in slot_now.values()):
+        image_choices = [{"id": i, "name": n, "provider": "studio"} for i, n in STUDIO_IMAGE_MODELS.items()]
     image_slots = [{"key": key,
                     "label": _t_or(f"admin.models.slot_{key}", spec["label"]),
                     "why": _t_or(f"admin.models.slot_{key}_why", spec["why"]),
-                    "current": chosen.get(key, "")}
+                    "current": slot_now.get(key, chosen.get(key, ""))}
                    for key, spec in model_catalogue.IMAGE_SLOTS.items()]
     # Which role a sub-agent follows when it names none of its own. Read from
     # the deployer, which is the thing that actually does the inheriting --

@@ -5506,6 +5506,9 @@ def allow_env_keys(config_json: str, keys: list[str]) -> str:
 # agree, and `admin/test_models.py` existed to catch them drifting apart.
 
 
+STUDIO_IMAGE_SLOTS = {"image_normal": "studio:flux3_klein", "image_high": "studio:minimax_h3_image_pruned"}
+
+
 def image_model_env(cfg: dict) -> dict:
     """What the drawing skills read, from the two image roles in the config.
 
@@ -5532,6 +5535,9 @@ def image_model_env(cfg: dict) -> dict:
         portal = str((cfg.get("dns") or {}).get("portal") or "").strip()
         if not value.startswith("studio:") or not (studio_url(cfg) and portal):
             continue
+        # The Studio drew everything on Z-Image until December 2026; a slot that
+        # still says so means "the Studio", at that slot's quality.
+        value = STUDIO_IMAGE_SLOTS[role] if value == "studio:z_image" else value
         env[prefixed] = value
         # `studio:<model>`: the house's own Studio draws it, through the one
         # queue on its card (docs/home-studio.md). Reached through the portal,

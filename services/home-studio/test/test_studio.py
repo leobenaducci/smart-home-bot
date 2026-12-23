@@ -61,16 +61,27 @@ check("  a shot's video carries the film's look, the same words as its frame",
       s["prompt"].count("Visual style: pastel watercolour.") == 1
       and "Visual style" not in recipes.settings_for("video_shot", {"prompt": "a cat walks"})["prompt"], s["prompt"])
 s = recipes.settings_for("board", {"prompt": "x", "size": "1344x768", "with_refs": True, "image_refs": ["/a.png", "/b.png"]})
-check("  a picture drawn from reference pictures is FLUX.2 klein's, the pictures as people/objects (I)",
-      s["model_type"] == recipes.REF_IMAGE_MODEL == "flux2_klein_4b" and s["video_prompt_type"] == "I"
-      and s["image_refs"] == ["/a.png", "/b.png"], s)
+Q, H = recipes.QUICK_IMAGE_MODEL, recipes.HIGH_IMAGE_MODEL
+check("  a picture drawn from reference pictures takes them as people/objects (I), on the same model",
+      s["model_type"] == Q == "flux3_klein" and s["video_prompt_type"] == "I"
+      and s["image_refs"] == ["/a.png", "/b.png"] and s["resolution"] == "1344x768", s)
 s = recipes.settings_for("board", {"prompt": "x", "with_refs": True, "image_refs": []})
 check("  with its pictures gone since, the same model from the words alone",
-      s["model_type"] == recipes.REF_IMAGE_MODEL and "image_refs" not in s and s["video_prompt_type"] == "", s)
+      s["model_type"] == Q and "image_refs" not in s and s["video_prompt_type"] == "", s)
+s = recipes.settings_for("image", {"prompt": "x", "size": "1344x768", "quality": "high"})
+check("  high quality is H3-Image, at twice each side, on the small text encoder",
+      s["model_type"] == H == "minimax_h3_image_pruned" and s["resolution"] == "2688x1536"
+      and s["config"] == recipes.H3_CONFIG, s)
+s = recipes.settings_for("image", {"prompt": "image 1 is Bruma; images 2 and 3 show the style", "quality": "high",
+                                   "with_refs": True, "image_refs": ["/a", "/b", "/c"]})
+check("  which calls its references by their own name",
+      s["prompt"] == "<Picture 1> is Bruma; <Picture 2> and <Picture 3> show the style", s["prompt"])
+check("  a page's background has a model of its own, whatever the quality",
+      {recipes.settings_for("image", {"prompt": "x", "backdrop": True, "quality": q})["model_type"]
+       for q in ("normal", "high")} == {recipes.BACKDROP_MODEL})
 check("  and the job is filed under the model it will run on",
-      recipes.model_for("board", {"with_refs": True}) == recipes.REF_IMAGE_MODEL
-      and recipes.model_for("board", {}) == recipes.IMAGE_MODEL and recipes.model_for("video_shot", {"with_refs": True})
-      == recipes.VIDEO_MODEL)
+      [recipes.model_for(k, p) for k, p in (("board", {"with_refs": True}), ("portrait", {}), ("image", {"quality": "high"}),
+                                            ("video_shot", {"quality": "high"}))] == [Q, Q, H, recipes.VIDEO_MODEL])
 s = recipes.settings_for("song", {"lyrics": "[Verse]\nla la", "style": "pop", "seconds": 60})
 check("  a song: lyrics are the prompt, style the caption, Spanish by default",
       s["prompt"].startswith("[Verse]") and s["alt_prompt"] == "pop" and s["custom_settings"]["language"] == "es", s)
@@ -285,7 +296,7 @@ class FakeWorker:
             subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x96:rate=24",
                             "-f", "lavfi", "-i", "sine=frequency=440", "-t", "1", "-shortest", "-pix_fmt", "yuv420p", str(f)],
                            check=True)
-        elif mt == recipes.IMAGE_MODEL:
+        elif mt in (Q, H, recipes.BACKDROP_MODEL):
             f = out / "pic.png"
             subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=64x64",
                             "-frames:v", "1", str(f)], check=True)
@@ -811,7 +822,7 @@ else:
                                               {"prompt": "la moto salta", "seconds": 5, "continuity": False}],
                                     "settings": {"look": "película de los 80, neón"}})
     sdoc = projects.load(JUANA, sb["id"])
-    jb = store2.add(owner=JUANA, owner_name="Juana", kind="board", model=recipes.IMAGE_MODEL,
+    jb = store2.add(owner=JUANA, owner_name="Juana", kind="board", model=Q,
                     params={"prompt": "película de los 80. Film still: un pelícano", "size": "1344x768",
                             "shot_prompt": "la moto salta"},
                     project=sb["id"], target=sdoc["shots"][1]["id"])
@@ -839,7 +850,7 @@ else:
     with fake._lock:
         fake._out.append({"kind": "ready"})
         fake._lock.notify_all()
-    jp = store2.add(owner=JUANA, owner_name="Juana", kind="portrait", model=recipes.IMAGE_MODEL,
+    jp = store2.add(owner=JUANA, owner_name="Juana", kind="portrait", model=Q,
                     params={"prompt": "portrait", "size": "832x1216"}, project=sb["id"], target=pel["id"])
     mgr.wake()
     deadline = time.time() + 60
@@ -907,7 +918,7 @@ else:
 
     print("\nsomebody else on the card: a job waits instead of failing")
     mgr.card_used = lambda: 10692
-    jw = store2.add(owner=JUANA, owner_name="Juana", kind="image", model=recipes.IMAGE_MODEL,
+    jw = store2.add(owner=JUANA, owner_name="Juana", kind="image", model=Q,
                     params={"prompt": "un faro", "size": "1024x1024"})
     mgr.wake()
     time.sleep(2)
@@ -948,7 +959,7 @@ else:
                    notify=notified.append, worker_factory=lambda: slow)
     mgr3.card_used = lambda: 0
     mgr3.start()
-    jl = store2.add(owner=JUANA, owner_name="Juana", kind="image", model=recipes.IMAGE_MODEL,
+    jl = store2.add(owner=JUANA, owner_name="Juana", kind="image", model=Q,
                     params={"prompt": "una tormenta", "size": "1024x1024"})
     mgr3.wake()
     deadline = time.time() + 15
@@ -977,7 +988,7 @@ else:
                    notify=notified.append, worker_factory=lambda: slow2)
     mgr4.card_used = lambda: 0
     mgr4.start()
-    jr = store2.add(owner=JUANA, owner_name="Juana", kind="image", model=recipes.IMAGE_MODEL,
+    jr = store2.add(owner=JUANA, owner_name="Juana", kind="image", model=Q,
                     params={"prompt": "un barco", "size": "1024x1024"})
     mgr4.wake()
     deadline = time.time() + 15
@@ -998,7 +1009,7 @@ else:
           mgr4.worker is None and (mgr4.gpu.granted() or {}).get("id") == res["id"], mgr4.status())
     check("  and the page can say who has the card", (mgr4.status()["lent"] or {}).get("holder") == "Programmer",
           mgr4.status())
-    jn = store2.add(owner=JUANA, owner_name="Juana", kind="image", model=recipes.IMAGE_MODEL,
+    jn = store2.add(owner=JUANA, owner_name="Juana", kind="image", model=Q,
                     params={"prompt": "un puerto", "size": "1024x1024"})
     mgr4.wake()
     time.sleep(1.5)
@@ -1275,13 +1286,13 @@ reffed = c.post(f"/api/projects/{spid}/items", json={"section": "images", "gener
     {"prompt": "outside", "refs": ["../../999000333/x/uploads/a.png", "/etc/passwd"]}]}, headers=st).json()
 rj = {j["target"]: j for j in A.store.active() if j["project"] == spid}
 one, three, out_ = (rj[i] for i in reffed["items"])
-check("  an image item with an upload of its own is drawn from it, on klein",
-      one["model"] == recipes.REF_IMAGE_MODEL and one["params"]["ref_shot"] == [street]
+check("  an image item with an upload of its own is drawn from it",
+      one["model"] == Q and one["params"]["ref_shot"] == [street]
       and one["params"]["ref_chars"] == [] and one["params"]["ref_files"] == [], one["params"])
 check("  two at most", len(three["params"]["ref_shot"]) == recipes.MAX_SHOT_REFS and len(ups) == 3,
       (three["params"], ups))
-check("  and a path that is not an upload of its own is no reference: Z-Image from the words",
-      out_["model"] == recipes.IMAGE_MODEL and not out_["params"].get("with_refs"), out_["params"])
+check("  and a path that is not an upload of its own is no reference: drawn from the words",
+      out_["model"] == Q and not out_["params"].get("with_refs"), out_["params"])
 files_, said_ = A.manager._refs(A.SERVICE_LOGIN, spid, one["params"], "image")
 check("  the file is found under its own project, and the prompt says what it is",
       len(files_) == 1 and files_[0].endswith(street.split("/")[-1]) and "this picture's reference" in said_,
@@ -1634,7 +1645,7 @@ c.put(f"/api/projects/{rfp['id']}", json={"settings": {"look": "3D cartoon"}, "s
 r = c.post(f"/api/projects/{rfp['id']}/storyboard", json={}, headers=h(JUANA, "Juana")).json()
 fj = A.store.get(r["queued"][0]["id"])
 check("  a frame with a cast member who has a picture, or style pictures, is drawn from them, on klein",
-      fj["model"] == recipes.REF_IMAGE_MODEL and fj["params"]["ref_chars"] == [bru["id"]]
+      fj["model"] == Q and fj["params"]["ref_chars"] == [bru["id"]]
       and fj["params"]["ref_files"] == [ups[1]["file"], ups[2]["file"]], fj)
 rp_ = A.manager._resolve(fj)
 check("  when it runs: the character's picture first, then the style ones, as files",
@@ -1683,7 +1694,7 @@ check("  a look keeps the picture it was written from until somebody changes the
 pj_ = c.post(f"/api/projects/{rfp['id']}/characters/{bru['id']}/portrait", headers=h(JUANA, "Juana")).json()
 pjob = A.store.get(pj_["queued"][0]["id"])
 check("  a portrait is drawn from the character's own picture, in the film's style",
-      pjob["model"] == recipes.REF_IMAGE_MODEL and pjob["params"]["ref_chars"] == [bru["id"]], pjob)
+      pjob["model"] == Q and pjob["params"]["ref_chars"] == [bru["id"]], pjob)
 A.manager.cancel(pjob["id"])
 noface = c.post(f"/api/projects/{rfp['id']}/characters", json={"name": "Nadie"}, headers=h(JUANA, "Juana")).json()
 c.post(f"/api/projects/{rfp['id']}/characters/{noface['id']}/upload", files={"file": ("n.jpg", pic.read_bytes())},
@@ -2277,6 +2288,14 @@ check("  the drawing door queues in the default project and says so when the car
 imgs = c.get(f"/api/projects/{d1['id']}", headers=h(JUANA, "Juana")).json()["images"]
 check("  at the size nearest the one asked for", imgs[-1]["prompt"] == "a red boat" and imgs[-1]["size"] == "1344x768",
       imgs[-1])
+hq = c.post("/v1/images/generations", json={"prompt": "a portrait", "model": "minimax_h3_image_pruned"},
+            headers=h(JUANA, "Juana")).json()
+bg = c.post("/v1/images/generations", json={"prompt": "paper grain", "backdrop": True, "quality": "high"},
+            headers=h(JUANA, "Juana")).json()
+drawn = {j["title"]: j["model"] for j in A.store.active() if j["project"] == d1["id"]}
+check("  each on the model of what was asked for",
+      (drawn.get("a red boat"), drawn.get("a portrait"), drawn.get("paper grain")) == (Q, H, recipes.BACKDROP_MODEL), drawn)
+check("  a high-quality one says so, and how long it takes", hq["quality"] == "high" and hq["takes"] >= 200, hq)
 check("  and nobody else's default project is involved",
       c.get("/api/default-project", headers=h(TOMI, "Tomi")).json()["id"] != d1["id"])
 
