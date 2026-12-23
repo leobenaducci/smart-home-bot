@@ -916,6 +916,22 @@ def init_device_db():
             last_ip TEXT
         )
     ''')
+    # Wall displays (GET /display/<profile>): one row per physical device, so
+    # one lost panel is revoked without re-flashing the others. Only the hash
+    # of the token is kept; the token itself is shown once, at creation.
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS display_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            label TEXT NOT NULL,
+            profile TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            created_at INTEGER NOT NULL,
+            created_by TEXT NOT NULL,
+            last_seen INTEGER,
+            last_ip TEXT,
+            revoked_at INTEGER
+        )
+    ''')
     conn.commit()
     conn.close()
 
@@ -17285,8 +17301,12 @@ def _menu_week_label(start, end):
             f'{end.day} {MENU_MONTHS[end.month - 1]}')
 
 
-def _menu_render(week=None):
-    """The week's minuta as a 400x300 1-bit PIL image."""
+def _menu_week_data(week=None):
+    """The week's data, with no drawing: (start, end, days).
+
+    Every panel profile (the 400x300 e-ink above, the 800x480 `/display/crow7`
+    below) draws from this, so they cannot disagree about what is for dinner.
+    """
     week = _menu_valid_week(week)
     start = date.fromisoformat(week)
     end = start + timedelta(days=6)
@@ -17305,7 +17325,12 @@ def _menu_render(week=None):
         entry = _menu_json(r)
         if entry['day'] and entry['meal']:
             planned[(entry['day'], entry['meal'])] = entry
-    days = _menu_week_days(planned, start, today)
+    return start, end, _menu_week_days(planned, start, today)
+
+
+def _menu_render(week=None):
+    """The week's minuta as a 400x300 1-bit PIL image (profile `epd42`)."""
+    start, end, days = _menu_week_data(week)
 
     BLACK, WHITE = 0, 1
     img = Image.new('1', (MENU_W, MENU_H), WHITE)
@@ -17450,6 +17475,283 @@ def menu_api_render_png():
     """The same pixels as a PNG, so the layout can be iterated on in a browser
     tab instead of over a USB cable."""
     return _menu_response('png')
+
+
+# ---------------------------------------------------------------------------
+# Wall displays (GET /display/<profile>)
+# ---------------------------------------------------------------------------
+# A display fetches a finished PNG for its own panel: the week's lunch and
+# dinner plus the house's pending chores. Same contract as the e-ink minuta --
+# the ETag is a hash of the *pixels*, so nothing time-varying may be drawn --
+# but with real per-device credentials.
+#
+# * Data and drawing are separate. `_display_data()` says what is on the wall;
+#   each entry of DISPLAY_PROFILES says how one panel draws it. A new panel
+#   (the 400x300 1-bit `epd42` is the next) is a new renderer in that table and
+#   changes no query.
+# * LAN only, twice: the VPS proxy has no route for /display, and this view
+#   refuses anything `_at_home()`/`_is_local_request()` does not vouch for.
+#   Outside the LAN it answers 404, the same as a path that does not exist.
+# * One token per device in `X-Device-Token`, stored as a sha256 and revocable
+#   one at a time. It is bound to one profile.
+# * "Reminders" are the house's pending chores (tasks of every assignee). The
+#   assistants' personal reminders are not on the wall: they are somebody's own.
+DISPLAY_REMINDER_ROWS = 6
+DISPLAY_REMINDER_HORIZON_DAYS = 7
+DISPLAY_WEEKDAYS_ES = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom']
+DISPLAY_MEAL_LABELS_ES = {'lunch': 'Almuerzo', 'dinner': 'Cena'}
+
+
+def _display_when(due, time_start, today):
+    """"Atrasada", "Hoy 18:30", "Mañana", "Jue 24" -- no clock, so the text is
+    the same all day and the ETag only moves at midnight."""
+    d = date.fromisoformat(due)
+    if d < today:
+        return 'Atrasada'
+    if d == today:
+        label = 'Hoy'
+    elif d == today + timedelta(days=1):
+        label = 'Mañana'
+    else:
+        label = f'{DISPLAY_WEEKDAYS_ES[d.weekday()]} {d.day}'
+    return f'{label} {time_start}' if time_start else label
+
+
+def _display_reminders(today, limit=DISPLAY_REMINDER_ROWS):
+    """The house's pending chores: overdue first, then today, then the week."""
+    _materialize_tasks(today)
+    horizon = (today + timedelta(days=DISPLAY_REMINDER_HORIZON_DAYS)).isoformat()
+    conn = _tasks_conn()
+    try:
+        rows = conn.execute(
+            "SELECT title, time_start, due_date, assignee FROM tasks "
+            "WHERE status = 'pending' AND due_date <= ? "
+            "ORDER BY due_date, COALESCE(time_start, '99:99'), id LIMIT ?",
+            (horizon, limit * 4)).fetchall()
+    finally:
+        conn.close()
+    iso = today.isoformat()
+    # A daily chore left undone yesterday is back today: the copy due today is
+    # the one to do (same rule as the widget's `_upcoming_tasks`).
+    due_today = {(t, a) for t, _s, due, a in rows if due == iso}
+    out = []
+    for title, start, due, assignee in rows:
+        if due < iso and (title, assignee) in due_today:
+            continue
+        out.append({'title': title, 'when': _display_when(due, start, today),
+                    'overdue': due < iso, 'who': _tasks_display_name(assignee)})
+        if len(out) == limit:
+            break
+    return out
+
+
+def _display_data(week=None):
+    start, end, days = _menu_week_data(week)
+    return {'start': start, 'end': end, 'days': days,
+            'reminders': _display_reminders(_tasks_today())}
+
+
+def _display_render_crow7(data):
+    """800x480 for the Crow Panel's 7-colour e-paper, drawn in black, white and
+    one accent red (the palette's only colour a chore list needs)."""
+    W, H = 800, 480
+    INK, PAPER, RED = (0, 0, 0), (255, 255, 255), (200, 0, 0)
+    HEADER_H, COLHDR_H, PAD = 48, 30, 8
+    GRID_W, DAY_W = 530, 78
+    meal_w = (GRID_W - DAY_W) // len(MENU_MEALS)
+    row_h = (H - HEADER_H - COLHDR_H) // 7
+    top = HEADER_H + COLHDR_H
+
+    img = Image.new('RGB', (W, H), PAPER)
+    draw = ImageDraw.Draw(img)
+    f_title, f_week = _menu_font(26, bold=True), _menu_font(18)
+    f_hdr, f_day = _menu_font(16, bold=True), _menu_font(18, bold=True)
+    f_dish, f_small = _menu_font(18), _menu_font(14)
+
+    _menu_text(draw, (PAD, 0), 'MINUTA Y PENDIENTES', f_title, INK, HEADER_H)
+    wk = _menu_week_label(data['start'], data['end'])
+    _menu_text(draw, (W - PAD - draw.textlength(wk, font=f_week), 0), wk, f_week, INK, HEADER_H)
+    draw.line([(0, HEADER_H - 1), (W, HEADER_H - 1)], fill=INK, width=2)
+
+    col_x = [DAY_W + i * meal_w for i in range(len(MENU_MEALS))]
+    for x, (key, _l, _e) in zip(col_x, MENU_MEALS):
+        _menu_text(draw, (x + PAD, HEADER_H), DISPLAY_MEAL_LABELS_ES[key], f_hdr, INK, COLHDR_H)
+    draw.line([(0, top - 1), (GRID_W, top - 1)], fill=INK)
+
+    for i, day in enumerate(data['days']):
+        y = top + i * row_h
+        ink = INK
+        if day['is_today']:
+            draw.rectangle([(0, y), (GRID_W, y + row_h - 1)], fill=INK)
+            ink = PAPER
+        elif i:
+            draw.line([(0, y), (GRID_W, y)], fill=INK)
+        d = date.fromisoformat(day['date'])
+        _menu_text(draw, (PAD, y), f'{DISPLAY_WEEKDAYS_ES[d.weekday()]} {d.day}', f_day, ink, row_h)
+        for x, meal in zip(col_x, day['meals']):
+            entry = meal['entry']
+            text = _menu_fit(draw, entry['dish'], f_dish, meal_w - 2 * PAD) if entry else '—'
+            _menu_text(draw, (x + PAD, y), text, f_dish, ink, row_h)
+    for x in [DAY_W] + col_x[1:]:
+        draw.line([(x, top), (x, H)], fill=INK)
+
+    # Right-hand column: the house's pending chores.
+    px = GRID_W + 1
+    draw.line([(GRID_W, HEADER_H), (GRID_W, H)], fill=INK, width=2)
+    _menu_text(draw, (px + PAD, HEADER_H), 'PENDIENTES', f_hdr, INK, COLHDR_H)
+    draw.line([(px, top - 1), (W, top - 1)], fill=INK)
+    avail = W - px - 2 * PAD
+    if not data['reminders']:
+        _menu_text(draw, (px + PAD, top), 'Nada pendiente', f_dish, INK, row_h)
+    for i, r in enumerate(data['reminders']):
+        y = top + i * (H - top) // DISPLAY_REMINDER_ROWS
+        h = (H - top) // DISPLAY_REMINDER_ROWS
+        colour = RED if r['overdue'] else INK
+        _menu_text(draw, (px + PAD, y + 4), _menu_fit(draw, r['title'], f_dish, avail),
+                   f_dish, INK, h // 2)
+        _menu_text(draw, (px + PAD, y + h // 2), _menu_fit(draw, f"{r['when']} · {r['who']}", f_small, avail),
+                   f_small, colour, h // 2 - 4)
+        if i:
+            draw.line([(px, y), (W, y)], fill=INK)
+    return img
+
+
+# profile -> (width, height, renderer(data) -> PIL image)
+DISPLAY_PROFILES = {'crow7': (800, 480, _display_render_crow7)}
+
+
+def _display_conn():
+    conn = sqlite3.connect(DEVICE_DB_PATH)
+    conn.execute('PRAGMA busy_timeout=5000')
+    return conn
+
+
+def _display_lan_ok():
+    return _at_home() and _is_local_request()
+
+
+def _display_token_row(raw):
+    """The live (id, profile) a token belongs to, or None. Records the poll."""
+    if not raw:
+        return None
+    conn = _display_conn()
+    try:
+        row = conn.execute(
+            'SELECT id, profile FROM display_tokens WHERE token_hash = ? AND revoked_at IS NULL',
+            (_hash_device_token(raw),)).fetchone()
+        if row:
+            conn.execute('UPDATE display_tokens SET last_seen = ?, last_ip = ? WHERE id = ?',
+                         (int(time.time()), request.remote_addr, row[0]))
+            conn.commit()
+        return row
+    finally:
+        conn.close()
+
+
+@app.route('/display/<profile>')
+def display_render(profile):
+    if not _display_lan_ok():
+        abort(404)
+    if Image is None:
+        return jsonify(error='Pillow no instalado'), 503
+    row = _display_token_row(request.headers.get('X-Device-Token', ''))
+    if not row:
+        return jsonify(error='No autenticado'), 401
+    if profile not in DISPLAY_PROFILES:
+        abort(404)
+    if row[1] != profile:
+        return jsonify(error='Token de otro perfil'), 403
+
+    img = DISPLAY_PROFILES[profile][2](_display_data(request.args.get('week')))
+    etag = f'"{hashlib.sha256(img.tobytes()).hexdigest()[:32]}"'
+
+    def _headers(resp):
+        resp.headers['ETag'] = etag
+        resp.headers['Cache-Control'] = 'no-cache'
+        resp.headers['X-Sleep-Seconds'] = str(_menu_sleep_seconds())
+        return resp
+
+    if request.headers.get('If-None-Match', '').strip() == etag:
+        return _headers(Response(status=304))
+    buf = io.BytesIO()
+    img.save(buf, format='PNG')
+    return _headers(Response(buf.getvalue(), mimetype='image/png'))
+
+
+def _display_admin():
+    """None for an admin on the LAN; otherwise the refusal to return."""
+    if not _display_lan_ok():
+        abort(404)
+    if 'user' not in session:
+        return jsonify(error='No autenticado'), 401
+    if not _tasks_is_admin(session['user']):
+        return jsonify(error='Solo administradores'), 403
+    return None
+
+
+@app.route('/display/api/devices', methods=['GET'])
+def display_devices_list():
+    refused = _display_admin()
+    if refused:
+        return refused
+    conn = _display_conn()
+    try:
+        rows = conn.execute(
+            'SELECT id, label, profile, created_at, last_seen, last_ip, revoked_at '
+            'FROM display_tokens ORDER BY id').fetchall()
+    finally:
+        conn.close()
+    keys = ('id', 'label', 'profile', 'created_at', 'last_seen', 'last_ip', 'revoked_at')
+    return jsonify(devices=[dict(zip(keys, r)) for r in rows])
+
+
+@app.route('/display/api/devices', methods=['POST'])
+def display_devices_create():
+    refused = _display_admin()
+    if refused:
+        return refused
+    if not _csrf_ok():
+        abort(403)
+    data = request.get_json(silent=True) or {}
+    label = str(data.get('label') or '').strip()[:80]
+    profile = str(data.get('profile') or '').strip()
+    if not label:
+        return jsonify(error='Falta la etiqueta del dispositivo'), 400
+    if profile not in DISPLAY_PROFILES:
+        return jsonify(error='Perfil desconocido', profiles=sorted(DISPLAY_PROFILES)), 400
+    raw = secrets.token_urlsafe(32)
+    conn = _display_conn()
+    try:
+        cur = conn.execute(
+            'INSERT INTO display_tokens (label, profile, token_hash, created_at, created_by) '
+            'VALUES (?,?,?,?,?)',
+            (label, profile, _hash_device_token(raw), int(time.time()), session['user']))
+        conn.commit()
+        new_id = cur.lastrowid
+    finally:
+        conn.close()
+    # The only time the token is visible: afterwards there is only its hash.
+    return jsonify(id=new_id, label=label, profile=profile, token=raw), 201
+
+
+@app.route('/display/api/devices/<int:device_id>', methods=['DELETE'])
+def display_devices_revoke(device_id):
+    refused = _display_admin()
+    if refused:
+        return refused
+    if not _csrf_ok():
+        abort(403)
+    conn = _display_conn()
+    try:
+        cur = conn.execute(
+            'UPDATE display_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL',
+            (int(time.time()), device_id))
+        conn.commit()
+    finally:
+        conn.close()
+    if not cur.rowcount:
+        return jsonify(error='No existe o ya estaba revocado'), 404
+    return jsonify(ok=True)
 
 
 # ---------------------------------------------------------------------------
