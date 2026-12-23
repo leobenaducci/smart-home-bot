@@ -1193,10 +1193,7 @@
   </form>
 </div>
 
-{# Two slots, both cloud. An image endpoint reports no context window and no
-   price per token, so these cannot go through the same ranking as the chat
-   personas -- they get their own list, filtered by model family rather than by
-   the zeros the catalogue happens to carry for them. #}
+{# Two slots, drawn by the house's own Studio: no catalogue to rank. #}
 <div class="card">
   <h2>{{ t('admin.models.images_heading') }}</h2>
   <p class="intro">{{ t('admin.models.images_intro') }}</p>

@@ -30595,14 +30595,14 @@ def studio_images():
     """The assistant's drawing skill, pointed at the house's Studio
     (`studio:z_image` on an image slot): forwarded as the member it serves, so
     the picture lands in their default project and waits in the one queue.
-    The Studio answers within ~3 minutes -- the picture, or "queued"."""
+    The Studio answers within ~4 minutes -- the picture, or "queued"."""
     if not _studio_configured():
         return jsonify(error=t('studio.not_configured')), 503
     if not _studio_reachable():
         abort(404)
     try:
         r = requests.post(f'{STUDIO_URL}/v1/images/generations', headers=_studio_headers(session['user']),
-                          json=request.get_json(silent=True) or {}, timeout=(5, 200))
+                          json=request.get_json(silent=True) or {}, timeout=(5, 270))
     except requests.RequestException as exc:
         app.logger.warning('studio: drawing failed: %s', exc)
         return jsonify(error=t('studio.unreachable')), 502

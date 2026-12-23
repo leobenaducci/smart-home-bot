@@ -204,8 +204,7 @@ name, age, role in the household and preferences.
 
 `nanobot/skills/` holds the house's own skills — `chores`, `menu`, `grocery`,
 `geo`, `theme` (the house colours per member, with a backdrop from
-`google/flash-image-3.1-lite` on Together, generated from the palette Alfred
-chose — the id is the `TOGETHER_IMAGE_MODEL` env var), `camera-feed`,
+the house's Studio, drawn from the palette Alfred chose), `camera-feed`,
 `paperless`, `file-share`,
 `family-message`, `notifications`, `marketplace-search`, `news`, `weather`,
 `memory`, `summarize`, `document`, `images`, and more. Each is a `SKILL.md`,

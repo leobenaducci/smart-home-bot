@@ -115,8 +115,6 @@
         "VANE_BASE_URL",
         "SEARCH_LANGUAGE",
         "CODE_BROKER_SECRET",
-        "TOGETHER_IMAGE_MODEL",
-        "TOGETHER_IMAGE_MODEL_HIGH",
         "IMAGE_MODEL",
         "IMAGE_MODEL_HIGH",
         "IMAGE_API_MODEL",

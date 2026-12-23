@@ -183,29 +183,24 @@ check("the default name still changes nothing", _named("Alfred") == _t)
 
 
 # --- the two image slots ------------------------------------------------------
-# The picker on the admin page stores a prefix (`together:`); split_model
-# answers with a provider name (`together_ai`). They are not the same string,
-# and comparing against the wrong one is silent: the two neutral names still
-# export, so a deploy looks right, and the one the theme skill actually reads
-# is missing -- which leaves the literal default in that script the real
-# setting, the exact bug this export was written to end.
+# Only the house's own Studio draws. A role still naming a hosted provider
+# exports nothing: Together stopped serving image models in December 2026, and
+# the skill has to say it has no model rather than post to a closed door.
 print("\nthe image slots reach the skill that draws")
-_img = {"assistant": {"models": {
-    "image_normal": "together:black-forest-labs/FLUX.1-schnell",
-    "image_high": "together:black-forest-labs/FLUX.1.1-pro"}}}
-_env = D.image_model_env(_img)
-check("the everyday slot exports with its prefix",
-      _env.get("IMAGE_MODEL") == "together:black-forest-labs/FLUX.1-schnell", _env)
+_studio_cfg = {"dns": {"studio": "studio.test", "portal": "portal.test"},
+               "services": {"home-studio": {"enabled": True, "port": 21040}},
+               "assistant": {"models": {"image_normal": "studio:z_image",
+                                        "image_high": "studio:z_image"}}}
+_env = D.image_model_env(_studio_cfg)
+check("the everyday slot exports its model and the Studio's door",
+      (_env.get("IMAGE_API_MODEL"), _env.get("IMAGE_API_URL"))
+      == ("z_image", "https://portal.test:21001/studio/v1/images/generations"), _env)
 check("and the good one",
-      _env.get("IMAGE_MODEL_HIGH") == "together:black-forest-labs/FLUX.1.1-pro", _env)
-check("Together gets the bare id the theme skill passes straight on",
-      _env.get("TOGETHER_IMAGE_MODEL") == "black-forest-labs/FLUX.1-schnell", _env)
-check("  and its high-quality name, which that skill prefers",
-      _env.get("TOGETHER_IMAGE_MODEL_HIGH") == "black-forest-labs/FLUX.1.1-pro", _env)
-_other = D.image_model_env({"assistant": {"models": {"image_normal": "openai:dall-e-3"}}})
-check("a model from somewhere else exports no Together name",
-      "TOGETHER_IMAGE_MODEL" not in _other and _other["IMAGE_MODEL"] == "openai:dall-e-3",
-      _other)
+      (_env.get("IMAGE_API_MODEL_HIGH"), _env.get("IMAGE_API_URL_HIGH"))
+      == ("z_image", "https://portal.test:21001/studio/v1/images/generations"), _env)
+_hosted = {**_studio_cfg, "assistant": {"models": {
+    "image_normal": "together:black-forest-labs/FLUX.1-schnell", "image_high": "openai:dall-e-3"}}}
+check("a hosted model exports nothing", D.image_model_env(_hosted) == {}, D.image_model_env(_hosted))
 # Blank is a real answer: a household that does not want the assistant drawing
 # leaves both empty, and the skill should say it cannot rather than fall back.
 check("empty slots export nothing at all", D.image_model_env({}) == {})
@@ -1512,6 +1507,8 @@ print("\npictures from WhatsApp are looked at by a local vision model only")
 for _m, _want in (("ollama-vision:qwen3-vl:4b", "1"), ("together:some/vision", ""), ("", "")):
     _cfg_vl = copy.deepcopy(CFG)
     _cfg_vl.setdefault("assistant", {}).setdefault("models", {})["vision"] = _m
+    _cfg_vl.setdefault("cloud", {}).setdefault("ollama", {})["vision"] = {
+        "enabled": True, "url": "http://host.docker.internal:11435", "context": 8192}
     check(f"  vision on {_m or 'nothing'}: {_want or 'off'}",
           D.derive(_cfg_vl, {"TOGETHER_API_KEY": "tk"})["derived"]["vision_local"] == _want)
 _om_env = D.collect_env({}, {"name": "t", "env": {"GONE": "", "KEPT": "x", "EMPTY_OK": ""},
