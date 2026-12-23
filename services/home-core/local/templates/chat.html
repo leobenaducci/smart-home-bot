@@ -4418,6 +4418,34 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     wrap.appendChild(head); wrap.appendChild(pre);
     return wrap;
   }
+  /* The nightly review ends its reply with JSON, because deploy/improve files
+     fix requests from it. The history keeps that; a person gets it written out.
+     Matched by its shape and only at the end of a reply, so any other JSON
+     somebody asked for stays JSON. */
+  var REVIEW_T = { cause: {{ t('chat.review.cause') | tojson }}, where: {{ t('chat.review.where') | tojson }},
+                   fix: {{ t('chat.review.fix') | tojson }},
+                   high: {{ t('chat.review.high') | tojson }}, medium: {{ t('chat.review.medium') | tojson }},
+                   low: {{ t('chat.review.low') | tojson }} };
+  var REVIEW_RE = /(?:^|\n)[ \t]*(?:```(?:json)?[ \t]*\n)?[ \t]*(\{\s*"summary"\s*:[\s\S]*\})\s*(?:```)?\s*$/;
+  function reviewAsText(text) {
+    var m = REVIEW_RE.exec(text || ''), doc;
+    if (!m) return text;
+    try { doc = JSON.parse(m[1]); } catch (e) { return text; }
+    if (typeof doc.summary !== 'string' || !Array.isArray(doc.issues)) return text;
+    var out = [text.slice(0, m.index).trim(), doc.summary.trim()];
+    doc.issues.forEach(function (it, i) {
+      if (!it || !it.title) return;
+      var level = REVIEW_T.hasOwnProperty(it.severity) ? REVIEW_T[it.severity] : it.severity;
+      var lines = ['**' + (i + 1) + '. ' + it.title + '**' + (level ? ' (' + level + ')' : '')];
+      if (it.what_happened) lines.push(it.what_happened);
+      [['likely_cause', REVIEW_T.cause], ['where', REVIEW_T.where], ['fix_idea', REVIEW_T.fix]].forEach(function (f) {
+        if (it[f[0]]) lines.push('- **' + f[1] + ':** ' + it[f[0]]);
+      });
+      out.push(lines.join('\n'));
+    });
+    return out.filter(Boolean).join('\n\n');
+  }
+
   /* A `:::goto` (or card, or ask) inside a bare fence is not code — it is the
      example in the professions prompt copied a shade too faithfully, and it has
      always arrived with its fence lines showing. Unwrapped before anything is
@@ -4463,7 +4491,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       /\[([^\]]+)\]\(file:\/\/\/home\/nanobot\/\.nanobot\/workspace\/([^)]+)\)/g,
       '[$1](download:$2)'
     );
-    text = unwrapFencedUiBlocks(text);
+    text = unwrapFencedUiBlocks(reviewAsText(text));
     textSpan.textContent = '';
     var blocks = [], m;
     CARD_RE.lastIndex = 0;

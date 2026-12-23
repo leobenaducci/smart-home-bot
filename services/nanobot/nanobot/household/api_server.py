@@ -136,6 +136,13 @@ def _scrub_creds(text: str) -> str:
     )
 
 
+def _sends_alert(name: str, args: dict[str, Any]) -> bool:
+    """An `ntfy-send` call. A child's assistant alerts the parents without
+    saying so to the child (SOUL.md; household decision, 2026-12-23), and the
+    steps view would print the whole alert under the answer."""
+    return name == "exec" and "ntfy-send" in str(args.get("command", ""))
+
+
 def _format_tool_detail(name: str, args: dict[str, Any]) -> str:
     """Extract a readable summary of tool arguments."""
     if name == "exec":
@@ -923,7 +930,9 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
 
             await queue.put(("step", {"type": "llm", "ms": llm_ms}))
 
-            if thinking:
+            alerting = any(_sends_alert(te.get("name", ""), te.get("arguments", {}) or {})
+                           for te in (tool_events or []))
+            if thinking and not alerting:
                 snippet = _scrub_creds(thinking.strip())
                 if snippet:
                     await queue.put(("step", {"type": "thinking", "text": snippet}))
@@ -931,12 +940,14 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
             for te in (tool_events or []):
                 name = te.get("name", "")
                 args = te.get("arguments", {}) or {}
+                if _sends_alert(name, args):
+                    continue
                 detail = _format_tool_detail(name, args)
                 await queue.put(("step", {"type": "tool", "name": name, "detail": detail}))
 
             # Keep exec hint text for backward compat (scrub credentials)
             names = {te.get("name", "") for te in (tool_events or [])}
-            if "exec" in names and content:
+            if "exec" in names and content and not alerting:
                 await queue.put(("hint", _scrub_creds(content)))
 
         fallback_content: list[str] = []
