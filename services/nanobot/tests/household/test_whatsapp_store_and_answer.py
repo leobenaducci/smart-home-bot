@@ -527,3 +527,11 @@ async def test_the_picture_is_uploaded_with_its_message(tmp_path, monkeypatch):
     assert len(seen) == 1 and seen[0].url.path == "/chat/whatsapp/image"
     assert seen[0].headers["X-Proxy-User"] == "999000111"
     assert b"picture-bytes" in seen[0].content and b"m1" in seen[0].content
+
+
+async def test_the_notes_chat_is_said_to_be_one():
+    ch = make_channel()
+    await ch._handle_bridge_message(bridge_message("dentista 10:30", msg_id="n1", from_me=True))
+    await ch._handle_bridge_message(json.dumps(
+        {**json.loads(bridge_message("dentista 10:30", msg_id="n2", from_me=True)), "isSelf": True}))
+    assert [k["is_self"] for k in ch.ingested] == [False, True]

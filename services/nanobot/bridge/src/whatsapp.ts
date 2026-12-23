@@ -59,6 +59,8 @@ export interface InboundMessage {
   /** True when the linked account itself wrote this — WhatsApp's own assertion
    *  of identity, and how the Python side knows the owner from everyone else. */
   fromMe?: boolean;
+  /** True in the account's chat with itself, where people keep their notes. */
+  isSelf?: boolean;
   wasMentioned?: boolean;
   media?: string[];
 }
@@ -128,6 +130,16 @@ export class WhatsAppClient {
         .filter(Boolean),
     );
     return mentioned.some((jid: string) => selfIds.has(this.normalizeJid(jid)));
+  }
+
+  /** A one-to-one chat whose other side is this same account. */
+  private isSelfChat(msg: any): boolean {
+    if (!msg.key.fromMe || msg.key.remoteJid?.endsWith('@g.us')) return false;
+    // The account's own id carries its device ("123:4@lid"), the chat's does
+    // not ("123@lid"): the number alone is what they share.
+    const bare = (jid?: string | null) => (jid || '').split('@')[0].split(':')[0];
+    const own = [this.sock?.user?.id, this.sock?.user?.lid].map(bare).filter(Boolean);
+    return [msg.key.remoteJid, msg.key.remoteJidAlt].some((jid) => own.includes(bare(jid)));
   }
 
   /**
@@ -421,6 +433,7 @@ export class WhatsAppClient {
           chatName,
           senderName: msg.key.fromMe ? '' : (msg.pushName || ''),
           fromMe: !!msg.key.fromMe,
+          ...(this.isSelfChat(msg) ? { isSelf: true } : {}),
           ...(isGroup ? { wasMentioned } : {}),
           ...(mediaPaths.length > 0 ? { media: mediaPaths } : {}),
           ...(quoted ? { quoted } : {}),

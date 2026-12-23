@@ -548,7 +548,8 @@ class WhatsAppChannel(BaseChannel):
 
     async def _ingest(self, *, chat_id: str, sender: str, content: str,
                       is_group: bool, chat_name: str, message_id: str,
-                      timestamp: Any, sender_name: str = "", from_me: bool = False) -> str:
+                      timestamp: Any, sender_name: str = "", from_me: bool = False,
+                      is_self: bool = False) -> str:
         """Hand the message to HomeCore, which is the store and the permission
         gate — the same division the phone-notification relay already uses.
 
@@ -576,6 +577,8 @@ class WhatsAppChannel(BaseChannel):
             # reader needs it to know what the owner already answered, and a
             # guess from who is in the most one-to-one chats can miss him.
             "from_me": bool(from_me),
+            # The account's chat with itself: notes, so reminders.
+            "is_self": bool(is_self),
         }
         try:
             async with httpx.AsyncClient(verify=False, timeout=15.0) as client:
@@ -735,6 +738,7 @@ class WhatsAppChannel(BaseChannel):
                 message_id=message_id, timestamp=data.get("timestamp"),
                 sender_name=data.get("senderName") or "",
                 from_me=bool(data.get("fromMe")),
+                is_self=bool(data.get("isSelf")),
             )
             if images and message_id:
                 self._offer_images(sender, message_id, images)

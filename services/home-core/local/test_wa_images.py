@@ -47,6 +47,7 @@ says, looked, filed = [], [], []
 paperless = {'up': True}
 A._studio_vision = lambda prompt, images, max_tokens=0: (looked.append(images), says.pop(0) if says else None)[1]
 A._paperless_token = lambda u: 'tok'
+_real_paperless_file = A._paperless_file
 A._paperless_file = lambda u, att, title: paperless['up'] and (filed.append((u, att, title)) or True)
 
 
@@ -132,12 +133,51 @@ paperless['up'] = True
 A._wa_images_pass()
 check("Paperless down: filed later without a second look",
       len(looked) == n and state('g') == ('filed', 'Receta') and filed[-1][2].startswith('Receta'), state('g'))
-offer('h', picture())
+offer('h', picture((803, 1000)))
 conn = A._wa_conn()
 conn.execute("UPDATE wa_images SET created = ? WHERE wa_id = 'h'", (int(time.time()) - 8 * 86400,))
 conn.close()
 A._wa_images_pass()
 check("not for ever", state('h')[0] == 'failed' and waiting() == 0, state('h'))
+
+print("the same file again")
+n, k = len(looked), len(filed)
+offer('a2', PIC, name='otra.jpeg')
+A._wa_images_pass()
+check("is neither looked at nor filed twice", (len(looked), len(filed)) == (n, k) and state('a2')[0] == 'other')
+real_file = _real_paperless_file
+
+
+class R:
+    ok = True
+
+    def __init__(self, count):
+        self.count = count
+
+    def json(self):
+        return {'count': self.count}
+
+
+posts, asked = [], []
+real_get, real_post, url = A.requests.get, A.requests.post, A.PAPERLESS_URL
+A.PAPERLESS_URL = 'http://paperless.test'
+A.requests.post = lambda u, **kw: posts.append(u) or R(0)
+att = A.mail_intake.Attachment('x.pdf', 'application/pdf', b'abc')
+A.requests.get = lambda u, **kw: asked.append(kw['params']) or R(1)
+check("one already in Paperless (from an email) counts as taken, and is not sent",
+      real_file(TOMI, att, 't') is True and posts == []
+      and asked[0]['checksum__iexact'].startswith('ba7816bf'), asked)
+A.requests.get = lambda u, **kw: R(0)
+check("  another file is sent", real_file(TOMI, att, 't') is True and len(posts) == 1)
+
+
+def down(u, **kw):
+    raise A.requests.ConnectionError()
+
+
+A.requests.get = down
+check("  and so is one Paperless could not be asked about", real_file(TOMI, att, 't') and len(posts) == 2)
+A.requests.get, A.requests.post, A.PAPERLESS_URL = real_get, real_post, url
 
 print("a PDF")
 PDF = b'%PDF-1.4\n' + b'x' * 500
@@ -149,7 +189,7 @@ check("is filed unlocked under its own name, without a look",
       len(looked) == n and state('p')[0] == 'filed' and filed[-1][1].filename == 'Contrato 2026.pdf'
       and filed[-1][1].content_type == 'application/pdf' and filed[-1][1].data == PDF + b'opened'
       and filed[-1][2] == 'Contrato 2026 — WhatsApp Mora', filed[-1][1:])
-offer('q', PDF, name='wa_1797000000000_0a1b2c3d.pdf')
+offer('q', PDF + b'2', name='wa_1797000000000_0a1b2c3d.pdf')
 A._wa_images_pass()
 check("  or a plain one when it has none", filed[-1][1].filename.startswith('whatsapp_'), filed[-1][1].filename)
 check("  and a muted chat's is not taken", offer('r', PDF, 'muda@lid', 'x.pdf')['queued'] is False)
