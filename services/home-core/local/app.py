@@ -17551,69 +17551,135 @@ def _display_data(week=None):
             'reminders': _display_reminders(_tasks_today())}
 
 
+DISPLAY_DAYS_ES = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']
+DISPLAY_MONTHS_ES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto',
+                     'septiembre', 'octubre', 'noviembre', 'diciembre']
+
+
+def _display_wrap(draw, text, font, width, lines=2):
+    """*text* over at most *lines* lines, the last one cut to fit."""
+    out, words = [], str(text).split()
+    while words and len(out) < lines - 1:
+        n = 1
+        while n < len(words) and draw.textlength(' '.join(words[:n + 1]), font=font) <= width:
+            n += 1
+        out.append(_menu_fit(draw, ' '.join(words[:n]), font, width))
+        words = words[n:]
+    if words:
+        out.append(_menu_fit(draw, ' '.join(words), font, width))
+    return out
+
+
 def _display_render_crow7(data):
     """800x480 for the CrowPanel 7" (an RGB LCD, lit all day in a kitchen, so
-    light on dark), with one accent for what is overdue."""
-    W, H = 800, 480
-    INK, PAPER, RED = (236, 232, 222), (18, 22, 28), (255, 138, 92)
-    HEADER_H, COLHDR_H, PAD = 48, 30, 8
-    GRID_W, DAY_W = 540, 92
-    meal_w = (GRID_W - DAY_W) // len(MENU_MEALS)
-    row_h = (H - HEADER_H - COLHDR_H) // 7
-    top = HEADER_H + COLHDR_H
+    light on dark), after the Designer's template: today large on the left with
+    what is pending under it, the week on the right. Drawn at twice the size
+    and brought down, which is what gives round corners and text smooth edges.
+    """
+    K = 2
+    BG, CARD, TODAY_BG = (17, 20, 25), (29, 34, 41), (36, 30, 18)
+    INK, SOFT, FAINT = (243, 238, 226), (150, 156, 164), (104, 110, 118)
+    AMBER, GREEN, BLUE, RED = (244, 178, 78), (138, 204, 166), (158, 180, 236), (255, 128, 96)
+    ON_AMBER = (32, 24, 8)
 
-    img = Image.new('RGB', (W, H), PAPER)
+    img = Image.new('RGB', (800 * K, 480 * K), BG)
     draw = ImageDraw.Draw(img)
-    f_title, f_week = _menu_font(26, bold=True), _menu_font(18)
-    f_hdr, f_day = _menu_font(16, bold=True), _menu_font(18, bold=True)
-    f_dish, f_small = _menu_font(18), _menu_font(14)
 
-    _menu_text(draw, (PAD, 0), 'MINUTA Y PENDIENTES', f_title, INK, HEADER_H)
-    wk = _menu_week_label(data['start'], data['end'])
-    _menu_text(draw, (W - PAD - draw.textlength(wk, font=f_week), 0), wk, f_week, INK, HEADER_H)
-    draw.line([(0, HEADER_H - 1), (W, HEADER_H - 1)], fill=INK, width=2)
+    def font(size, bold=False):
+        return _menu_font(size * K, bold=bold)
 
-    col_x = [DAY_W + i * meal_w for i in range(len(MENU_MEALS))]
-    for x, (key, _l, _e) in zip(col_x, MENU_MEALS):
-        _menu_text(draw, (x + PAD, HEADER_H), DISPLAY_MEAL_LABELS_ES[key], f_hdr, INK, COLHDR_H)
-    draw.line([(0, top - 1), (GRID_W, top - 1)], fill=INK)
+    def text(x, y, words, f, ink, h):
+        # Centred by the font, not by these letters: a word with no descender
+        # would sit lower than its neighbour.
+        top, bottom = draw.textbbox((0, 0), 'Áp', font=f)[1::2]
+        draw.text((x * K, y * K + (h * K - (bottom - top)) // 2 - top), words, font=f, fill=ink)
 
-    for i, day in enumerate(data['days']):
-        y = top + i * row_h
-        ink = INK
-        if day['is_today']:
-            draw.rectangle([(0, y), (GRID_W, y + row_h - 1)], fill=INK)
-            ink = PAPER
-        elif i:
-            draw.line([(0, y), (GRID_W, y)], fill=INK)
-        d = date.fromisoformat(day['date'])
-        _menu_text(draw, (PAD, y), f'{DISPLAY_WEEKDAYS_ES[d.weekday()]} {d.day}', f_day, ink, row_h)
-        for x, meal in zip(col_x, day['meals']):
-            entry = meal['entry']
-            text = _menu_fit(draw, entry['dish'], f_dish, meal_w - 2 * PAD) if entry else '—'
-            _menu_text(draw, (x + PAD, y), text, f_dish, ink, row_h)
-    for x in [DAY_W] + col_x[1:]:
-        draw.line([(x, top), (x, H)], fill=INK)
+    def width(words, f):
+        return draw.textlength(words, font=f) / K
 
-    # Right-hand column: the house's pending chores.
-    px = GRID_W + 1
-    draw.line([(GRID_W, HEADER_H), (GRID_W, H)], fill=INK, width=2)
-    _menu_text(draw, (px + PAD, HEADER_H), 'PENDIENTES', f_hdr, INK, COLHDR_H)
-    draw.line([(px, top - 1), (W, top - 1)], fill=INK)
-    avail = W - px - 2 * PAD
+    def fit(words, f, w):
+        return _menu_fit(draw, words, f, w * K)
+
+    def box(x0, y0, x1, y1, r, fill, outline=None):
+        draw.rounded_rectangle([(x0 * K, y0 * K), (x1 * K, y1 * K)], radius=r * K, fill=fill,
+                               outline=outline, width=2 * K)
+
+    def dot(x, y, r, fill):
+        draw.ellipse([((x - r) * K, (y - r) * K), ((x + r) * K, (y + r) * K)], fill=fill)
+
+    def moon(x, y, r, fill, behind):
+        dot(x, y, r, fill)
+        dot(x - r * .55, y - r * .35, r * .85, behind)
+
+    days = data['days']
+    today = next((d for d in days if d['is_today']), None)
+    shown = date.fromisoformat((today or days[0])['date'])
+
+    # Another week can be asked for (?week=): then its first day leads the card
+    # and nothing claims to be today.
+    text(18, 8, f'{DISPLAY_DAYS_ES[shown.weekday()]} {shown.day} de {DISPLAY_MONTHS_ES[shown.month - 1]}',
+         font(25, True), INK, 40)
+    week = f"Semana {_menu_week_label(data['start'], data['end'])}"
+    f = font(15)
+    text(782 - width(week, f), 8, week, f, SOFT, 40)
+
+    # Today.
+    box(16, 56, 396, 314, 12, TODAY_BG, AMBER)
+    f = font(17, True)
+    badge = 'HOY' if today else DISPLAY_WEEKDAYS_ES[shown.weekday()].upper()
+    box(32, 72, 32 + width(badge, f) + 22, 100, 6, AMBER)
+    text(43, 72, badge, f, ON_AMBER, 28)
+    f = font(54, True)
+    text(380 - width(str(shown.day), f), 62, str(shown.day), f, AMBER, 58)
+    marks = {'lunch': GREEN, 'dinner': BLUE}
+    y = 116
+    for meal in (today or days[0])['meals']:
+        key = meal['meal']
+        colour = marks.get(key, GREEN)
+        (moon if key == 'dinner' else dot)(39, y + 11, 6, colour, *([TODAY_BG] if key == 'dinner' else []))
+        text(54, y, DISPLAY_MEAL_LABELS_ES.get(key, key).upper(), font(15, True), colour, 22)
+        dish = meal['entry']['dish'] if meal['entry'] else 'Sin planificar'
+        f = font(25, True)
+        for i, line in enumerate(_display_wrap(draw, dish, f, 344 * K)):
+            text(32, y + 23 + i * 31, line, f, INK if meal['entry'] else FAINT, 31)
+        y += 98
+
+    # What the house has pending.
+    box(16, 324, 396, 464, 12, CARD)
+    text(30, 330, 'PENDIENTES', font(13, True), SOFT, 24)
     if not data['reminders']:
-        _menu_text(draw, (px + PAD, top), 'Nada pendiente', f_dish, INK, row_h)
-    for i, r in enumerate(data['reminders']):
-        y = top + i * (H - top) // DISPLAY_REMINDER_ROWS
-        h = (H - top) // DISPLAY_REMINDER_ROWS
-        colour = RED if r['overdue'] else INK
-        _menu_text(draw, (px + PAD, y + 4), _menu_fit(draw, r['title'], f_dish, avail),
-                   f_dish, INK, h // 2)
-        _menu_text(draw, (px + PAD, y + h // 2), _menu_fit(draw, f"{r['when']} · {r['who']}", f_small, avail),
-                   f_small, colour, h // 2 - 4)
-        if i:
-            draw.line([(px, y), (W, y)], fill=INK)
-    return img
+        text(30, 376, 'Nada pendiente', font(18), SOFT, 30)
+    f_when, f_what = font(14, True), font(16)
+    for i, r in enumerate(data['reminders'][:4]):
+        ry = 354 + i * 27
+        now = r['when'].startswith('Hoy')
+        text(30, ry, fit(r['when'], f_when, 88), f_when, RED if r['overdue'] else AMBER if now else SOFT, 26)
+        f_who = font(12)
+        who = fit(r['who'], f_who, 70)
+        text(382 - width(who, f_who), ry, who, f_who, FAINT, 26)
+        text(122, ry, fit(r['title'], f_what, 382 - width(who, f_who) - 10 - 122), f_what, INK, 26)
+
+    # The week.
+    f_day, f_dish = font(16, True), font(16)
+    for i, day in enumerate(days):
+        top = 56 + i * 58.6
+        d = date.fromisoformat(day['date'])
+        is_today, past = day['is_today'], bool(today) and d < shown
+        ground = AMBER if is_today else CARD
+        box(406, top, 784, top + 53, 9, ground)
+        ink = ON_AMBER if is_today else FAINT if past else INK
+        name = DISPLAY_WEEKDAYS_ES[d.weekday()]
+        text(418, top + 4, name, f_day, ink if is_today or past else SOFT, 23)
+        text(418, top + 26, str(d.day), f_day, ink, 23)
+        for j, meal in enumerate(day['meals'][:2]):
+            my = top + 4 + j * 22.5
+            key = meal['meal']
+            colour = ON_AMBER if is_today else FAINT if past else marks.get(key, GREEN)
+            (moon if key == 'dinner' else dot)(472, my + 11.5, 4.5, colour, *([ground] if key == 'dinner' else []))
+            entry = meal['entry']
+            f = font(16, True) if is_today else f_dish
+            text(486, my, fit(entry['dish'], f, 288) if entry else '—', f, ink if entry or is_today else FAINT, 23)
+    return img.resize((800, 480), Image.LANCZOS)
 
 
 # profile -> (width, height, renderer(data) -> PIL image, format)
