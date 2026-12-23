@@ -1,6 +1,6 @@
 ---
 name: menu
-description: "Invoke with JSON: {\"skill\":\"menu\",\"action\":\"...\"}. The household's weekly menu: what is for lunch and dinner each day. For everyone: list_menu([week]) | request_dish(dish,[day],[meal],[note]) to ask for a dish. Adults only (the server rejects others with 403): set_menu(dish,day,meal,[note]) | clear_menu(day,meal) | approve_dish(entry_id,[day],[meal]) | reject_dish(entry_id,[note]). Use it when a message is about meals for the week: what is for dinner, planning a day, or asking for a dish."
+description: "Invoke with JSON: {\"skill\":\"menu\",\"action\":\"...\"}. The household's weekly menu: what is for lunch and dinner each day. For everyone: list_menu([week]) | request_dish(dish,[day],[meal],[note]) to ask for a dish. Adults only (the server rejects others with 403): set_menu(dish,day,meal,[note]) | clear_menu(day,meal) | approve_dish(entry_id,[day],[meal]) | reject_dish(entry_id,[note]) | auto_menu([days]) to keep the next days planned by itself. Use it when a message is about meals for the week: what is for dinner, planning a day, or asking for a dish."
 metadata: {"nanobot":{"translatable":true}}
 ---
 
@@ -69,6 +69,20 @@ cannot join the menu.
 {"skill": "menu", "action": "reject_dish", "entry_id": 12, "note": "not this week"}
 ```
 
+## The days nobody planned (parents)
+
+HomeCore can keep the next days filled: once a day the stronger model proposes
+dishes for the meals still empty, marked as Alfred's idea. It never replaces a
+dish somebody set.
+```json
+{"skill": "menu", "action": "auto_menu"}
+{"skill": "menu", "action": "auto_menu", "days": 3}
+{"skill": "menu", "action": "auto_menu", "days": 0}
+```
+Without `days` it says how it is set; `0` turns it off. Changing one of its
+dishes is `set_menu`, as with any other. A meal nobody will cook is a dish too
+("Comemos afuera"): one only cleared is filled again the next day.
+
 ## Rules
 
 - If a child asks for something, use `request_dish` and explain kindly that an
@@ -76,7 +90,7 @@ cannot join the menu.
 - If the server answers 403, it is because that action is parents only: explain
   it kindly and don't work around it.
 - Don't invent an `entry_id`: run `list_menu` first if you need one.
-- Don't invent dishes and don't "fill in" empty days. A day that isn't decided
+- Don't invent dishes and don't "fill in" empty days yourself (`auto_menu` does that, if a parent turned it on). A day that isn't decided
   is said as it is; if a parent asks you for ideas, offer them in the chat and
   only write into the menu what they confirm.
 - The menu and the shopping list are different things: if they ask you to buy

@@ -1067,6 +1067,7 @@
   "chat.turn_failed": "⚠️ The Programmer could not answer: {reason}. The cloud model may be out (credit gone, or a usage limit reached) or down; send it again later.",
   "delegate.done": "{who} finished what you asked for",
   "delegate.failed": "{who} could not finish what you asked for",
+  "menu.auto_note": "Alfred's idea",
   "improve.card_label": "Fix request #{id}",
   "improve.card_why": "Opens the Programmer with the fix already written out. Read it, then send.",
   "improve.card_started": "Alfred's Programmer is already looking into it. Open it to watch; it asks before changing anything.",

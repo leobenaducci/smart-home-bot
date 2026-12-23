@@ -57,6 +57,10 @@ def reject_dish(entry_id=None, note=None, id=None, **kw):
     if note: body["note"] = str(note)
     return _curl("POST", "reject", body)
 
+def auto_menu(days=None, **kw):
+    """How many days ahead are kept planned; with `days`, set it (0 = off)."""
+    return _curl("GET", "auto") if days is None else _curl("POST", "auto", {"days": int(days)})
+
 def remove_menu_entry(entry_id=None, id=None, **kw):
     return _curl("POST", "remove", {"id": entry_id if entry_id is not None else id})
 ```

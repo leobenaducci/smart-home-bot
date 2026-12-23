@@ -6938,7 +6938,7 @@ def _delegations_untold(username, conv, space):
                           for r in reversed(rows)))
 
 
-def _run_nanobot_turn(username, chat_id, text, timeout, profile=None, images=None):
+def _run_nanobot_turn(username, chat_id, text, timeout, profile=None, images=None, powerful=False):
     """One non-streaming turn against the user's own instance. Text, or None.
 
     *profile* names the profession this turn should run as, so a delegated piece
@@ -6963,8 +6963,10 @@ def _run_nanobot_turn(username, chat_id, text, timeout, profile=None, images=Non
                       + [{'type': 'image_url', 'image_url': {'url': u}} for u in images]) if images else text}],
                   'session_id': chat_id, 'channel': 'websocket',
                   # The profile names the persona and the persona names one
-                  # model; `powerful` would only override it where none is set.
-                  'chat_id': chat_id, 'profile': profile},
+                  # model; `powerful` is for a turn with no persona that is
+                  # worth the better model all the same (the week's menu).
+                  'chat_id': chat_id, 'profile': profile,
+                  **({'powerful': True, 'no_escalate': True} if powerful else {})},
             timeout=timeout,
         )
         if not r.ok:
@@ -16855,6 +16857,13 @@ def init_menu_db():
         -- share a slot, or have none) are untouched by it.
         CREATE UNIQUE INDEX IF NOT EXISTS idx_menu_slot
             ON menu_entries(day, meal) WHERE status = 'planned';
+        -- "Alfred plans the days nobody has": how many days ahead, and as whom.
+        CREATE TABLE IF NOT EXISTS menu_auto (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            username TEXT NOT NULL,
+            days INTEGER NOT NULL,
+            done_day TEXT NOT NULL DEFAULT ''   -- the last day it ran to the end
+        );
     ''')
     conn.commit()
     conn.close()
@@ -16882,6 +16891,188 @@ def _menu_json(row):
         'requested_by_id': row[7],
         'added_by': _tasks_display_name(row[8]), 'added_at': row[9],
     }
+
+
+# --- The days nobody planned -------------------------------------------------
+# Off until a parent asks for it (`auto_menu` in the menu skill). Once a day,
+# Alfred's better model is asked for dishes for the meals still empty from today
+# to N days ahead, and code writes them: only into an empty slot, so a dish a
+# person chose is never touched. A slot somebody clears stays empty that day.
+MENU_AUTO_MAX_DAYS = 14
+MENU_AUTO_HOUR = 5
+MENU_AUTO_EVERY_S = 1800         # how often it looks; after a failure, the retry
+MENU_AUTO_TRIES = 4              # a day, so a model that is down is not asked all day
+MENU_AUTO_LAST_HOUR = {'lunch': 12, 'dinner': 19}   # later than this, today's meal is past planning
+MENU_AUTO_HISTORY = 60
+_menu_auto_guard = threading.Lock()
+_menu_auto_wake = threading.Event()
+_menu_auto_tries: dict = {}      # day -> attempts
+_menu_auto_started = False
+
+
+def _menu_auto():
+    conn = _menu_conn()
+    try:
+        row = conn.execute('SELECT username, days, done_day FROM menu_auto WHERE id = 1').fetchone()
+    finally:
+        conn.close()
+    return {'username': row[0], 'days': row[1], 'done_day': row[2]} if row else None
+
+
+def _menu_auto_empty(days, now=None):
+    """[(date, meal)] with nothing planned, from today to *days* ahead."""
+    now = now or datetime.now(TASKS_TZ)
+    last = (now.date() + timedelta(days=days)).isoformat()
+    conn = _menu_conn()
+    try:
+        taken = {(d, MENU_MEAL_ALIASES.get(m, m)) for d, m in conn.execute(
+            "SELECT day, meal FROM menu_entries WHERE status = 'planned' AND day BETWEEN ? AND ?",
+            (now.date().isoformat(), last))}
+    finally:
+        conn.close()
+    out = []
+    for i in range(days + 1):
+        d = (now.date() + timedelta(days=i)).isoformat()
+        out += [(d, k) for k, _l, _e in MENU_MEALS if (d, k) not in taken
+                and (i or now.hour < MENU_AUTO_LAST_HOUR.get(k, 24))]
+    return out
+
+
+def _menu_auto_prompt(username, slots):
+    conn = _menu_conn()
+    try:
+        rows = conn.execute("SELECT day, meal, dish, note FROM menu_entries WHERE status = 'planned' "
+                            'ORDER BY day DESC LIMIT ?', (MENU_AUTO_HISTORY,)).fetchall()
+    finally:
+        conn.close()
+    idea = t_for(username, 'menu.auto_note')
+    line = lambda d, m, dish, note: (f'- {d} {MENU_MEAL_ALIASES.get(m, m)}: {dish}'   # noqa: E731
+                                     + (' (your idea)' if note == idea else ''))
+    known = '\n'.join(line(*x) for x in rows) or '(nothing planned before)'
+    want = '\n'.join(f'- {d} ({MENU_WEEKDAYS[date.fromisoformat(d).weekday()]}) {m}' for d, m in slots)
+    return (
+        "[HomeCore system] Plan the family's meals for these empty slots of the house menu:\n"
+        f'{want}\n\n'
+        'What has been on the menu, newest first. Those not marked as your idea were chosen by the '
+        f'family, so they say what this family eats:\n{known}\n\n'
+        '- Everyday home cooking this family would really make, from ingredients in season and easy to '
+        'buy where they live. Quicker on weekdays; more time at the weekend; fitting on a holiday.\n'
+        '- Balanced over the days: vary the protein, include legumes and vegetables, a lighter dinner '
+        'after a heavy lunch. Do not repeat a dish of the last 10 days, nor in this list.\n'
+        '- Respect anything you know about allergies, intolerances and what somebody does not eat.\n'
+        f'- The name of the dish only, as the family would say it, in {_reply_language(username)}, '
+        '34 characters at most: it goes on a small screen.\n'
+        '- Use no tools and write nothing to the menu: HomeCore does that with your answer.\n\n'
+        'Answer with JSON only, one object per slot above:\n'
+        '[{"day": "YYYY-MM-DD", "meal": "lunch" or "dinner", "dish": "..."}]')
+
+
+def _menu_auto_parse(answer, slots):
+    """{slot: dish} out of the model's answer, for the slots asked and no other."""
+    m = re.search(r'\[.*\]', answer or '', re.S)
+    try:
+        items = json.loads(m.group(0)) if m else []
+    except ValueError:
+        return {}
+    out = {}
+    for it in items if isinstance(items, list) else []:
+        if not isinstance(it, dict):
+            continue
+        slot = (str(it.get('day') or ''), str(it.get('meal') or ''))
+        dish = ' '.join(str(it.get('dish') or '').split())[:MENU_DISH_MAX_LEN]
+        if slot in slots and dish and slot not in out:
+            out[slot] = dish
+    return out
+
+
+def _menu_auto_run(now=None):
+    """Fill the empty slots once. How many dishes were added, or None when
+    there was nothing to do today."""
+    with _menu_auto_guard:
+        conf = _menu_auto()
+        now = now or datetime.now(TASKS_TZ)
+        day = now.date().isoformat()
+        if not conf or conf['days'] < 1 or conf['done_day'] == day or now.hour < MENU_AUTO_HOUR \
+                or _menu_auto_tries.get(day, 0) >= MENU_AUTO_TRIES:
+            return None
+        username, slots, added = conf['username'], _menu_auto_empty(conf['days'], now), 0
+        if slots:
+            for old in [d for d in _menu_auto_tries if d != day]:
+                del _menu_auto_tries[old]
+            _menu_auto_tries[day] = _menu_auto_tries.get(day, 0) + 1
+            answer = _run_nanobot_turn(username, f'homeweb:{username}:{day}:ev-menu',
+                                       _menu_auto_prompt(username, slots), 280, powerful=True)
+            dishes = _menu_auto_parse(answer, slots)
+            conn = _menu_conn()
+            try:
+                for (d, meal), dish in dishes.items():
+                    # Somebody may have planned it while the model was thinking:
+                    # the slot's unique index keeps theirs.
+                    added += conn.execute(
+                        'INSERT OR IGNORE INTO menu_entries (week,day,meal,dish,note,status,added_by,added_at) '
+                        "VALUES (?,?,?,?,?,'planned',?,?)",
+                        (_menu_valid_week(d), d, meal, dish, t_for(username, 'menu.auto_note'), username,
+                         int(time.time() * 1000))).rowcount
+            finally:
+                conn.close()
+            app.logger.info('menu: %d of %d empty meals planned by the assistant', added, len(slots))
+            if len(dishes) < len(slots):
+                return added                 # the rest on the next look
+        conn = _menu_conn()
+        try:
+            conn.execute('UPDATE menu_auto SET done_day = ? WHERE id = 1', (day,))
+        finally:
+            conn.close()
+        return added
+
+
+def _menu_auto_loop():
+    time.sleep(60)                           # the assistants restart with the portal
+    while True:
+        try:
+            _menu_auto_run()
+        except Exception:                    # noqa: BLE001 -- tomorrow is another menu
+            app.logger.exception('menu: planning the empty days failed')
+        _menu_auto_wake.wait(MENU_AUTO_EVERY_S)
+        _menu_auto_wake.clear()
+
+
+def start_menu_auto():
+    global _menu_auto_started
+    if _menu_auto_started:
+        return False
+    _menu_auto_started = True
+    threading.Thread(target=_menu_auto_loop, daemon=True, name='menu-auto').start()
+    return True
+
+
+@app.route('/menu/api/auto', methods=['GET', 'POST'])
+@api_login_required
+def menu_api_auto():
+    """How many days ahead Alfred keeps planned. POST {"days": 3}, 0 for off;
+    parents only. A change is acted on at once."""
+    if request.method == 'POST':
+        me = session['user']
+        if not _tasks_is_admin(me):
+            return jsonify(error='only a parent can change this'), 403
+        try:
+            days = int((request.get_json(silent=True) or {}).get('days'))
+        except (TypeError, ValueError):
+            return jsonify(error='days: how many days ahead, 0 to stop'), 400
+        if not 0 <= days <= MENU_AUTO_MAX_DAYS:
+            return jsonify(error=f'days is 0 to {MENU_AUTO_MAX_DAYS}'), 400
+        conn = _menu_conn()
+        try:
+            conn.execute("INSERT INTO menu_auto (id, username, days) VALUES (1, ?, ?) ON CONFLICT(id) "
+                         "DO UPDATE SET username = excluded.username, days = excluded.days, done_day = ''",
+                         (me, days))
+        finally:
+            conn.close()
+        _menu_auto_tries.clear()
+        _menu_auto_wake.set()
+    conf = _menu_auto() or {'days': 0}
+    return jsonify(ok=True, days=conf['days'],
+                   empty=len(_menu_auto_empty(conf['days'])) if conf['days'] else 0)
 
 
 def _menu_chat_link():
@@ -18007,6 +18198,7 @@ LOGIN_KEYED_TABLES = (
     ('devices.db', 'app_devices', 'login'),
     # Fix requests: whose words they are, and so who may read them back.
     ('improve.db', 'improve_requests', 'username'),
+    ('menu.db', 'menu_auto', 'username'),
     # Work one profession asked another for, on this person's behalf.
     ('bgtasks.db', 'delegations', 'username'),
     # The phone's calendars: whose phone sent them.
@@ -31519,6 +31711,7 @@ if __name__ == '__main__':
     init_geo_db()
     init_grocery_db()
     init_menu_db()
+    start_menu_auto()
     init_notif_db()
     init_wa_db()
     init_mail_archive_db()
