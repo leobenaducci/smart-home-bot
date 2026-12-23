@@ -3069,6 +3069,11 @@ def _iter_sessions(msgs, space=None):
         if m.get('project') and not cur.get('project'):
             cur['project'] = m['project']
         text = (m.get('text') or '').strip()
+        # A request's opening message was filed without its project until
+        # 2026-12-23, so one nobody had answered yet stood under "No project".
+        if space == OPENCODE_SPACE and not cur.get('project') and m.get('role') == 'user' \
+                and _IMPROVE_PROMPT_RE.match(text):
+            cur['project'] = IMPROVE_PROJECT
         if text:
             cur['preview'] = text[:120]          # ends up holding the last thing said
             if not cur['first_user'] and m.get('role') == 'user':
@@ -7501,10 +7506,6 @@ def chat_send():
     # of them, which is worse than in neither: the same question answered two
     # ways depending on whether Alfred happened to be busy.
     project = _valid_project(body, space)
-    msg_content = _compose_turn_content(username, content, images, docs, space,
-                                        project=project,
-                                        reply_to=_valid_reply(body),
-                                        here=_valid_here(body))
 
     # The page names the conversation this message belongs to (it persisted the
     # user message with that same start). No `conv` — stale cached page — falls
@@ -7518,8 +7519,15 @@ def chat_send():
     day = _conversation_day(username, day, conv_req, space)
     conv, _ = _conv_resolve(username, day, requested=conv_req if conv_req > 0 else None,
                             space=space)
+    asked = None
     if space == OPENCODE_SPACE:
         _improve_link_sent(username, day, conv, content)
+        if project == IMPROVE_PROJECT:
+            asked = _improve_from_chat(username, day, conv, content)
+    msg_content = _compose_turn_content(username, asked or content, images, docs, space,
+                                        project=project,
+                                        reply_to=_valid_reply(body),
+                                        here=_valid_here(body))
 
     # Anything Alfred spawns into the *background* is still delivered separately
     # through /chat/agent-event, so a task may take three hours and the phone
@@ -9685,7 +9693,8 @@ def _improve_start(username, rid, problem, context):
         prompt = _improve_prompt((rid, problem, context), username)
         # Filed as the person's message: it is their request, it reads as the
         # first line of the conversation, and the reply files after it.
-        append_user_history(username, {'role': 'user', 'text': prompt, 'ts': conv, 'conv': conv},
+        append_user_history(username, {'role': 'user', 'text': prompt, 'ts': conv, 'conv': conv,
+                                   'project': IMPROVE_PROJECT},
                             day, OPENCODE_SPACE)
         _improve_turn(username, day, conv, prompt, api, nanobot_id)
     except Exception as exc:  # noqa: BLE001 -- a request filed is still worth the card
@@ -9725,6 +9734,32 @@ def _improve_link_sent(username, day, conv, content):
         conn.close()
 
 
+def _improve_from_chat(username, day, conv, content):
+    """A conversation started with + New on Alfred himself is a new fix request.
+
+    Its first message is the problem, so the request is filed and tied to the
+    conversation -- `improve publish` reads the person's yes from there -- and
+    the Programmer gets the same instructions a request asked in the chat does.
+    What the history keeps is the person's own words. The text to send, or None
+    when this is not a request's first message."""
+    if not (IMPROVE_DIR and conv) or _improve_conversation(username, conv) \
+            or _IMPROVE_PROMPT_RE.match(content or ''):
+        return None
+    if any(m.get('role') == 'bot' for m in _opencode_conv_msgs(username, conv)):
+        return None                      # a conversation already going: the nightly review's
+    problem = (content or '').strip() or 'See the attached.'
+    conn = _improve_conn()
+    try:
+        rid = conn.execute("INSERT INTO improve_requests (username, created_at, problem, context, "
+                           "origin, status, day, conv) VALUES (?,?,?,'','','investigating',?,?)",
+                           (username, int(time.time()), problem[:IMPROVE_TEXT_MAX], day,
+                            int(conv))).lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+    return _improve_prompt((rid, problem, ''), username)
+
+
 @app.route('/improve/api/review', methods=['POST'])
 @api_login_required
 def improve_review_start():
@@ -9744,7 +9779,8 @@ def improve_review_start():
         return jsonify(ok=False, error='no assistant for this member'), 409
     day = _writing_day(None)
     conv = int(time.time() * 1000)
-    append_user_history(username, {'role': 'user', 'text': prompt, 'ts': conv, 'conv': conv},
+    append_user_history(username, {'role': 'user', 'text': prompt, 'ts': conv, 'conv': conv,
+                                   'project': IMPROVE_PROJECT},
                         day, OPENCODE_SPACE)
     _improve_link_sent(username, day, conv, prompt)
     msg_content = _compose_turn_content(username, prompt, [], [], OPENCODE_SPACE,
@@ -9831,8 +9867,8 @@ def improve_request_publish():
         if not api:
             raise RuntimeError('no assistant for this member')
         ts = int(time.time() * 1000)
-        append_user_history(username, {'role': 'user', 'text': text, 'ts': ts, 'conv': conv},
-                            day, OPENCODE_SPACE)
+        append_user_history(username, {'role': 'user', 'text': text, 'ts': ts, 'conv': conv,
+                                   'project': IMPROVE_PROJECT}, day, OPENCODE_SPACE)
         # Through the conversation's queue, as a typed message goes: if the
         # Programmer is still answering there, this waits its turn instead of
         # talking over it on the same session.
