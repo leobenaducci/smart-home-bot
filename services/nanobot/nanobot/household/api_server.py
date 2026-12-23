@@ -174,6 +174,8 @@ _SSE_DONE = b"data: [DONE]\n\n"
 # Up here rather than inside the handler so the numbers can be read, changed
 # and driven by a test without going spelunking for them.
 _FIRST_TOKEN_BUDGET_S = 60.0
+# The most a request may ask for with `max_seconds`.
+_MAX_REQUEST_S = 1800.0
 _FIRST_TOKEN_BUDGET_POWERFUL_S = 120.0
 _IDLE_AFTER_START_BUDGET_S = 60.0
 
@@ -659,6 +661,12 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
             stream = body.get("stream", False)
             requested_model = body.get("model")
             no_escalate = bool(body.get("no_escalate", False))
+            # Work somebody handed over and is not sitting in front of (a
+            # commission between professions) says how long it may take: the
+            # default cut a design at minute five and nobody was told.
+            asked_s = body.get("max_seconds")
+            if isinstance(asked_s, (int, float)) and not isinstance(asked_s, bool) and asked_s > 0:
+                timeout_s = min(float(asked_s), _MAX_REQUEST_S)
             # A boolean, not a model name: the caller says "this turn is worth
             # the better model" and the deployment decides which one that is.
             # Letting a request name a model would make every client a place

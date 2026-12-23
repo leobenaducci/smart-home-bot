@@ -202,3 +202,11 @@ def test_the_everyday_alfred_can_be_asked(authed, monkeypatch):
     out = server.delegate_to_alfred(None, "the contents of pinout.svg in familia/")
     assert out == {"ok": True, "answer": "done"}
     assert seen == {"to": "alfred", "brief": "the contents of pinout.svg in familia/"}
+
+
+def test_how_a_commission_is_going_can_be_asked(authed, monkeypatch):
+    """Asked how the Designer was doing, the Programmer answered that it had no
+    way to know (2026-12-23)."""
+    assert "commission_status" in {t.name for t in asyncio.run(server.mcp.list_tools())}
+    monkeypatch.setattr(server._delegate, "status", lambda: {"ok": True, "commissions": [{"status": "running"}]})
+    assert server.commission_status(None)["commissions"][0]["status"] == "running"

@@ -1065,6 +1065,8 @@
   "chat.interrupted": "Interrumpido",
   "chat.turn_cut": "La respuesta se cortó: el servidor se reinició mientras se escribía. Volvé a enviar tu mensaje.",
   "chat.turn_failed": "⚠️ El Programador no pudo responder: {reason}. Puede que el modelo en la nube no esté disponible (sin crédito o con el límite de uso alcanzado) o caído; volvé a enviarlo más tarde.",
+  "delegate.done": "{who} terminó lo que pediste",
+  "delegate.failed": "{who} no pudo terminar lo que pediste",
   "improve.card_label": "Pedido de arreglo #{id}",
   "improve.card_why": "Abre el Programador con el arreglo ya escrito. Leelo y envialo.",
   "improve.card_started": "El Programador ya lo está investigando. Abrilo para seguirlo; pregunta antes de cambiar nada.",

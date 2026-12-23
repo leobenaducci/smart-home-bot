@@ -55,6 +55,7 @@ wrong.
 | `save_text` | write text to the person's share folder, return the chat link |
 | `share_project_file` | copy a file out of a checkout onto the share |
 | `delegate_to_designer` | commission a visual piece |
+| `commission_status` | how the work handed over is going, and how it ended |
 | `delegate_to_alfred` | ask the everyday Alfred for what only the household's skills reach (the share, devices, lists) |
 | `house_context` | which member, which folder, which checkout root |
 

@@ -44,13 +44,20 @@ class Delegate:
             raise DelegateError(
                 f"the portal did not answer ({type(exc).__name__})") from exc
 
-        if resp.status_code == 409:
-            # One delegation at a time per person. This is what stops a
-            # delegate delegating back, and it is also what keeps one question
-            # from fanning out into several turns on a small box.
+        return self._read(resp)
+
+    def status(self) -> dict:
+        """Every commission not finished, and the last day's."""
+        try:
+            with httpx.Client(timeout=httpx.Timeout(20.0), verify=self._verify) as http:
+                resp = http.get(f"{self._base}/chat/api/delegate", headers=self._headers)
+        except Exception as exc:                                  # noqa: BLE001
             raise DelegateError(
-                "there is already a delegation running for this account -- "
-                "answer with what you have rather than asking again.")
+                f"the portal did not answer ({type(exc).__name__})") from exc
+        return self._read(resp)
+
+    @staticmethod
+    def _read(resp) -> dict:
         if resp.status_code >= 400:
             detail = ""
             try:

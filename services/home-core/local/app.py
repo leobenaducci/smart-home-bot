@@ -2610,7 +2610,8 @@ def append_user_history(username, msg, day=None, space=None):
         msg = {**msg, 'ts': ts}
         # A held WhatsApp reply is filed once, by _wa_draft_hold, and its buttons
         # are on this copy: never taken for a repeat of an earlier one.
-        key = '' if msg.get('wa_draft') else _dedup_key(msg.get('text'))
+        # A commission's result is filed once too, and two may end in the same words.
+        key = '' if msg.get('wa_draft') or msg.get('ev') == 'ev-dlg' else _dedup_key(msg.get('text'))
         for prev in reversed(msgs[-10:]):
             if (prev.get('role') == msg.get('role')
                     and key and _dedup_key(prev.get('text')) == key
@@ -6566,11 +6567,80 @@ DELEGATE_SCOPE = 'dlg'
 # How long the caller's turn waits. The exec tool that invokes the skill dies at
 # 60 s, so anything above ~50 kills the *caller* rather than timing out here.
 DELEGATE_WAIT_S = 45
-# A delegate that outlives the wait keeps going and delivers into the caller's
-# conversation instead; this is the real ceiling on its work.
-DELEGATE_MAX_S = 420
-_delegations_inflight: dict = {}
+# The real ceiling on a commission's work. The assistant's API stops a turn at
+# 300 s unless told otherwise, so the request says this too: a design cut there
+# at minute five was lost with nobody told (2026-12-23).
+DELEGATE_MAX_S = 1200
+# A commission a restart of the portal cut is run again, this many times in all.
+DELEGATE_ATTEMPTS = 2
+# Waiting its turn: one runs at a time per person, the rest queue.
+DELEGATE_QUEUE_MAX = 5
+DELEGATE_KEEP = 100
 _delegations_guard = threading.Lock()
+_delegate_running: dict = {}    # username -> commission id this process is running
+_delegate_events: dict = {}     # commission id -> Event, set when it is over
+_DELEGATE_COLS = ('id', 'username', 'target', 'caller', 'day', 'conv', 'project', 'brief', 'status',
+                  'attempts', 'created', 'started', 'finished', 'answer', 'error', 'told')
+
+
+def init_delegations_db():
+    """Commissions between professions, kept: which conversation asked, how it
+    is going and how it ended. In memory they had no status anybody could ask
+    for, and a restart forgot them."""
+    conn = _bgtask_conn()
+    try:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS delegations (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                target TEXT NOT NULL,              -- a space, or 'alfred'
+                caller TEXT NOT NULL DEFAULT '',   -- the space that asked, '' for the ordinary chat
+                day TEXT NOT NULL DEFAULT '',
+                conv INTEGER NOT NULL DEFAULT 0,   -- the conversation that asked
+                project TEXT NOT NULL DEFAULT '',
+                brief TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',  -- queued | running | done | error | cancelled
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created INTEGER NOT NULL,
+                started INTEGER NOT NULL DEFAULT 0,
+                finished INTEGER NOT NULL DEFAULT 0,
+                answer TEXT NOT NULL DEFAULT '',
+                error TEXT NOT NULL DEFAULT '',
+                told INTEGER NOT NULL DEFAULT 0    -- the profession that asked has had the result
+            );
+            CREATE INDEX IF NOT EXISTS idx_delegations_user ON delegations(username, created DESC);
+        """)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _delegations(where, args=(), limit=20):
+    conn = _bgtask_conn()
+    try:
+        rows = conn.execute(f'SELECT {", ".join(_DELEGATE_COLS)} FROM delegations WHERE {where} '
+                            'ORDER BY created DESC, rowid DESC LIMIT ?', (*args, limit)).fetchall()
+    finally:
+        conn.close()
+    return [dict(zip(_DELEGATE_COLS, r)) for r in rows]
+
+
+def _delegation_set(did, only_if=None, **fields):
+    """Update one; with *only_if*, only from one of those statuses. Whether it did."""
+    conn = _bgtask_conn()
+    try:
+        n = conn.execute(
+            f'UPDATE delegations SET {", ".join(k + " = ?" for k in fields)} WHERE id = ?'
+            + (f' AND status IN ({", ".join("?" * len(only_if))})' if only_if else ''),
+            (*fields.values(), did, *(only_if or ()))).rowcount
+        conn.commit()
+        return n > 0
+    finally:
+        conn.close()
+
+
+def _delegate_title(target):
+    return CHAT_SPACES[target]['title'] if target in CHAT_SPACES else 'Alfred'
 
 
 def _delegate_chat_id(username, space):
@@ -6583,6 +6653,267 @@ def _delegate_chat_id(username, space):
     """
     scope = CHAT_SPACES[space]["scope"] if space else 'alfred'
     return f'homeweb:{username}:{_tasks_today().isoformat()}:{DELEGATE_SCOPE}-{scope}'
+
+
+def _delegate_origin(username, caller, origin):
+    """The conversation asking: (day, conv, project). From the assistant's own
+    session key when it sent one (NANOBOT_SESSION_KEY), else the turn this
+    person has running in that space -- the Programmer's tools do not know which
+    conversation they serve, and the portal does. conv 0 when nobody can say."""
+    parts = str(origin or '').split('homeweb:', 1)
+    if len(parts) == 2:
+        bits = ('homeweb:' + parts[1]).split(':')
+        conv, space = _chat_id_conv(bits)
+        if conv and bits[1] == username and space == caller:
+            return _valid_day(bits[2]), int(conv), ''
+    with _turns_lock:
+        live = [t for t in _turns.values() if t['user'] == username and not t['done']
+                and (t['space'] or None) == caller and t.get('conv')]
+    if live:
+        t = max(live, key=lambda x: x['started'])
+        return t['day'], int(t['conv']), t.get('project') or ''
+    return _tasks_today().isoformat(), 0, ''
+
+
+def _delegate_prompt(row, again=False):
+    asked_by = CHAT_SPACES[row['caller']]['title'] if row['caller'] in CHAT_SPACES else 'Alfred'
+    resumed = ('[You had started on this and were cut off before answering. Your earlier work may '
+               'still be there: finish it and deliver it, rather than starting over.]\n\n' if again else '')
+    if row['target'] == 'alfred':
+        return (
+            f'[Request from {asked_by}]\n'
+            f'The {asked_by}, another Alfred in this same house working for the same person, '
+            'cannot do this from where it is and is asking you. Do it with your own tools and '
+            'skills, as if the person had asked you, and answer with the result itself: what you '
+            'found or did, the contents asked for, any link exactly as the tool printed it. '
+            "Don't greet anybody and don't ask anything back -- what reads you is another "
+            'Alfred, not the person -- and do not delegate to anybody else. If you cannot do it, '
+            'say exactly why in one line.\n\n'
+            f'{resumed}{row["brief"]}')
+    return (
+        f'{_standing(_space_block(row["target"], row["username"]))}\n\n'
+        f'[Commission from {asked_by}]\n'
+        'Another Alfred in this same house is asking you for this so they can '
+        'give it to the person they are talking to. Work as you always do and '
+        '**deliver the piece**: produce the file with the `document` skill and '
+        'answer with the download link exactly as the script printed it, plus '
+        "one line on what you did. Don't greet anybody, don't ask anything back "
+        '— what reads you is another Alfred, not the person — and do not '
+        'delegate to anybody else.\n\n'
+        f'{resumed}{row["brief"]}')
+
+
+def _delegate_turn(username, chat_id, text, profile, on_step):
+    """The commission as one turn on the person's own instance: (answer, error).
+    Streamed, so each step it takes reaches *on_step* while it works.
+    `no_escalate`: a sub-agent could not call the skills, and its answer would
+    arrive somewhere else."""
+    user = find_user(username)
+    nanobot_id = user.get('nanobot_id') if user else None
+    if not nanobot_id:
+        return '', 'no assistant for this person'
+    out, deadline = [], time.time() + DELEGATE_MAX_S + 30
+    try:
+        with requests.post(
+                f'{nanobot_url(nanobot_id)}/chat/completions', headers=nanobot_auth_headers(nanobot_id),
+                json={'messages': [{'role': 'user', 'content': text}], 'stream': True,
+                      'session_id': chat_id, 'channel': 'websocket', 'chat_id': chat_id,
+                      'profile': profile, 'no_escalate': True, 'max_seconds': DELEGATE_MAX_S},
+                stream=True, timeout=(10, DELEGATE_MAX_S + 30)) as r:
+            if not r.ok:
+                return '', f'the assistant answered HTTP {r.status_code}'
+            for line in r.iter_lines():
+                if time.time() > deadline:
+                    return '', f'it was still working after {DELEGATE_MAX_S // 60} minutes'
+                if not line.startswith(b'data: '):
+                    continue
+                if line[6:] == b'[DONE]':
+                    break
+                try:
+                    chunk = json.loads(line[6:])
+                except ValueError:
+                    continue
+                if 'error' in chunk:
+                    err = chunk['error']
+                    return '', str(err.get('message') if isinstance(err, dict) else err)[:300]
+                if isinstance(chunk.get('step'), dict):
+                    on_step(chunk['step'])
+                    continue
+                try:
+                    out.append(chunk['choices'][0]['delta'].get('content') or '')
+                except (KeyError, IndexError, TypeError, AttributeError):
+                    continue
+    except requests.RequestException as e:
+        app.logger.warning('delegate: turn failed for %s: %s', username, e)
+        return '', f'the connection to the assistant was lost ({type(e).__name__})'
+    answer = ''.join(out).strip()
+    return answer, '' if answer else 'it finished without answering anything'
+
+
+def _delegate_run(row):
+    """Do one commission and settle it. Its steps go on the background panel,
+    so the person can watch it there too."""
+    username, did = row['username'], row['id']
+    label = f"{_delegate_title(row['target'])}: {' '.join(row['brief'].split())[:80]}"
+    _bgtask_start(username, did, label, row['day'], str(row['conv'] or ''), row['caller'])
+
+    def on_step(step):
+        if step.get('type') == 'tool':
+            _bgtask_event(username, did, 'tool', text=str(step.get('name') or ''),
+                          detail=str(step.get('detail') or '')[:300])
+        elif step.get('type') == 'thinking':
+            _bgtask_event(username, did, 'thought', text=str(step.get('text') or ''))
+
+    space = row['target'] if row['target'] in CHAT_SPACES else None
+    try:
+        answer, error = _delegate_turn(username, _delegate_chat_id(username, space),
+                                       _delegate_prompt(row, again=row['attempts'] > 1), space, on_step)
+    except Exception as e:  # noqa: BLE001 -- whatever it was, whoever asked is told
+        app.logger.exception('delegate: %s broke', did)
+        answer, error = '', f'it broke ({type(e).__name__})'
+    done = _delegation_set(did, only_if=('running',), status='done' if answer else 'error', answer=answer,
+                           error=error, finished=int(time.time()))
+    if done:                       # else cancelled while it worked: that is how it ended
+        _bgtask_finish(username, did, 'done' if answer else 'error')
+        _bgtask_set_result(username, did, answer or error)
+        app.logger.info('delegate: %s to %s for %s: %s', did, row['target'], username, error or 'done')
+
+
+def _delegate_deliver(did):
+    """Put how a commission ended in the conversation that asked, unless the
+    asker got it in hand. Failures too: silence reads as still working."""
+    rows = _delegations('id = ?', (did,))
+    if not rows or rows[0]['told'] or rows[0]['status'] not in ('done', 'error'):
+        return
+    row = rows[0]
+    username, caller = row['username'], row['caller'] or None
+    who = _delegate_title(row['target'])
+    if row['status'] == 'done':
+        head = t_for(username, 'delegate.done', who=who)
+        text = f'🎨 **{head}**\n\n{row["answer"]}'
+    else:
+        head = t_for(username, 'delegate.failed', who=who)
+        about = ' '.join(row['brief'].split())[:160]
+        text = f'⚠️ **{head}**\n\n{row["error"]}\n\n> {about}'
+    day = _conversation_day(username, _tasks_today().isoformat(), row['conv'], caller)
+    entry = {'role': 'bot', 'ts': int(time.time() * 1000), 'text': text, 'ev': 'ev-dlg'}
+    if row['conv']:
+        entry['conv'] = row['conv']
+    if row['project']:
+        entry['project'] = row['project']
+    if append_user_history(username, entry, day, caller):
+        topic = _ntfy_topic(username)
+        if topic and not _user_watching(username):
+            send_ntfy(topic, head, title='Alfred', tags='art',
+                      click=chat_link(date=day, space=caller, conv=row['conv'] or None))
+
+
+def _delegate_pump(username):
+    """Run this person's commissions one after another until none is waiting.
+    One at a time: they are turns on one small box, and those to one profession
+    share its session."""
+    while True:
+        with _delegations_guard:
+            if username in _delegate_running:
+                return
+            waiting = _delegations("username = ? AND status = 'queued'", (username,), limit=1000)
+            if not waiting:
+                return
+            row = waiting[-1]
+            row['attempts'] += 1
+            _delegation_set(row['id'], status='running', attempts=row['attempts'], started=int(time.time()))
+            _delegate_running[username] = row['id']
+        try:
+            _delegate_run(row)
+        finally:
+            with _delegations_guard:
+                _delegate_running.pop(username, None)
+                ev = _delegate_events.pop(row['id'], None)
+            if ev:
+                ev.set()           # somebody is waiting on it, and delivers if they left
+            else:
+                _delegate_deliver(row['id'])
+
+
+def _delegate_recover():
+    """After a restart: what was running starts again, once; what was waiting
+    goes on; what cannot is said."""
+    users = set()
+    for row in _delegations("status IN ('running', 'queued')", limit=1000):
+        if row['status'] == 'running':
+            if row['attempts'] >= DELEGATE_ATTEMPTS:
+                _delegation_set(row['id'], status='error', finished=int(time.time()),
+                                error='the portal restarted while it was working, twice')
+                _bgtask_finish(row['username'], row['id'], 'error')
+                _delegate_deliver(row['id'])
+                continue
+            _delegation_set(row['id'], status='queued')
+        users.add(row['username'])
+    for u in users:
+        threading.Thread(target=_delegate_pump, args=(u,), daemon=True).start()
+    return len(users)
+
+
+def start_delegate_recovery():
+    # A moment for the assistants: a deploy of the whole stack restarts them too.
+    timer = threading.Timer(20, _delegate_recover)
+    timer.daemon = True
+    timer.start()
+
+
+def _delegation_public(row, now=None):
+    """One commission as the profession that asked reads it."""
+    now = now or int(time.time())
+    out = {'id': row['id'], 'to': _delegate_title(row['target']), 'status': row['status'],
+           'brief': ' '.join(row['brief'].split())[:200],
+           'asked': datetime.fromtimestamp(row['created'], TASKS_TZ).strftime('%H:%M')}
+    if row['status'] == 'queued':
+        out['waiting_s'] = now - row['created']
+    elif row['status'] == 'running':
+        out['running_s'] = now - row['started']
+        out['stops_after_s'] = DELEGATE_MAX_S
+        steps = [e for e in _bgtask_events(row['username'], row['id']) if e['kind'] == 'tool']
+        out['steps'] = len(steps)
+        if steps:
+            out['last_step'] = f"{steps[-1]['text']} {' '.join(steps[-1]['detail'].split())[:120]}".strip()
+            out['last_step_s_ago'] = now - steps[-1]['ts']
+        # What this one's kind has taken here, for "how long?".
+        took = sorted(r['finished'] - r['started'] for r in _delegations(
+            "username = ? AND target = ? AND status = 'done' AND started > 0",
+            (row['username'], row['target'])))
+        if len(took) >= 3:
+            out['usually_takes_s'] = took[len(took) // 2]
+    else:
+        out['took_s'] = max(0, row['finished'] - (row['started'] or row['created']))
+        if row['answer']:
+            out['answer'] = row['answer']
+        if row['error']:
+            out['error'] = row['error']
+    return out
+
+
+def _delegations_untold(username, conv, space):
+    """What came back to this conversation since its assistant last spoke, as
+    context for the turn starting now: it is on the person's screen, and the
+    assistant's own session has no record of it. The Programmer reads it in the
+    handover instead (_opencode_handover)."""
+    if not conv or space in PRIVATE_SPACES or _opencode_on(space, username):
+        return ''
+    try:
+        rows = _delegations("username = ? AND conv = ? AND caller = ? AND told = 0 "
+                            "AND status IN ('done', 'error')", (username, int(conv), space or ''), limit=5)
+    except sqlite3.Error as e:     # a note beside the message, never worth the message
+        app.logger.warning('delegate: could not read what came back: %s', e)
+        return ''
+    if not rows:
+        return ''
+    for r in rows:
+        _delegation_set(r['id'], told=1)
+    return ('[Delivered in this conversation since you last wrote: work you had asked another '
+            'Alfred for. The person has already seen it.]\n'
+            + '\n\n'.join(f"- {_delegate_title(r['target'])} "
+                          + (f"finished: {r['answer'][:3000]}" if r['answer'] else f"could not do it: {r['error']}")
+                          for r in reversed(rows)))
 
 
 def _run_nanobot_turn(username, chat_id, text, timeout, profile=None, images=None):
@@ -6630,8 +6961,8 @@ def chat_api_delegate():
 
     Answers inline when the delegate finishes inside DELEGATE_WAIT_S, which is
     the common case for a chart. A longer piece keeps running and is delivered
-    into the caller's conversation the same way a background task is, so the
-    caller is never left holding a promise that never arrives.
+    into the conversation that asked, however it ends; `GET` says how it is
+    going meanwhile.
     """
     username = session['user']
     body = request.get_json(silent=True) or {}
@@ -6648,90 +6979,72 @@ def chat_api_delegate():
         return jsonify(error='the private chat cannot be delegated to'), 400
     if not space and not to_alfred:
         return jsonify(error=f'unknown profession: {body.get("to")!r}. '
-                             f'Son: alfred, {", ".join(CHAT_SPACES)}'), 400
+                             f'One of: alfred, {", ".join(CHAT_SPACES)}'), 400
     brief = (body.get('brief') or '').strip()
     if not brief:
         return jsonify(error='`brief` is missing: what you are asking them for'), 400
-
-    # One at a time per person. This is what stops a delegate delegating back —
-    # the second call is refused rather than recursing — and it also keeps one
-    # question from starting a fan-out of turns on the same small box.
-    now = time.time()
+    target, caller = space or 'alfred', _valid_space(body.get('from'))
+    origin = str(body.get('origin') or '')[:200]
+    day, conv, project = _delegate_origin(username, caller, origin)
+    if caller == OPENCODE_SPACE and conv and not project:
+        project = _conversation_project(username, conv) or ''
+    active = _delegations("username = ? AND status IN ('queued', 'running')", (username,))
+    # Whoever receives a commission cannot pass it on: that chain has no end.
+    # Its own session says so; a tool that sends no session is somebody with no
+    # turn of the person's running, while a commission to that same space is.
+    if f':{DELEGATE_SCOPE}-' in origin or (not conv and any(
+            r['status'] == 'running' and r['target'] == (caller or 'alfred') for r in active)):
+        return jsonify(error='you are doing a commission yourself and cannot pass it on: '
+                             'answer with what you can do'), 409
+    # The same thing asked again is the same commission, not a second copy.
+    same = next((r for r in active if r['target'] == target
+                 and ' '.join(r['brief'].split()) == ' '.join(brief.split())), None)
+    if same:
+        return jsonify(ok=True, pending=True, duplicate=True, **{'from': _delegate_title(target)},
+                       **_delegation_public(same))
+    if len(active) >= DELEGATE_QUEUE_MAX:
+        return jsonify(error=f'there are already {len(active)} commissions waiting; '
+                             'let one finish first'), 409
+    did, now = f'{DELEGATE_SCOPE}-{secrets.token_hex(6)}', int(time.time())
+    conn = _bgtask_conn()
+    try:
+        conn.execute('INSERT INTO delegations (id, username, target, caller, day, conv, project, brief, '
+                     'created) VALUES (?,?,?,?,?,?,?,?,?)',
+                     (did, username, target, caller or '', day, conv, project, brief, now))
+        conn.execute("DELETE FROM delegations WHERE username = ? AND status NOT IN ('queued', 'running') "
+                     'AND id NOT IN (SELECT id FROM delegations WHERE username = ? '
+                     'ORDER BY created DESC LIMIT ?)', (username, username, DELEGATE_KEEP))
+        conn.commit()
+    finally:
+        conn.close()
+    over = threading.Event()
     with _delegations_guard:
-        started = _delegations_inflight.get(username, 0)
-        if now - started < DELEGATE_MAX_S:
-            return jsonify(error='there is already a delegation running for this account; '
-                                 'contesta con lo que tengas y no la repitas'), 409
-        _delegations_inflight[username] = now
-
-    meta = CHAT_SPACES[space] if space else {'title': 'Alfred', 'scope': 'alfred'}
-    caller = _valid_space(body.get('from'))
-    asked_by = CHAT_SPACES[caller]['title'] if caller else 'Alfred'
-    if to_alfred:
-        prompt = (
-            f'[Request from {asked_by}]\n'
-            f'The {asked_by}, another Alfred in this same house working for the same person, '
-            'cannot do this from where it is and is asking you. Do it with your own tools and '
-            'skills, as if the person had asked you, and answer with the result itself: what you '
-            'found or did, the contents asked for, any link exactly as the tool printed it. '
-            "Don't greet anybody and don't ask anything back -- what reads you is another "
-            'Alfred, not the person -- and do not delegate to anybody else. If you cannot do it, '
-            'say exactly why in one line.\n\n'
-            f'{brief}')
-    else:
-        prompt = (
-            f'{_standing(_space_block(space, username))}\n\n'
-            f'[Commission from {asked_by}]\n'
-            'Another Alfred in this same house is asking you for this so they can '
-            'give it to the person they are talking to. Work as you always do and '
-            '**deliver the piece**: produce the file with the `document` skill and '
-            'answer with the download link exactly as the script printed it, plus '
-            "one line on what you did. Don't greet anybody, don't ask anything back "
-            '— what reads you is another Alfred, not the person — and do not '
-            'delegate to anybody else.\n\n'
-            f'{brief}')
-    chat_id = _delegate_chat_id(username, space)
-
-    def _finish(answer):
+        _delegate_events[did] = over
+    threading.Thread(target=_delegate_pump, args=(username,), daemon=True).start()
+    if not over.wait(DELEGATE_WAIT_S):
         with _delegations_guard:
-            _delegations_inflight.pop(username, None)
-        return answer
+            still = _delegate_events.pop(did, None)
+        if still:                  # from here it is delivered when it ends
+            row = _delegations('id = ?', (did,))[0]
+            return jsonify(ok=True, pending=True, **{'from': _delegate_title(target)},
+                           **_delegation_public(row))
+    _delegation_set(did, told=1)
+    row = _delegations('id = ?', (did,))[0]
+    if not row['answer']:
+        return jsonify(error=f'{_delegate_title(target)} could not do it: {row["error"] or row["status"]}'), 502
+    return jsonify(ok=True, id=did, **{'from': _delegate_title(target), 'answer': row['answer']})
 
-    result: dict = {}
 
-    def _work():
-        result['answer'] = _run_nanobot_turn(username, chat_id, prompt,
-                                             DELEGATE_MAX_S, profile=space)
-
-    worker = threading.Thread(target=_work, daemon=True)
-    worker.start()
-    worker.join(DELEGATE_WAIT_S)
-
-    if not worker.is_alive():
-        answer = _finish(result.get('answer'))
-        if not answer:
-            return jsonify(error=f'{meta["title"]} no pudo con el encargo'), 502
-        return jsonify(ok=True, **{'from': meta['title'], 'answer': answer})
-
-    # Still working. Hand the rest to a watcher that delivers it where the
-    # caller's conversation will pick it up, and tell the caller to say so.
-    def _deliver_when_done():
-        worker.join(DELEGATE_MAX_S)
-        answer = _finish(result.get('answer'))
-        if not answer:
-            return
-        day = _tasks_today().isoformat()
-        entry = {'role': 'bot', 'ts': int(time.time() * 1000),
-                 'text': f'🎨 {meta["title"]} finished the commission:\n\n{answer}'}
-        if append_user_history(username, entry, day, caller):
-            topic = _ntfy_topic(username)
-            if topic and not _user_watching(username):
-                send_ntfy(topic, f'{meta["title"]} finished what you asked for',
-                          title='Alfred', tags='art',
-                          click=chat_link(date=day, space=caller))
-
-    threading.Thread(target=_deliver_when_done, daemon=True).start()
-    return jsonify(ok=True, pending=True, **{'from': meta['title']})
+@app.route('/chat/api/delegate', methods=['GET'])
+@api_login_required
+def chat_api_delegate_status():
+    """How the commissions are going: every one not finished, and the ones that
+    ended today -- for "how is the Designer doing?", which had no answer."""
+    username, now = session['user'], int(time.time())
+    rows = _delegations("username = ? AND (status IN ('queued', 'running') OR finished > ?)",
+                        (username, now - 24 * 3600), limit=10)
+    return jsonify(ok=True, now=datetime.fromtimestamp(now, TASKS_TZ).strftime('%H:%M'),
+                   commissions=[_delegation_public(r, now) for r in rows])
 
 
 @app.route('/chat/background-tasks')
@@ -6791,6 +7104,21 @@ def chat_background_task_cancel(task_id):
         # Already over. The outcome the caller wanted is the outcome, so this is
         # not an error — it just did not need doing.
         return jsonify(ok=True, status=task.get('status'), cancelled=False)
+
+    if task_id.startswith(f'{DELEGATE_SCOPE}-'):
+        # A commission is a turn of its own session, not a sub-agent.
+        rows = _delegations('id = ? AND username = ?', (task_id, username))
+        if rows and _delegation_set(task_id, only_if=('queued', 'running'), status='cancelled',
+                                    finished=int(time.time())):
+            space = rows[0]['target'] if rows[0]['target'] in CHAT_SPACES else None
+            api, nanobot_id = _nanobot_for(username)
+            try:
+                requests.post(f'{api}/stop', headers=nanobot_auth_headers(nanobot_id), timeout=10,
+                              json={'channel': 'websocket', 'chat_id': _delegate_chat_id(username, space)})
+            except requests.RequestException as e:
+                app.logger.warning('delegate: stop unreachable for %s: %s', username, e)
+        _bgtask_finish(username, task_id, 'cancelled')
+        return jsonify(ok=True, status='cancelled', cancelled=True)
 
     user = find_user(username)
     nanobot_id = user.get('nanobot_id') if user else None
@@ -7362,7 +7690,7 @@ def _here_line(here):
 
 
 def _compose_turn_content(username, content, images, docs, space, seed=None,
-                          project=None, reply_to=None, here=None):
+                          project=None, reply_to=None, here=None, conv=None):
     """What nanobot is actually sent for one turn.
 
     The whole assembly — location, attachments, the space's standing
@@ -7394,6 +7722,9 @@ def _compose_turn_content(username, content, images, docs, space, seed=None,
     events_block = '' if seed else _event_context_block(username, content, space)
     if events_block:
         text = f'{_turn_context(events_block)}\n\n{text}' if text else _turn_context(events_block)
+    came_back = _delegations_untold(username, conv, space)
+    if came_back:
+        text = f'{_turn_context(came_back)}\n\n{text}' if text else _turn_context(came_back)
     # Attachments first, the person's question last: what they actually asked
     # should sit next to the answer, not sixty thousand characters above it.
     doc_block = _documents_block(docs)
@@ -7527,7 +7858,7 @@ def chat_send():
     msg_content = _compose_turn_content(username, asked or content, images, docs, space,
                                         project=project,
                                         reply_to=_valid_reply(body),
-                                        here=_valid_here(body))
+                                        here=_valid_here(body), conv=conv)
 
     # Anything Alfred spawns into the *background* is still delivered separately
     # through /chat/agent-event, so a task may take three hours and the phone
@@ -8485,12 +8816,19 @@ def _opencode_handover(username, conv, since_ms, engine):
            and m.get('role') in ('user', 'bot') and (m.get('text') or '').strip()]
     if not new:
         return ''
+    if all(m.get('ev') == 'ev-dlg' for m in new):
+        # Nobody took over from anybody: what it asked another Alfred for came back.
+        return ('[Delivered in this conversation since you last wrote: work you had asked another '
+                'Alfred for. The person has already seen it.]\n\n'
+                + '\n\n'.join(m['text'].strip()[:OPENCODE_HANDOVER_MSG_CHARS] for m in new)
+                + "\n\n---\n\nThe person's new message:\n")
 
     def line(m):
         text = _strip_leaked_calls(m['text']).strip()
         if len(text) > OPENCODE_HANDOVER_MSG_CHARS:
             text = text[:OPENCODE_HANDOVER_MSG_CHARS] + ' [...]'
-        return ('Person: ' if m['role'] == 'user' else 'Programmer: ') + text
+        return ('Person: ' if m['role'] == 'user' else
+                'Another Alfred, asked for this: ' if m.get('ev') == 'ev-dlg' else 'Programmer: ') + text
 
     # The opening (the request) and as much of the end as fits.
     lines = [line(m) for m in new]
@@ -11409,7 +11747,7 @@ def _queue_advance(username, chat_id):
                                             docs, item['space'],
                                             seed=item.get('seed'),
                                             project=item.get('project'),
-                                            reply_to=item.get('reply_to'))
+                                            reply_to=item.get('reply_to'), conv=item['conv'])
         return _turn_launch(username, item['day'], item['conv'], item['space'],
                             msg_content, api, nanobot_id,
                             project=item.get('project'))
@@ -17289,6 +17627,8 @@ LOGIN_KEYED_TABLES = (
     ('devices.db', 'app_devices', 'login'),
     # Fix requests: whose words they are, and so who may read them back.
     ('improve.db', 'improve_requests', 'username'),
+    # Work one profession asked another for, on this person's behalf.
+    ('bgtasks.db', 'delegations', 'username'),
     # The phone's calendars: whose phone sent them.
     ('calendar.db', 'cal_events', 'username'),
     ('calendar.db', 'cal_sync', 'username'),
@@ -30810,6 +31150,8 @@ if __name__ == '__main__':
     start_gpu_sampler()
     start_opencode_recovery()
     init_bgtask_db()
+    init_delegations_db()
+    start_delegate_recovery()
     init_improve_db()
     init_persona_db()
     init_theme_db()

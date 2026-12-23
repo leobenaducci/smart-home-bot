@@ -933,7 +933,7 @@ nanobot should not have to track HomeCore's `CHAT_SPACES`.
 
 The Teacher needs a plot and the Designer is the one who can draw it. Rather
 than teach every persona every other persona's craft, a profession writes a
-brief and hands it over: `{"to": "disenador", "brief": "...", "from": "profesor"}`.
+brief and hands it over: `{"to": "designer", "brief": "...", "from": "teacher"}`.
 
 The delegate runs as an **ordinary turn** — same instance, same user, all its
 skills — with the *target's* standing block and a session of its own
@@ -944,10 +944,16 @@ it could not call `document`, which is the whole point of asking.
 
 It answers inline when the delegate finishes within `DELEGATE_WAIT_S` (45 s —
 the exec tool that invokes the skill dies at 60, so waiting longer would kill
-the *caller*). A longer piece keeps running and is delivered into the caller's
-conversation the same way a background answer is, so nobody is left holding a
-promise. `_delegations_inflight` allows one per person at a time, which is also
-what stops a delegate delegating back: the second call gets a 409.
+the *caller*). A longer piece keeps running and is delivered into the
+conversation that asked -- found from the assistant's session key, or from the
+turn the person has running in that space -- whether it worked or not.
+
+Every commission is a row in `bgtasks.db`'s `delegations`: one runs at a time
+per person and the rest queue, its steps show on the background panel, and `GET
+/chat/api/delegate` (the skill's `status`, the Programmer's
+`commission_status`) says how each is going. One a portal restart cut is run
+again once. A delegate delegating back is refused with a 409, told by its own
+`dlg-` session.
 
 The `dlg-` scope is not in `CHAT_SPACES` on purpose — a stray relayed message
 from that turn stays unstamped instead of being filed into a profession's

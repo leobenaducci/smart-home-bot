@@ -1,6 +1,6 @@
 ---
 name: profession
-description: "Invoke with JSON: {\"skill\":\"profession\",\"action\":\"delegate\",\"to\":\"designer\",\"brief\":\"...\"}. Ask another of the house's assistants — Programmer, Teacher or Designer — to produce something outside your own remit and hand it back finished. Use it when the request is clearly another one's trade: a chart, a poster or a web page (Designer); a code or network review (Programmer); a lesson or homework help (Teacher)."
+description: "Invoke with JSON: {\"skill\":\"profession\",\"action\":\"delegate\",\"to\":\"designer\",\"brief\":\"...\"}. Ask another of the house's assistants — Programmer, Teacher or Designer — to produce something outside your own remit and hand it back finished, or see how that is going ({\"skill\":\"profession\",\"action\":\"status\"}). Use it when the request is clearly another one's trade: a chart, a poster or a web page (Designer); a code or network review (Programmer); a lesson or homework help (Teacher)."
 metadata: {"nanobot":{"translatable":true}}
 ---
 
@@ -50,9 +50,28 @@ the download link exactly as the script generated it.
 - If it returns `{"ok": true, "pending": true}`, the commission was long and is
   still running: say so in one line ("I'm preparing it, I'll tell you the
   moment it's ready") and **carry on with your own work**. It arrives in this
-  same conversation by itself when it finishes.
+  same conversation by itself when it finishes, and so does the reason if it
+  fails.
 - If it returns `error`, say so in one line and solve what you can yourself.
   Don't retry it in the same turn.
+
+## How is it going?
+
+```json
+{"skill": "profession", "action": "status"}
+```
+
+Every commission not finished yet and the ones from the last day: `queued`,
+`running` (for how long, how many steps, the last one and how long ago, and
+what this usually takes), `done` with its `answer`, or `error` with why.
+
+- Asked how it is going, or before you say anything about a commission's
+  progress: **look, then answer**. Never say you cannot see it, never guess,
+  and don't send it again to find out -- the same brief sent twice while the
+  first is alive is the same commission.
+- `done` and the person has not seen it: give them the answer now.
+- `error`: say why in one line. Send it again only if the reason would not
+  simply repeat.
 
 ## When NOT to delegate
 
@@ -60,5 +79,6 @@ the download link exactly as the script generated it.
   for charts; the Teacher writes their own guides. Delegating what you know how
   to do only adds a wait.
 - **One delegation per turn**, and never in a chain: whoever receives a
-  commission cannot pass it to a third (the server refuses with 409).
+  commission cannot pass it to a third (the server refuses with 409). One asked
+  while another is running waits its turn.
 - A question that is answered in one sentence needs nobody else.
