@@ -267,6 +267,8 @@ def _generate(brief, colors):
         "prompt": _backdrop_prompt(brief, colors),
         "width": 1264, "height": 848, "n": 1,
         "response_format": "b64_json",
+        # The Studio has a model for pictures and another for grounds.
+        **({"backdrop": True} if IMAGE_IS_STUDIO else {}),
     }
 
     # Image models disagree about their own request shape and only say so by

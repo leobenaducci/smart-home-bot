@@ -194,10 +194,10 @@ _studio_cfg = {"dns": {"studio": "studio.test", "portal": "portal.test"},
 _env = D.image_model_env(_studio_cfg)
 check("the everyday slot exports its model and the Studio's door",
       (_env.get("IMAGE_API_MODEL"), _env.get("IMAGE_API_URL"))
-      == ("z_image", "https://portal.test:21001/studio/v1/images/generations"), _env)
-check("and the good one",
+      == ("flux3_klein", "https://portal.test:21001/studio/v1/images/generations"), _env)
+check("and the good one, a config from before there were two meaning each its own",
       (_env.get("IMAGE_API_MODEL_HIGH"), _env.get("IMAGE_API_URL_HIGH"))
-      == ("z_image", "https://portal.test:21001/studio/v1/images/generations"), _env)
+      == ("minimax_h3_image_pruned", "https://portal.test:21001/studio/v1/images/generations"), _env)
 _hosted = {**_studio_cfg, "assistant": {"models": {
     "image_normal": "together:black-forest-labs/FLUX.1-schnell", "image_high": "openai:dall-e-3"}}}
 check("a hosted model exports nothing", D.image_model_env(_hosted) == {}, D.image_model_env(_hosted))

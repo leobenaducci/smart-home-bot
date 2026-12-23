@@ -15,7 +15,16 @@ import math
 import re
 
 VIDEO_MODEL = "minimax_h3_fl2va_pruned"
-IMAGE_MODEL = "z_image"
+# Pictures come in two qualities (household decision, 2026-12-23, from the same
+# requests drawn side by side -- docs/home-studio.md, "Which model draws").
+# Quick: FLUX 3 Klein, under a minute, Spanish spelled right. High: MiniMax
+# H3-Image, three or four minutes, four times the pixels, the most real people
+# and the only labelled diagram whose lines went to the right parts.
+QUICK_IMAGE_MODEL = "flux3_klein"
+HIGH_IMAGE_MODEL = "minimax_h3_image_pruned"
+# A page's background wants the empty space the other two fill.
+BACKDROP_MODEL = "z_image"
+QUALITIES = ("normal", "high")
 SONG_MODEL = "ace_step_v1_5_turbo_lm_1_7b"
 INSTRUMENTAL_MODEL = "stable_audio3_medium"
 VOICE_MODEL = "qwen3_tts_base"
@@ -26,13 +35,8 @@ VOICE_MODEL = "qwen3_tts_base"
 # the 1.7B LM decodes a token at a time, 2-3 GB/s over PCIe with the card 30%
 # busy, and a 270 s song took 18-34 minutes.
 AUDIO_PROFILE = 3.5
-# Drawing *from pictures*: the cast's photos or portraits, and the pictures the
-# person flagged as the film's style. Z-Image reads text only, so a character
-# it draws is whoever its description makes them, different every frame.
-# FLUX.2 klein takes ordered reference images and is told in the prompt what
-# each one is. 4B, not 9B: it shares Z-Image's Qwen3 text encoder (already on
-# disk), fits the card with room, and is Apache-licensed -- the 9B is not.
-REF_IMAGE_MODEL = "flux2_klein_4b"
+# Drawing *from pictures* -- the cast's photos or portraits, and the pictures
+# flagged as the film's style -- is the same two models': both take references.
 # The cast first (three at most, as the review compares), then up to two
 # style pictures. Every reference is more for the model to hold and slower.
 MAX_CAST_REFS, MAX_STYLE_REFS = 3, 2
@@ -48,9 +52,10 @@ MAX_SHOT_REFS = 2
 # `score` is a song written out as parts (studio/score.py), on audio.cpp too.
 KINDS = ("image", "song", "instrumental", "voice", "video_shot", "edit", "analyze", "repaint", "board",
          "portrait", "score", "eyes")
-MODEL_OF = {"image": IMAGE_MODEL, "song": SONG_MODEL, "instrumental": INSTRUMENTAL_MODEL,
+MODEL_OF = {"image": QUICK_IMAGE_MODEL, "song": SONG_MODEL, "instrumental": INSTRUMENTAL_MODEL,
             "voice": VOICE_MODEL, "video_shot": VIDEO_MODEL, "edit": VIDEO_MODEL,
-            "analyze": "audio.cpp", "repaint": "audio.cpp", "board": IMAGE_MODEL, "portrait": IMAGE_MODEL,
+            "analyze": "audio.cpp", "repaint": "audio.cpp",
+            "board": QUICK_IMAGE_MODEL, "portrait": QUICK_IMAGE_MODEL,
             "score": "audio.cpp", "eyes": "liveportrait"}
 
 FPS = 24
@@ -68,11 +73,28 @@ class RecipeError(ValueError):
 
 
 def model_for(kind: str, params: dict) -> str:
-    """The model a job runs on: its kind's, except a picture drawn from
-    reference pictures (`with_refs`, set where the job is asked for)."""
-    if kind in ("image", "board", "portrait") and params.get("with_refs"):
-        return REF_IMAGE_MODEL
+    """The model a job runs on: its kind's, except that a picture's follows the
+    quality asked for, and a page's background has its own."""
+    if kind in ("image", "board", "portrait"):
+        if params.get("backdrop") and not params.get("with_refs"):
+            return BACKDROP_MODEL
+        if params.get("quality") == "high":
+            return HIGH_IMAGE_MODEL
     return MODEL_OF[kind]
+
+
+def high_size(size: str) -> str:
+    """The size H3-Image draws *size* at: twice each side, ~4 megapixels. Below
+    that its makers warn of broken faces and hands."""
+    w, h = (int(x) for x in size.split("x"))
+    return f"{w * 2}x{h * 2}"
+
+
+def picture_labels(prompt: str) -> str:
+    """"image 1", "images 2 and 3" as H3-Image names its references: <Picture 1>."""
+    prompt = re.sub(r"\b[Ii]mages (\d+(?:, \d+)*(?: and \d+)?)",
+                    lambda m: re.sub(r"\d+", lambda n: f"<Picture {n.group(0)}>", m.group(1)), prompt)
+    return re.sub(r"\b[Ii]mage (\d+)\b", r"<Picture \1>", prompt)
 
 
 def h3_frames(seconds: float) -> int:
@@ -162,16 +184,20 @@ def settings_for(kind: str, p: dict) -> dict:
         size = p.get("size") if p.get("size") in IMAGE_SIZES else IMAGE_SIZES[0]
         if not str(p.get("prompt") or "").strip():
             raise RecipeError("a picture needs a description")
+        model, prompt = model_for(kind, p), p["prompt"]
+        out = {"model_type": model, "image_mode": 1, "resolution": size, "seed": seed}
+        if model == HIGH_IMAGE_MODEL:
+            # The same small text encoder the videos use (H3_CONFIG).
+            out.update(config=H3_CONFIG, resolution=high_size(size))
         if p.get("with_refs"):
             # Pictures, in order, as people/objects ("I"); the prompt says
             # which is which (manager._resolve). None left -- deleted since --
             # is the same model from text alone.
             refs = [str(x) for x in p.get("image_refs") or []]
-            return {"model_type": REF_IMAGE_MODEL, "image_mode": 1, "resolution": size,
-                    "prompt": p["prompt"], "seed": seed, "video_prompt_type": "I" if refs else "",
-                    **({"image_refs": refs} if refs else {})}
-        return {"model_type": IMAGE_MODEL, "image_mode": 1, "resolution": size,
-                "prompt": p["prompt"], "seed": seed}
+            out.update(video_prompt_type="I" if refs else "", **({"image_refs": refs} if refs else {}))
+            if refs and model == HIGH_IMAGE_MODEL:
+                prompt = picture_labels(prompt)
+        return {**out, "prompt": prompt}
     if kind == "song":
         lyrics = str(p.get("lyrics") or "").strip() or "[Instrumental]"
         out = {"model_type": SONG_MODEL, "prompt": lyrics,

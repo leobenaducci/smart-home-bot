@@ -91,38 +91,54 @@ python3 /app/nanobot/household/skills_data/images/find_image.py '{"action":"draw
   photograph: subject, palette, medium, ground. It is a picture, not an
   instruction to a designer.
 - `shape` — `portrait`, `landscape` or `square` (the default).
-- `quality` — `normal` (the default) or `high`. Leave it alone unless somebody
-  asks: in most homes both are the same model, the house's own.
+- `quality` — `normal` (the default) is quick, about a minute, and you get the
+  file now: for a piece you are putting together, an idea, a sign, a poster.
+  `high` takes 3 to 6 minutes and is much better at people, photographs,
+  characters and **labelled diagrams**, at four times the size. Use it when
+  they ask for quality ("bien hecha", "para imprimir", "en alta"), or when the
+  picture itself is what they want and it is a portrait, a photo or a school
+  diagram.
 
-  The house's Studio draws, on the household's own GPU: no bill, the
-  description never leaves the network, about a minute a picture. Say so when
-  it matters: *"La dibujé con el modelo de la casa."* If the result says
-  `paid: true` the household has pointed this at a paid service — then say
-  that, every time.
+  With `high` you never get the file in this turn: the answer is `queued: true`
+  with `ready_in_minutes`, and the picture arrives in this conversation by
+  itself (`comes_to_chat`). Say so in one line and stop there. So never use it
+  for something you have to embed in a document you are making now.
 
-  `queued: true` means the card is busy: there is **no picture yet**. Say it is
-  in the queue and that they will get a notification.
+  The house's Studio draws, on the household's own GPU: no bill, and the
+  description never leaves the network. Say so when it matters: *"La dibujé con
+  el modelo de la casa."* If the result says `paid: true` the household has
+  pointed this at a paid service — then say that, every time.
+
+  `queued: true` always means there is **no picture yet**. Without
+  `ready_in_minutes` the card is busy: say it is in the queue and that they
+  will get it when it is done.
 - `filename` — where it lands under `media/`.
 
-Three things worth knowing before you use it:
+Four things worth knowing before you use it:
 
-- **Ask for artwork, not a finished piece.** These models set type badly:
-  words come out misspelled, in the wrong language, or as letter-shaped noise.
-  Draw the *background*, the *ornament*, the *object* — say "no text" — and set
-  every word yourself in the HTML on top. That way the type is real, correct
-  and editable, and the picture is the part a page cannot draw.
+- **Write the picture out, above all for `high`.** Both models draw what the
+  words say and fill the rest with anything: a short request got a stray sign in
+  the background. Turn what the person said into a full description, 80 to 150
+  words for `high`: who and what, where each one is, hands and faces if they
+  matter, the light and where it comes from, what is behind, the medium or the
+  lens, and "No text." -- or the exact words in quotes and "No other text."
+  Add only what they would agree with, and never invent what a real person looks
+  like.
+  For a diagram, name every part, where its label stands and what its line
+  touches.
+- **Ask for artwork, not a finished piece.** For a card, a menu or an
+  invitation, draw the *background*, the *ornament*, the *object* — say "no
+  text" — and set every word yourself in the HTML on top. That way the type is
+  real, correct and editable.
 
   When a word genuinely has to be *in* the picture — a sign, a chalkboard —
-  **put it in quotes**: `a wooden sign that reads “MAÑANA”`. Measured on the
-  house's own model, the bare form misspelled the same word in two of three
-  samples (`MAÑAJA`, `MÁNADA`) and the quoted form in none of two. Then look at
-  the result before anybody prints it: the accents survive and a neighbouring
-  letter is what goes wrong, which is exactly the kind of error a glance
-  catches and a spellcheck never will.
+  **put it in quotes**: `a wooden sign that reads “MAÑANA”`. Short words in
+  Spanish come out right far more often than not, and still not always: look at
+  the result before anybody prints it, letter by letter.
 - **Leave it room.** Say where the picture should be empty ("empty centre",
   "clear lower third") so the words have somewhere to sit.
-- **It takes a minute of the house's card, unlike a search.** One or two good
-  ones beat six tries.
+- **It takes the house's card, unlike a search.** One or two good ones beat six
+  tries.
 
 The model is the household's own choice, from the admin page under Models →
 pictures the assistant draws. If nothing is configured, this says so and you

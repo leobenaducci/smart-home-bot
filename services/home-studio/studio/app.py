@@ -227,7 +227,8 @@ def health():
 
 def _public(job: dict, me: Who) -> dict:
     mine = job["owner"] == me.login
-    out = {"id": job["id"], "kind": job["kind"], "state": job["state"], "owner_name": job["owner_name"],
+    out = {"id": job["id"], "kind": job["kind"], "model": job["model"], "state": job["state"],
+           "owner_name": job["owner_name"],
            "mine": mine, "what": recipes.estimate_note(job["kind"], job["params"]),
            "progress": round(job["progress"], 3), "phase": job["phase"],
            "position": job.get("position"), "starts_in": job.get("starts_in"), "takes": job.get("takes"),
@@ -286,8 +287,7 @@ def _drawing_refs(doc: dict, cast: list[str], me: Who, pid: str, own: list[str] 
     """What a picture is drawn from besides its words: the cast's pictures (a
     character with none is drawn from its look alone), the shot's own
     reference pictures (*own*: its `refs`) and the project's style pictures.
-    Empty when there are none, and the picture is Z-Image's from text, as
-    before. The files are found when the job runs (manager._refs)."""
+    Empty when there are none, and the picture is drawn from its text alone. The files are found when the job runs (manager._refs)."""
     chars = []
     for cid in cast or []:
         try:
@@ -1506,7 +1506,7 @@ def upload_description(pid: str, name: str, body: dict | None = None, me: Who = 
 @app.post("/api/projects/{pid}/uploads/{name}/style")
 def upload_style(pid: str, name: str, body: dict | None = None, me: Who = Depends(who)):
     """🎨 A reference picture flagged as the film's style, or not: every frame
-    and portrait drawn after it is drawn to match it (recipes.REF_IMAGE_MODEL)."""
+    and portrait drawn after it is drawn to match it."""
     try:
         return projects.set_upload_style(me.login, pid, f"uploads/{name}", bool((body or {}).get("on", True)),
                                          recipes.MAX_STYLE_REFS)
@@ -1601,6 +1601,10 @@ def generate(pid: str, body: dict, me: Who = Depends(who)):
             params = {k: item.get(k) for k in ("prompt", "lyrics", "style", "seconds", "bpm", "text", "size")}
             if kind == "image":
                 params["seed"] = item.get("seed", -1)
+                if item.get("backdrop"):
+                    params["backdrop"] = True
+                if item.get("quality") == "high":
+                    params["quality"] = "high"
                 # Its own uploads only, by relative path (projects._clean); the
                 # files are found under this project when the job runs. The
                 # cast and the project's style pictures are a film's, not a
@@ -1670,8 +1674,9 @@ def add_items(pid: str, body: dict, me: Who = Depends(who)):
 #
 # Long enough for a picture that has to load the model first: those took 157
 # and 208 s (2026-12-22), and at 170 the first one of the day came back
-# "queued" with nobody ahead of it. The portal waits 270 s, the skills 300.
-IMAGE_WAIT_S = float(os.environ.get("STUDIO_IMAGE_WAIT_S", "240"))
+# "queued" with nobody ahead of it; FLUX 3's first took 240 (2026-12-23).
+# The portal waits 290 s, the skills 300.
+IMAGE_WAIT_S = float(os.environ.get("STUDIO_IMAGE_WAIT_S", "280"))
 
 
 def _nearest_size(width: int, height: int) -> str:
@@ -1684,19 +1689,25 @@ def images_generations(body: dict, me: Who = Depends(who)):
     prompt = str(body.get("prompt") or "").strip()
     if not prompt:
         raise HTTPException(400, "prompt is required")
+    # The house's "high" slot names H3-Image (deploy.py image_model_env).
+    high = body.get("quality") == "high" or str(body.get("model") or "") == recipes.HIGH_IMAGE_MODEL
     doc = projects.default(me.login)
     item = projects.append(me.login, doc["id"], "images", [{
         "prompt": prompt, "title": prompt[:60],
         "size": _nearest_size(int(body.get("width") or 1024), int(body.get("height") or 1024)),
+        # A page's background (the theme skill), not a picture to look at.
+        **({"backdrop": True} if body.get("backdrop") is True else {"quality": "high"} if high else {}),
         **({"seed": body["seed"]} if body.get("seed") is not None else {})}])[0]
     job_id = generate(doc["id"], {"items": [item["id"]]}, me)["queued"][0]["id"]
-    deadline = time.time() + IMAGE_WAIT_S
+    # Minutes, always: nobody is kept waiting on the line for one. The portal
+    # takes it to the chat that asked when it is done.
+    deadline = time.time() + (0 if high and not body.get("backdrop") else IMAGE_WAIT_S)
     while time.time() < deadline:
         job = store.get(job_id)
         if job["state"] == "done":
             path = projects.dir(me.login, doc["id"]) / job["files"][0]
             import base64
-            return {"created": int(time.time()), "model": recipes.IMAGE_MODEL, "studio_project": doc["id"],
+            return {"created": int(time.time()), "model": job["model"], "studio_project": doc["id"],
                     "data": [{"b64_json": base64.b64encode(path.read_bytes()).decode()}]}
         if job["state"] in ("failed", "cancelled"):
             raise HTTPException(502, job["error"] or f"the picture was {job['state']}")
@@ -1705,6 +1716,7 @@ def images_generations(body: dict, me: Who = Depends(who)):
     j = sched.get(job_id) or store.get(job_id)
     return JSONResponse({"queued": True, "id": job_id, "studio_project": doc["id"],
                          "position": j.get("position"), "starts_in": j.get("starts_in"),
+                         "takes": j.get("takes"), "quality": "high" if high else "normal",
                          "message": "The house's card is busy: the picture is queued in the Studio "
                                     "(the person's default project) and they will be notified when it is ready."},
                         status_code=202)

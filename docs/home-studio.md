@@ -20,7 +20,9 @@ own process, so one process decides what is on the card at any moment.
 |---|---|---|
 | Video with sound | MiniMax H3 FL2VA, pruned 20B, int8 (`minimax_h3_fl2va_pruned`) | open weights, synchronized stereo audio, first/last frame, continuation |
 | Video from references | MiniMax H3 Ref2VA (`minimax_h3_ref2va_pruned`) | characters and voices kept from reference clips |
-| Image | Z-Image Turbo (`z_image`) | measured here before: ~33 s at 1024², Spanish text |
+| Picture, quick | FLUX 3 Klein 5.6B (`flux3_klein`) | under a minute; Spanish spelled right; good posters |
+| Picture, high quality | MiniMax H3-Image, pruned 20B (`minimax_h3_image_pruned`) | the most real people and photographs; ~4 megapixels, 3-4 minutes |
+| A page's background | Z-Image Turbo (`z_image`) | soft and sparse as asked, in ~25 s; FLUX 3 draws it too strong to read over, H3-Image as well but in 3-4 minutes |
 | Song with vocals | ACE-Step 1.5 (`ace_step_v1_5_turbo_lm_1_7b`) | MIT, Spanish, up to 10 min, fits 12 GB |
 | Instrumental / effects | Stable Audio 3 | licensed training data, up to 6 min |
 | Voice clone (speech) | Qwen3 TTS base / IndexTTS2 | measured in Spanish in audio-cpp |
@@ -406,10 +408,9 @@ descriptions and are left out.
 
 ### Drawn from pictures: the cast's own, and the film's style
 
-Z-Image reads words only, so a character it draws is whoever the description
-makes them -- a different face every frame, and a family's real people come
-out as strangers. A frame or a portrait is drawn instead on **FLUX.2 klein 4B**
-(`recipes.REF_IMAGE_MODEL`) whenever it has pictures to go on:
+A model given words only draws whoever the description makes them -- a
+different face every frame, and a family's real people come out as strangers. A
+frame or a portrait takes pictures as well whenever it has some to go on:
 
 - **each cast member's chosen picture** -- their portrait, or the photo they
   were given -- up to three, so each looks like themselves;
@@ -422,8 +423,8 @@ says which is which: "image 1 is Bruma ... draw each of them as that picture
 shows them, even when it is a photograph, in the style below; images 2 and 3
 show the film's style: match their medium, rendering, line, palette and light,
 not their content". One deleted since is left out and the numbering follows.
-With no pictures at all, the frame is Z-Image's from words, as before. klein
-4B shares Z-Image's text encoder and is Apache-licensed; the 9B is not.
+With no pictures at all, the frame is drawn from its words. H3-Image names its
+references `<Picture 1>`; `recipes.picture_labels` turns "image 1" into that.
 
 A shot can have **its own reference picture** (the picker on every shot): its
 frame is drawn from it -- the place, the objects, the composition -- after the
@@ -891,7 +892,7 @@ the container:
 Everything on the big disk (`/mnt/data`), nothing on the system SSD except
 the container image:
 
-    <paths.state>/home-studio/models          WanGP checkpoints (~52 GB), backup: skip
+    <paths.state>/home-studio/models          WanGP checkpoints (~100 GB), backup: skip
     <paths.state>/home-studio/data/projects   <login>/<project>/ -- project.json, takes/, uploads/, renders/,
                                               .history/ (the words' git), .history-removed/
     <paths.state>/home-studio/data/queue      the queue, so a restart resumes it
@@ -916,6 +917,45 @@ about twice the size (`media.H264`). And at what size: the clips' own, or
 **1080p** / **720p** with the film's shape kept, so a vertical film is
 1080x1920 (`media.fit_size`). A published film's name and record carry its
 format and size (`...-h264-1080p.mp4`). The page remembers the last choice.
+
+## Which model draws
+
+Two qualities, chosen by the household on 2026-12-23 from the same eight
+requests drawn by each model, one seed (RTX 3060, checkpoints on an SSD):
+
+| | H3-Image | FLUX 3 Klein | Z-Image (until then) |
+|---|---|---|---|
+| Time once loaded | ~200 s at 2368x1760 | ~45 s at 1344x1024 | 23 s |
+| People, photographs | most real | very good | good, less detail |
+| Spanish in quotes | right | right | 2 of 3 with a wrong letter |
+| Labelled plant diagram | the only one with every line on its part | one line wrong | one line wrong |
+| Same character from a picture | best (204 s) | good (85 s) | FLUX.2 klein 4B: good (38 s) |
+
+`normal` (nothing said) is FLUX 3; `high` is H3-Image, drawn at twice each side:
+its makers warn of broken faces and hands below 4 megapixels. A picture item
+carries `quality`, the page has a selector, and the assistant's `images` skill
+decides by what was asked. A take and a job say the `model` that made them.
+
+**High quality is never waited for on the line.** The drawing door answers
+"queued" at once, and the portal puts the picture in the conversation that
+asked when the Studio says it is done (`_studio_picture_deliver`).
+
+**H3-Image wants the picture written out** -- 80 to 150 words. From a short
+request it adds things nobody asked for.
+
+Licences: FLUX 3 Klein is under the FLUX Kommunity License (free for personal,
+non-commercial use; commercial output only under its revenue limit). H3 and
+H3-Image are under MiniMax's community licences, which exclude the EU, the UK,
+South Korea and the US, and ask products built with them to say so. Read them
+before using a picture commercially.
+
+## Where the checkpoints live
+
+On an SSD. This WanGP keeps part of a big model on disk and reads it again at
+every step, so on a hard disk the disk sets the speed: a video ran at half speed
+with the disk at 90% for half an hour, and a picture that takes 1.8 s a step took
+23. `<paths.state>/home-studio/models` can be a link to a folder on a faster disk
+(~100 GB); they are downloaded again on demand and never backed up.
 
 ## Settings
 

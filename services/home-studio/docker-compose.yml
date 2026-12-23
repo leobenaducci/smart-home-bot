@@ -11,7 +11,7 @@ services:
     build:
       context: .
       args:
-        WANGP_REF: ${STUDIO_WANGP_REF:-91301f0e}
+        WANGP_REF: ${STUDIO_WANGP_REF:-57dacc4}
     image: home-studio:latest
     container_name: home-studio
     restart: unless-stopped

@@ -351,7 +351,7 @@ def draw(data):
             "height": height,
             "response_format": "b64_json"}
 
-    # The house's Studio (`studio:z_image`): reached through the portal as the
+    # The house's Studio (`studio:<model>`): reached through the portal as the
     # person this assistant serves, the way the other household skills are --
     # the picture lands in their default Studio project. The portal's own
     # certificate is the house's, not a public one.
@@ -368,6 +368,10 @@ def draw(data):
             headers["Authorization"] = f"Bearer {key}"
         context = None
         if studio:
+            # Which conversation asks: a picture that takes minutes goes there
+            # when it is done.
+            fields = {**fields, "origin": os.environ.get("NANOBOT_SESSION_KEY", ""),
+                      "quality": "high" if _wants_high(data.get("quality")) else "normal"}
             headers["X-Proxy-Secret"] = os.environ["HOMECORE_PROXY_TOKEN"]
             headers["X-Proxy-User"] = os.environ["HOMECORE_USER_ID"]
             context = ssl._create_unverified_context()
@@ -420,6 +424,14 @@ def draw(data):
     # picture yet, and it must not be reported as one.
     if payload.get("queued"):
         mins = max(1, round((payload.get("starts_in") or 0) / 60))
+        if payload.get("quality") == "high":
+            total = max(3, round(((payload.get("starts_in") or 0) + (payload.get("takes") or 210)) / 60))
+            return {"queued": True, "local": True, "paid": False, "ready_in_minutes": total,
+                    "comes_to_chat": bool(payload.get("comes_to_chat")),
+                    "message": (f"Se está dibujando en alta calidad en el Estudio de la casa: ~{total} min. "
+                                + ("Llega sola a esta conversación" if payload.get("comes_to_chat")
+                                   else "Queda en el Estudio y le llega una notificación")
+                                + "; todavía NO está hecha.")}
         return {"queued": True, "local": True, "paid": False,
                 "position": payload.get("position"), "starts_in_minutes": mins,
                 "message": ("La placa de la casa está ocupada: la imagen quedó en la cola del Estudio "

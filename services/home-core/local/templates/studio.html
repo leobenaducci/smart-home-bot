@@ -1980,6 +1980,9 @@
           '<label class="f">' + S.image_prompt + '</label><textarea data-f="prompt" data-id="' + im.id + '" placeholder="' + esc(S.image_prompt_ph) + '">' + esc(im.prompt) + '</textarea>' +
           '<div class="row"><label class="f" style="margin:0">' + S.size + '</label><select style="width:auto" data-f="size" data-id="' + im.id + '">' + sizes.map(function (s) {
             return '<option value="' + s[0] + '"' + ((im.size || '1024x1024') === s[0] ? ' selected' : '') + '>' + S[s[1]] + '</option>';
+          }).join('') + '</select><select style="width:auto" data-f="quality" data-id="' + im.id + '" aria-label="' + esc(S.quality) + '">' +
+          [['normal', 'quality_quick'], ['high', 'quality_high']].map(function (q) {
+            return '<option value="' + q[0] + '"' + ((im.quality || 'normal') === q[0] ? ' selected' : '') + '>' + esc(S[q[1]]) + '</option>';
           }).join('') + '</select><span class="grow"></span><button class="primary" data-gen="' + im.id + '">' + ((im.takes || []).length ? S.regenerate : S.generate) + '</button></div>' +
           (livePreview(im) ? '<div style="margin-top:8px;max-width:320px">' + livePreview(im) + '</div>' : '') +
           ((im.takes || []).length ? '<div class="gallery">' + im.takes.map(function (t, k) {

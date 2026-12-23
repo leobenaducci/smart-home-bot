@@ -51,7 +51,7 @@ def _answer(monkeypatch, mod, payload=None, error=None):
         def read(self): return json.dumps(payload).encode()
 
     def fake(req, timeout=None, context=None):
-        seen.update(url=req.full_url, context=context,
+        seen.update(url=req.full_url, context=context, body=json.loads(req.data),
                     headers={k.lower(): v for k, v in req.header_items()})
         if error:
             raise mod.urllib.error.HTTPError(req.full_url, error[0], "x", {}, io.BytesIO(error[1]))
@@ -65,6 +65,7 @@ def test_it_goes_to_the_studio_as_the_person(monkeypatch, studio):
     seen = _answer(monkeypatch, studio, {"data": [{"b64_json": pic}]})
     assert studio._generate("soft grain", COLORS) == (pic, "png", None)
     assert seen["url"] == URL
+    assert seen["body"]["backdrop"] is True
     assert seen["headers"]["x-proxy-user"] == "999000111"
     assert seen["headers"]["x-proxy-secret"] == "member-token"
     assert "authorization" not in seen["headers"]
