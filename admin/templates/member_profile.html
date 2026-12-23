@@ -344,7 +344,7 @@
          died, the page still reads the credentials on disk as a pairing,
          and the one control offered is inert. #}
     <div id="wa-area" hidden>
-      <pre class="wa-qr" id="wa-qr" aria-label="{{ t('admin.profile.wa_qr_alt') }}"></pre>
+      <div class="wa-qr" id="wa-qr" role="img" aria-label="{{ t('admin.profile.wa_qr_alt') }}"></div>
       <p class="help">{{ t('admin.profile.wa_qr_help') }}</p>
     </div>
   </div>
@@ -439,7 +439,8 @@
           '<div class="flash ok">' + LINKED + '</div>');
         return;
       }
-      if (d.qr) { box.textContent = d.qr; misses = 0; }
+      // An SVG this server built out of numbers (wa_qr_svg).
+      if (d.qr) { box.innerHTML = d.qr; misses = 0; }
       else if (++misses === 1) { box.textContent = WAITING; }
       timer = setTimeout(tick, 7000);
     }).catch(function () { timer = setTimeout(tick, 12000); });

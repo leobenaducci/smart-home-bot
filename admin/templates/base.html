@@ -843,24 +843,19 @@ pre.out, .joblog {
 }
 .signout button:hover { opacity: 1; }
 
-/* The thing a phone points at, not decoration. `line-height:1` and no
-   letter-spacing are what make it scan: qrcode-terminal draws with half-block
-   glyphs, and any gap between rows breaks the finder pattern, so a phone never
-   locks on. Dark on white regardless of theme -- an inverted QR is not a QR,
-   and this page has a dark mode. */
+/* The thing a phone points at, not decoration: an image, black on white
+   whatever the theme -- an inverted QR is not a QR, and this page has a dark
+   mode. */
 .wa-qr {
-  font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
-  line-height: 1;
-  letter-spacing: 0;
-  font-size: 9px;
   background: #fff;
   color: #000;
-  padding: 12px;
+  padding: 8px;
   border-radius: 8px;
-  overflow-x: auto;
-  width: max-content;
+  width: 340px;
   max-width: 100%;
+  box-sizing: border-box;
 }
+.wa-qr svg { display: block; width: 100%; height: auto; }
 </style>
 </head>
 <body>

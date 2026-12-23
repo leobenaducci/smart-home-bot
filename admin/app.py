@@ -5895,6 +5895,41 @@ def wa_qr(member_id: str) -> str:
     return "\n".join(lines)
 
 
+def wa_qr_svg(text: str) -> str:
+    """The bridge's QR as an image, or "" for anything that is not a whole one.
+
+    It prints two modules per character, for a terminal: a filled half is a
+    *light* module and an empty one dark. Shown as text on a white page that is
+    the code in negative, and as tall as the font and line spacing make it --
+    "the qr code is deformed" (2026-12-23). Drawn, every module is a square.
+    """
+    halves = {"\u2588": (0, 0), "\u2580": (0, 1), "\u2584": (1, 0), " ": (1, 1), "\u00a0": (1, 1)}
+    lines = text.splitlines()
+    width = max((len(ln) for ln in lines), default=0)
+    if any(c not in halves for ln in lines for c in ln):
+        return ""
+    rows = []
+    for ln in lines:
+        pairs = [halves[c] for c in ln.ljust(width)]
+        rows += [[p[0] for p in pairs], [p[1] for p in pairs]]
+    # Down to the code itself: the frame is a light row between dark nothing.
+    while rows and len(set(rows[0])) == 1:
+        rows.pop(0)
+    while rows and len(set(rows[-1])) == 1:
+        rows.pop()
+    while rows and not any(r[0] for r in rows):
+        rows = [r[1:] for r in rows]
+    while rows and not any(r[-1] for r in rows):
+        rows = [r[:-1] for r in rows]
+    n = len(rows)
+    if n < 21 or (n - 17) % 4 or any(len(r) != n for r in rows):
+        return ""
+    path = "".join(f"M{x + 4} {y + 4}h1v1h-1z" for y, r in enumerate(rows) for x, dark in enumerate(r) if dark)
+    side = n + 8                   # four light modules around it, as the standard asks
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {side} {side}" shape-rendering="crispEdges">'
+            f'<rect width="{side}" height="{side}" fill="#fff"/><path fill="#000" d="{path}"/></svg>')
+
+
 @app.post("/members/<member_id>/wa-restart")
 def member_wa_restart(member_id):
     """Restart the bridge and answer with the code, without leaving the page.
@@ -5920,7 +5955,7 @@ def member_wa_qr(member_id):
     rather than as the picture being stale.
     """
     return jsonify(
-        qr=wa_qr(member_id),
+        qr=wa_qr_svg(wa_qr(member_id)),
         linked=wa_linked(member_id),
         state=wa_container_state(member_id),
     )

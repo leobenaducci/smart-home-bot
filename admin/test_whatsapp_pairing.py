@@ -125,6 +125,23 @@ check("a log line after the code ends it",
 check("  so no prose is rendered as part of the QR",
       "Connection" not in qr2, qr2.replace("\n", "|"))
 
+print("\nthe page gets an image of it, not the text")
+import re  # noqa: E402
+
+# A made-up 21x21 pattern, as qrcode-terminal's small mode prints one: a light
+# frame, two modules a character, filled meaning light.
+N = 21
+dark = [[(x * y + x + y) % 3 == 0 or 0 in (x, y) or N - 1 in (x, y) for x in range(N)] for y in range(N)]
+grid = [[True] * (N + 2), [False] * (N + 2)] + [[False, *r, False] for r in dark] + [[False] * (N + 2)]
+small = "\n".join("".join({(0, 0): "\u2588", (0, 1): "\u2580", (1, 0): "\u2584", (1, 1): " "}[(int(a), int(b))]
+                          for a, b in zip(grid[y], grid[y + 1])) for y in range(0, len(grid), 2))
+svg = A.wa_qr_svg(small)
+drawn = {(int(x) - 4, int(y) - 4) for x, y in re.findall(r"M(\d+) (\d+)h1v1h-1z", svg)}
+check("every dark module is one black square, and no light one is",
+      drawn == {(x, y) for y in range(N) for x in range(N) if dark[y][x]}, (len(drawn), svg[:120]))
+check("  square, with four light modules around it", 'viewBox="0 0 29 29"' in svg, svg[:120])
+check("  and half a code is no code", A.wa_qr_svg("\n".join(small.splitlines()[:6])) == "" == A.wa_qr_svg(""))
+
 print("\na log with no code at all offers none")
 A.subprocess.run = lambda *a, **k: _Done("starting\nlistening on ws://0.0.0.0:3002\n")
 try:
