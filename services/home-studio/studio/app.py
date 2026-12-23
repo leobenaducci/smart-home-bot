@@ -1667,7 +1667,11 @@ def add_items(pid: str, body: dict, me: Who = Depends(who)):
 # film for many minutes. So this waits a while and then answers "queued"
 # instead of an image; the skill says so, and the person is notified when it
 # is ready, like any other studio job.
-IMAGE_WAIT_S = float(os.environ.get("STUDIO_IMAGE_WAIT_S", "170"))
+#
+# Long enough for a picture that has to load the model first: those took 157
+# and 208 s (2026-12-22), and at 170 the first one of the day came back
+# "queued" with nobody ahead of it. The portal waits 270 s, the skills 300.
+IMAGE_WAIT_S = float(os.environ.get("STUDIO_IMAGE_WAIT_S", "240"))
 
 
 def _nearest_size(width: int, height: int) -> str:

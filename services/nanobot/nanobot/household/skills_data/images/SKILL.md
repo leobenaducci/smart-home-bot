@@ -91,48 +91,17 @@ python3 /app/nanobot/household/skills_data/images/find_image.py '{"action":"draw
   photograph: subject, palette, medium, ground. It is a picture, not an
   instruction to a designer.
 - `shape` — `portrait`, `landscape` or `square` (the default).
-- `quality` — **`normal` by default, and leave it there.** That is the
-  household's own GPU: no bill, no page leaving the network, about half a
-  minute a picture. `high` is a paid API, so it is not a dial you turn because
-  the picture matters — it costs money every time.
+- `quality` — `normal` (the default) or `high`. Leave it alone unless somebody
+  asks: in most homes both are the same model, the house's own.
 
-  Reach for `high` in exactly two situations, and a person is in both:
+  The house's Studio draws, on the household's own GPU: no bill, the
+  description never leaves the network, about a minute a picture. Say so when
+  it matters: *"La dibujé con el modelo de la casa."* If the result says
+  `paid: true` the household has pointed this at a paid service — then say
+  that, every time.
 
-  1. **They asked for it.** "hazla en alta calidad", "necesito imprimirla",
-     "para el afiche" — anything that says this one is going somewhere.
-  2. **They liked the draft and you offered.** Draw it with `normal` first,
-     show it, and *if they are happy with it*, offer the better version:
-     "¿La quieres en alta calidad para imprimir?" Then, and only then, redraw
-     the same prompt with `high`.
-
-  Never spend `high` on the first attempt of something nobody has seen yet.
-  The draft is what decides whether the prompt was right, and getting that
-  wrong at the dear price is the waste this rule exists to prevent.
-
-  **Say which one drew it, every time, in the reply.** Not a footnote and not
-  only when asked. **Read `paid` in the result, never the model name** — a
-  model id is renamed on the admin page whenever the household feels like it,
-  and a rule that depends on recognising one is a rule that goes quietly wrong
-  the first time it changes. `paid: false` (equivalently `local: true`) is the
-  house's own GPU; `paid: true` is a service being billed, whatever it is
-  called:
-
-  - `normal` → *"La dibujé con el modelo de la casa."* And when the picture
-    looks finished — a poster, an invitation, anything with words on it —
-    follow it with the offer: *"Si te gusta, la puedo repetir en alta calidad
-    (cuesta, es un servicio de pago)."*
-  - `high` → say that too, and why: *"Esta la hice en alta calidad, como
-    pediste."*
-  - fell back → the `fell_back` flag in the result means the house's GPU was
-    busy and a **paid** model drew it instead. Say so plainly: the household
-    did not choose to spend that, and finding out from a bill is the wrong way
-    round.
-
-  The reason is not politeness. Which model drew a picture is a spending
-  decision and a privacy one — `high` sends the prompt to a company — and a
-  person who is not told cannot object to either. Silence here is the whole
-  failure: it looks identical whether the house drew it for nothing or a
-  service was billed for it.
+  `queued: true` means the card is busy: there is **no picture yet**. Say it is
+  in the queue and that they will get a notification.
 - `filename` — where it lands under `media/`.
 
 Three things worth knowing before you use it:
@@ -152,8 +121,8 @@ Three things worth knowing before you use it:
   catches and a spellcheck never will.
 - **Leave it room.** Say where the picture should be empty ("empty centre",
   "clear lower third") so the words have somewhere to sit.
-- **It costs money and takes seconds, unlike a search.** One or two good ones
-  beat six tries.
+- **It takes a minute of the house's card, unlike a search.** One or two good
+  ones beat six tries.
 
 The model is the household's own choice, from the admin page under Models →
 pictures the assistant draws. If nothing is configured, this says so and you

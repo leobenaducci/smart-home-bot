@@ -38,7 +38,6 @@ import argparse
 import json
 import os
 import sys
-import time
 import urllib.error
 import urllib.request
 import uuid
@@ -55,12 +54,6 @@ sys.path.insert(0, str(ROOT / "deploy"))
 BASE = "https://opencode.ai/zen/v1"
 ATTEMPTS = 3          # a failure has to repeat before it counts. See above.
 TIMEOUT = 45
-# Drawing is slower than answering, and a model that takes 20s is not broken:
-# Qwen-Image-2.0-Pro drew a detailed prompt in 16.7s here. Long enough to tell a
-# slow model from a dead one, short enough that `--quiet` in a cron job does not
-# hang on a provider having a bad afternoon.
-IMAGE_TIMEOUT = 90
-RETRY_WAIT = 20       # a 429 is this checker's own burst; give the window time
 
 # The gateway refuses Python's default `Python-urllib/3.x` with a 403 -- the
 # same key and the same URL answer 200 the moment a User-Agent it recognises is
@@ -233,80 +226,6 @@ def probe(key: str, model: str) -> tuple[str, str]:
     return state, detail
 
 
-TOGETHER_IMAGES_URL = "https://api.together.xyz/v1/images/generations"
-# Together sits behind Cloudflare, which rejects urllib's default agent outright
-# with `error code: 1010` -- a 403 that never reaches Together and reads exactly
-# like a dead key. `find_image.py` and `theme.py` both document this trap; this
-# is the third caller and it is not walking into it.
-IMAGE_UA = "home-stack-images/1.0"
-
-
-def image_roles(cfg: dict) -> dict[str, list[str]]:
-    """{model: [role, ...]} for the roles that draw, on Together.
-
-    Kept apart from `roles()` because they are a different API on a different
-    host with a different key -- but reported beside them, because "is the
-    picture model working" is the same question a household is asking.
-    """
-    models = ((cfg.get("assistant") or {}).get("models") or {})
-    out: dict[str, list[str]] = {}
-    for role, value in models.items():
-        if not role.startswith("image_"):
-            continue
-        name = str(value or "").strip()
-        if name.startswith("together:"):
-            out.setdefault(name.split(":", 1)[1], []).append(role)
-    return out
-
-
-def probe_image(key: str, model: str) -> tuple[str, str]:
-    """Ask Together to draw the smallest thing that proves the model answers.
-
-    This exists because both image models were dead for an unknown length of
-    time and nothing said so: Together still lists `google/imagen-4.0-*` in its
-    catalogue while the generations endpoint refuses them with "Model must be a
-    string value representing a valid AIR identifier". Every picture the
-    assistant tried to draw failed, and `--roles` reported the models as "not
-    asked (another provider)" -- absent rather than broken.
-
-    A real generation, not a catalogue lookup, for exactly that reason: the
-    catalogue was the thing that was wrong.
-    """
-    if not key:
-        return "?", "no TOGETHER_API_KEY in the env file"
-    body = json.dumps({"model": model, "prompt": "a red circle", "n": 1}).encode()
-    req = urllib.request.Request(
-        TOGETHER_IMAGES_URL, data=body,
-        headers={"Authorization": f"Bearer {key}", "User-Agent": IMAGE_UA,
-                 "Content-Type": "application/json"})
-    for attempt in range(ATTEMPTS):
-        try:
-            with urllib.request.urlopen(req, timeout=IMAGE_TIMEOUT) as r:
-                payload = json.loads(r.read().decode())
-            if payload.get("data"):
-                return "ok", ""
-            return "down", str(payload.get("error") or payload)[:200]
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode(errors="replace")[:300]
-            try:
-                detail = (json.loads(detail).get("error") or {}).get("message") or detail
-            except Exception:                                     # noqa: BLE001
-                pass
-            # 429 is this checker's own burst, not a broken model: asking three
-            # of these in a row rate-limits the account, and reporting that as
-            # "down" would send somebody to replace a model that is fine.
-            if exc.code == 429 and attempt < ATTEMPTS - 1:
-                time.sleep(RETRY_WAIT)
-                continue
-            return ("busy" if exc.code == 429 else "down"), f"HTTP {exc.code}: {detail}"
-        except Exception as exc:                                  # noqa: BLE001
-            if attempt < ATTEMPTS - 1:
-                time.sleep(RETRY_WAIT)
-                continue
-            return "down", f"{type(exc).__name__}: {exc}"
-    return "down", ""
-
-
 def roles(cfg: dict) -> dict[str, list[str]]:
     """{model: [role, ...]} for every role that names a model on this gateway.
 
@@ -363,23 +282,6 @@ def main() -> int:
     broken = {m: used[m] for m, (s, _) in states.items()
               if m in used and s != "ok"}
 
-    # The drawing models, on Together rather than this gateway. Asked because
-    # both of them were answering HTTP 400 on every request and this command
-    # said "not asked (another provider)" -- which reads as "fine, elsewhere".
-    # A picture nobody can draw is exactly as broken as a role that cannot
-    # answer, and it belongs in the same exit status.
-    drawn = image_roles(cfg)
-    drawn_roles = {r for who in drawn.values() for r in who}
-    image_states: dict[str, tuple[str, str]] = {}
-    if drawn:
-        tkey = _sec.get("TOGETHER_API_KEY", "")
-        # Serially, unlike the gateway sweep above: two generations at once is
-        # what earns the 429 that `probe_image` then has to wait out.
-        for model in sorted(drawn):
-            image_states[model] = probe_image(tkey, model)
-        broken.update({m: drawn[m] for m, (s, _) in image_states.items()
-                       if s not in ("ok", "?")})
-
     if not args.quiet:
         width = max((len(n) for n in names), default=10)
         # width + 1: the leading `!` on a broken row is a column of its own.
@@ -401,22 +303,9 @@ def main() -> int:
         print(f"\n{ok}/{len(names)} answered. "
               f"{len(used)} model(s) named by a role on this gateway.")
 
-        if image_states:
-            print("\npictures the assistant draws (Together):")
-            for model, (state, detail) in sorted(image_states.items()):
-                mark = " " if state == "ok" else "!"
-                line = (f"{mark}{model.ljust(max(len(m) for m in image_states))}  "
-                        f"{state.ljust(11)}  {', '.join(sorted(drawn[model]))}")
-                if detail and state != "ok":
-                    line += f"   ({detail[:70]})"
-                print(line)
-
         # Roles that point elsewhere, said out loud rather than silently absent.
-        # The drawing ones are excluded here because they are asked below: they
-        # used to sit in this list, and "not asked" is what a household read for
-        # however long both image models were returning HTTP 400 on every draw.
         other = {r: v for r, v in ((cfg.get("assistant") or {}).get("models") or {}).items()
-                 if ":" in str(v or "") and r not in drawn_roles}
+                 if ":" in str(v or "")}
         if other:
             print("not asked (another provider): "
                   + ", ".join(f"{r}={v}" for r, v in sorted(other.items())))
@@ -424,10 +313,7 @@ def main() -> int:
     if broken:
         print()
         for model, who in sorted(broken.items()):
-            # A drawing model is broken by `image_states`, not `states`: looking
-            # it up in the text models' table raised KeyError, so the one run
-            # meant to say "this is broken" ended in a traceback instead.
-            state, detail = states.get(model) or image_states.get(model) or ("?", "")
+            state, detail = states.get(model) or ("?", "")
             print(f"BROKEN  {', '.join(sorted(who))} -> {model} is {state}"
                   + (f": {detail[:70]}" if detail else ""))
         print("Change it on the admin page under Models, then deploy nanobot.")

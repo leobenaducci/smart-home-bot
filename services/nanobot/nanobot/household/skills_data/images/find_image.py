@@ -298,21 +298,10 @@ def get(data):
 # search returns that -- which is why the Designer, having only search and
 # hand-written SVG, produced type on a flat field and nothing else.
 #
-# The household already pays for this: `assistant.models.image_normal` and
-# `image_high` are set on the admin page ("Pictures the assistant draws") and
-# exported by the deployer. Until now only the `theme` skill read them, so the
-# models were wired to wallpapers and reachable from nowhere else.
-TOGETHER_KEY = os.environ.get("TOGETHER_API_KEY", "")
-TOGETHER_URL = os.environ.get(
-    "TOGETHER_API_URL", "https://api.together.xyz/v1/images/generations")
-# Together sits behind Cloudflare, and Cloudflare rejects urllib's default
-# `Python-urllib/3.x` outright: 403 with a body of `error code: 1010`, which
-# never reaches Together and reads exactly like a dead key. This header is
-# load-bearing -- the same trap `theme.py` documents, and this stack has now
-# walked into it twice.
+# `assistant.models.image_normal` and `image_high` are set on the admin page
+# ("Pictures the assistant draws") and exported by the deployer.
 DRAW_UA = "home-stack-images/1.0"
-# Every size a Together image model is known to accept, with the square one
-# last because it is the only one all of them take.
+# What each shape asks for; the Studio draws the nearest size it has.
 _SIZES = {
     "square": (1024, 1024),
     "portrait": (896, 1152),
@@ -325,47 +314,24 @@ def _wants_high(quality):
 
 
 def _draw_endpoint(quality):
-    """(model, url, key) for the quality asked for.
+    """(model, url, key) for the quality asked for, or ("", "", "").
 
-    Two roles, and they can sit on different providers -- a cheap everyday
-    model and a dearer one for something somebody keeps. So the endpoint is
-    chosen *with* the model rather than assumed: picking the model from one
-    role and the URL from a module constant is how "high quality" quietly
-    started meaning "some other role's endpoint, addressed as Together".
+    The two roles can sit on different endpoints, so the endpoint is chosen
+    *with* the model. A model with no endpoint beside it draws nothing: it
+    used to mean Together, which stopped serving image models in December
+    2026, and the house's own Studio is what draws now.
 
-    This mattered most when `image_normal` was a container on this machine
-    (`services/z-image`, removed 2026-09-08 -- see docs/local-generation.md).
-    The per-role resolution is kept because the failure it prevents is about
-    two roles disagreeing, which has nothing to do with either being local.
-
-    `IMAGE_API_*` are what the deployer exports now. `TOGETHER_*` are read
-    after them and only as a fallback: an env file written before this stack
-    could draw locally still works, which is the same courtesy every renamed
-    key here gets.
+    `IMAGE_API_KEY` is whatever a custom endpoint wants; the Studio wants none.
     """
     high = _wants_high(quality)
-    model = (os.environ.get("IMAGE_API_MODEL_HIGH" if high else "IMAGE_API_MODEL", "")
-             or os.environ.get("TOGETHER_IMAGE_MODEL_HIGH" if high
-                               else "TOGETHER_IMAGE_MODEL", ""))
-    url = os.environ.get("IMAGE_API_URL_HIGH" if high else "IMAGE_API_URL", "")
-    if not model:
-        # Fall back to the other role rather than refusing: a household that
-        # has configured one of the two should get pictures.
-        other_high = not high
-        model = (os.environ.get("IMAGE_API_MODEL_HIGH" if other_high
-                                else "IMAGE_API_MODEL", "")
-                 or os.environ.get("TOGETHER_IMAGE_MODEL_HIGH" if other_high
-                                   else "TOGETHER_IMAGE_MODEL", ""))
-        url = os.environ.get("IMAGE_API_URL_HIGH" if other_high
-                             else "IMAGE_API_URL", "")
-    # No URL means the role is on a hosted provider, which is Together here.
-    # The key goes with the endpoint: `IMAGE_API_KEY` is whatever that endpoint
-    # wants (empty for the house's own container, which answers whoever asks),
-    # and sending Together's to a container on the LAN would be handing a paid
-    # credential to something that never needed it.
-    if url:
-        return model, url, os.environ.get("IMAGE_API_KEY", "")
-    return model, TOGETHER_URL, TOGETHER_KEY
+    # The other role rather than refusing: a household that has configured one
+    # of the two should get pictures.
+    for suffix in (("_HIGH", "") if high else ("", "_HIGH")):
+        model = os.environ.get("IMAGE_API_MODEL" + suffix, "").strip()
+        url = os.environ.get("IMAGE_API_URL" + suffix, "").strip()
+        if model and url:
+            return model, url, os.environ.get("IMAGE_API_KEY", "")
+    return "", "", ""
 
 
 def draw(data):
@@ -373,42 +339,17 @@ def draw(data):
     prompt = str(data.get("prompt") or data.get("query") or "").strip()
     if not prompt:
         return {"error": "'prompt' is missing: say what the picture shows"}
-    # `normal` by default, which is the house's own GPU. It used to default to
-    # `high`, and `high` is a paid API -- so every drawing anybody asked for,
-    # including the incidental ones, was billed. That made sense when the
-    # house had no image model of its own; it does not now.
-    #
-    # `high` is still there and still better. It is reached two ways and both
-    # of them involve a person: they ask for it, or Alfred offers it once they
-    # like the draft. See SKILL.md.
     model, url, key = _draw_endpoint(data.get("quality") or "normal")
     if not model:
         return {"error": "no image model is configured: set one on the admin "
                          "page under Models -> pictures the assistant draws"}
-    # A key is required of a hosted endpoint and meaningless for the house's
-    # own container, which is reachable on the container network and answers
-    # whoever asks. Checking `TOGETHER_KEY` unconditionally -- which is what
-    # this did -- would refuse to draw locally on a household that had never
-    # signed up to Together, which is exactly the household most likely to be
-    # running its own model.
-    if not key and url == TOGETHER_URL:
-        return {"error": "TOGETHER_API_KEY is not set, so nothing can be drawn; "
-                         "search for an existing image instead"}
-
     shape = str(data.get("shape") or "square").lower()
     width, height = _SIZES.get(shape, _SIZES["square"])
-    # Bytes inline from the house's own container, a URL from a hosted one.
-    #
-    # Not a preference. `_save_drawn` refuses to fetch a private address --
-    # correctly, because a hosted provider handing back an internal URL is an
-    # SSRF and the guard is the whole reason that check exists. But the local
-    # model *is* an internal address, so asking it for a URL means asking for
-    # a link this skill must then refuse to follow. Inline bytes skip the
-    # second request entirely and leave the guard exactly as strict.
-    inline = url != TOGETHER_URL
+    # Bytes inline: `_save_drawn` rightly refuses a link to a private address,
+    # and the Studio is one.
     body = {"model": model, "prompt": prompt, "n": 1, "width": width,
             "height": height,
-            "response_format": "b64_json" if inline else "url"}
+            "response_format": "b64_json"}
 
     # The house's Studio (`studio:z_image`): reached through the portal as the
     # person this assistant serves, the way the other household skills are --
@@ -432,9 +373,8 @@ def draw(data):
             context = ssl._create_unverified_context()
         req = urllib.request.Request(
             url, data=json.dumps(fields).encode(), headers=headers)
-        # Longer than the hosted default: the house's own model takes ~33 s a
-        # picture on the card in this box, and its first call after an idle
-        # unload reloads the weights first.
+        # The Studio takes about a minute, more when it loads the model first,
+        # and answers "queued" by itself before this runs out.
         with urllib.request.urlopen(req, timeout=300, **({"context": context} if context else {})) as r:
             return json.loads(r.read().decode())
 
@@ -442,52 +382,20 @@ def draw(data):
     # rejecting one. Read what the 400 objects to and drop it, rather than
     # encoding one model's opinions here -- which is what broke the theme skill
     # the day its model changed. Bounded, each adjustment tried once.
-    payload, last, fell_back = None, None, False
+    payload, last = None, None
     for _ in range(3):
         try:
             payload = _post(body)
             break
         except urllib.error.HTTPError as e:
             last = e.read().decode()[:300]
-            if e.code == 403 and "1010" in last:
-                return {"error": "Cloudflare refused the request (error 1010): "
-                                 "the User-Agent was rejected, not the key"}
-            # The house's own model could not get the card. Not a broken
-            # request -- the same request will work later -- so retrying it
-            # here three times just spends the attempts on a queue nobody is
-            # draining. If the other quality sits on a hosted provider, draw
-            # there instead and say so, because a picture from the paid model
-            # is a better answer than no picture with an explanation about
-            # VRAM.
-            #
-            # 503 is "the card is busy, ask again later" and 507 is "loaded
-            # but no room to run". Both mean the same thing to whoever asked
-            # for a drawing: the GPU is busy with Ollama's models and the
-            # camera detectors.
-            #
-            # 502 is deliberately NOT in this list. The server answers 502 for
-            # a failure that will not clear on its own -- a wrong model id, a
-            # gated repo, a corrupt cache -- and treating those as "busy"
-            # would bill the hosted provider for every drawing, forever,
-            # while the broken container sat there needing a person.
-            if e.code in (503, 507) and url != TOGETHER_URL:
-                alt_model, alt_url, alt_key = _draw_endpoint(
-                    "normal" if _wants_high(data.get("quality") or "normal")
-                    else "high")
-                if alt_url == TOGETHER_URL and alt_model and alt_key:
-                    model, url, key = alt_model, alt_url, alt_key
-                    body["model"] = alt_model
-                    # And back to a URL: the hosted provider is not an
-                    # internal address, and this is the shape the download
-                    # path below was written for.
-                    body["response_format"] = "url"
-                    fell_back = True
-                    inline = False
-                    continue
+            # 503 is "the card is busy" and 507 "no room to run": the same
+            # request works later, so it is not retried here. 502 is a failure
+            # that needs a person, and falls through to its own message.
+            if e.code in (503, 507):
                 return {"error": "the house's own image model could not get "
-                                 "the GPU, and there is no hosted model "
-                                 "configured to fall back to. Try again in a "
-                                 "minute, or search for an existing image."}
+                                 "the GPU. Try again in a minute, or search "
+                                 "for an existing image."}
             dropped = False
             for field in ("width", "height", "response_format", "n"):
                 # Whole word, not substring. `"n" in last` is true of very
@@ -518,14 +426,8 @@ def draw(data):
                             f"(posición {payload.get('position')}, empieza en ~{mins} min), en su proyecto "
                             "de Alfred. Le llega una notificación cuando esté lista; todavía NO está hecha.")}
 
-    # Whether a person was billed for this, from the credential rather than
-    # from the address. `url != TOGETHER_URL` looks like the same question and
-    # is not: `IMAGE_API_URL` + `IMAGE_API_KEY` is the third case the manifest
-    # declares that key for -- an endpoint that is neither Together nor the
-    # house -- and reporting that one as the house's own model is exactly the
-    # silence SKILL.md makes Alfred break. The house's container is the one
-    # that wants no key; `key` is also reassigned by the fall-back above, so
-    # this stays right after a substitution without being maintained twice.
+    # Whether a person was billed for this, from the credential: the house's
+    # Studio is the one that wants no key.
     local = not key
     entries = payload.get("data") or []
     url = ""
@@ -556,28 +458,20 @@ def draw(data):
             dest = dest.with_suffix(".png")
         dest.write_bytes(raw)
         rel = str(dest.relative_to(WORKSPACE))
-        # The same sentence the download path writes, and for the same reason:
-        # the household chose which model draws, so a substitution has to be
-        # said out loud. A flag nobody reads back is not saying it -- the model
-        # summarising this for a person reads `message`.
         msg = f"Imagen dibujada y guardada en {rel}"
-        if fell_back:
-            msg += (f" (la GPU de la casa estaba ocupada, así que la dibujó "
-                    f"{model} en la nube)")
         return {"file": rel, "saved_to": str(dest), "model": model,
-                "fell_back": fell_back, "local": local, "paid": not local, "message": msg}
+                "local": local, "paid": not local, "message": msg}
 
-    return _save_drawn(url, data.get("filename"), model, fell_back, local)
+    return _save_drawn(url, data.get("filename"), model, local)
 
 
-def _save_drawn(url, filename, model, fell_back=False, local=False):
+def _save_drawn(url, filename, model, local=False):
     """Download a picture the image model just made.
 
     Not through `get`, and the difference is the point. That path enforces
     ALLOWED_DOWNLOAD_SUFFIXES because its URL comes from the *model*, and a
     model-chosen URL is an SSRF waiting to happen. This URL comes from
-    Together's own API response, so the catalogue allowlist does not apply --
-    and Together's CDN host is not in it, which would refuse every drawing.
+    the image endpoint's own answer, so the catalogue allowlist does not apply.
 
     What must still hold is that nothing here reaches the house: the same size
     cap, the same image/* check, and `validate_url_target`, which resolves the
@@ -619,14 +513,6 @@ def _save_drawn(url, filename, model, fell_back=False, local=False):
            # will be got wrong the first time the id changes.
            "local": local, "paid": not local,
            "message": f"Imagen dibujada y guardada en {rel}"}
-    # Said out loud, because the household chose which model draws and a
-    # silent substitution makes that choice a lie. It also names the cause:
-    # the card is shared with Ollama and the camera detectors, and "busy" is
-    # a state that passes rather than a fault to chase.
-    if fell_back:
-        out["fell_back"] = True
-        out["message"] += (f" (la GPU de la casa estaba ocupada, así que la "
-                           f"dibujó {model} en la nube)")
     return out
 
 

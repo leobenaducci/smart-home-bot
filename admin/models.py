@@ -133,54 +133,17 @@ CATALOGUE_VERSION = 3
 # pretended to know more would be a number with an opinion painted on it.
 # --- image generation ---------------------------------------------------------
 #
-# A separate list from the personas above, and separate for a reason: those are
-# chat models and `recommend()` ranks them on context window and price per
-# token. An image endpoint reports neither -- Together returns `context: 0`,
-# no `max_output` and 0.0 for both prices -- so a slot that went through the
-# same ranking would sort every one of them equally and recommend the first
-# alphabetically.
-#
-# Matched on the family name rather than on those zeros. `context == 0` is what
-# an image model happens to look like in this catalogue today; the name is what
-# it *is*, and a text model that starts reporting zero context should not
-# quietly become an option for drawing.
-IMAGE_FAMILIES = (
-    "flux", "dall-e", "stable-diffusion", "sdxl", "imagen", "qwen-image",
-    "recraft", "ideogram", "playground", "kolors", "hidream",
-)
-
-# Providers that can generate an image. Deliberately not the local ones: an
-# Ollama serving text models cannot draw, and offering it here would be a slot
-# somebody fills in and nothing honours.
-IMAGE_PROVIDERS = ("together", "openai", "openrouter")
-
-
-def is_image_model(model: dict) -> bool:
-    ident = str(model.get("id", "")).lower()
-    if model.get("provider") not in IMAGE_PROVIDERS:
-        return False
-    return any(f in ident for f in IMAGE_FAMILIES)
-
-
-def image_models(catalogue: dict) -> list:
-    """Every cloud model in the catalogue that draws, best-known first."""
-    found = [m for m in all_models(catalogue) if is_image_model(m)]
-    found.sort(key=lambda m: (m.get("provider", ""), m.get("name", m["id"])))
-    return found
-
-
+# The two roles that draw. Not personas: an image model has no context window
+# or price per token to rank, and only the house's own Studio draws, so there is
+# nothing to look up in a catalogue.
 IMAGE_SLOTS = {
     "image_high": {
         "label": "Images — best quality",
-        "why": "Used when somebody asks for something to keep: a theme "
-               "backdrop, a picture for a document. Slower and dearer per "
-               "image, and worth it because the result is looked at.",
+        "why": "Used when somebody asks for something to keep: a picture for a document, something to print.",
     },
     "image_normal": {
         "label": "Images — everyday",
-        "why": "Everything else. Quick sketches, a thumbnail, an illustration "
-               "in passing. This one runs far more often, so its price is the "
-               "one that shows up on a bill.",
+        "why": "Everything else: quick sketches, a thumbnail, a theme backdrop.",
     },
 }
 

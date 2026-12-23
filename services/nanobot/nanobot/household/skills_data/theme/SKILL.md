@@ -120,25 +120,13 @@ and the backdrop appears when it's ready. Don't ask anyone to reload.
 python3 /app/nanobot/household/skills_data/theme/scripts/theme.py '{"action":"check"}'
 ```
 
-This answers everything that can be broken, in one run: whether the key reached
-this script, whether Together accepts it (`key_works`, asked at a free
-endpoint, before paying for an image), which model and endpoint are in use, and
-what Together says when asked for a test image. What `diagnosis` reports is
-Together's own wording, not a summary.
+The house's own Studio draws the backdrop. This says which model and endpoint
+are in use and whether the Studio lets this script in (`test`), without drawing
+anything; `diagnosis` is what went wrong, in the Studio's own words.
 
-**Don't say the key has expired without having seen `key_works: false`.** Two
-failures look identical from outside and are fixed differently:
-
-- **401 with a JSON body** — that one really is the credential.
-- **403 with `error code: 1010`** — that number is Cloudflare's, not
-  Together's: it rejects the *client signature* and the request never reaches
-  the API. With the same key, the same endpoint answers 403 under `urllib`'s
-  default agent and 200 under any other. That's why the script sends its own
-  `User-Agent`. Trying two models and seeing the same thing proves nothing
-  here: both are stopped at the door, before the model exists.
-
-And if the key never arrived at all: it is in the secrets file but not in
-`tools.exec.allowedEnvKeys`, and a skill only sees the variables on that list.
+A `warning` about a busy card when setting a theme is not a fault: the colours
+are saved, and the picture is queued in the person's Studio project. Tell them
+so, and offer to set the backdrop again later.
 
 ## Back to The House
 

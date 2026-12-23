@@ -164,8 +164,6 @@ def member_env(cfg: dict, mid: str, index: int) -> list[str]:
         # straight to the API; the neutral pair keep the provider prefix.
         "IMAGE_MODEL=${IMAGE_MODEL:-}",
         "IMAGE_MODEL_HIGH=${IMAGE_MODEL_HIGH:-}",
-        "TOGETHER_IMAGE_MODEL=${TOGETHER_IMAGE_MODEL:-}",
-        "TOGETHER_IMAGE_MODEL_HIGH=${TOGETHER_IMAGE_MODEL_HIGH:-}",
         "IMAGE_API_MODEL=${IMAGE_API_MODEL:-}",
         "IMAGE_API_MODEL_HIGH=${IMAGE_API_MODEL_HIGH:-}",
         "IMAGE_API_URL=${IMAGE_API_URL:-}",

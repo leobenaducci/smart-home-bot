@@ -627,9 +627,7 @@ services:
         # receive it.
         member_stagger_index: true
         # IMAGE_MODEL / IMAGE_MODEL_HIGH, from `assistant.models` on the admin
-        # page. The theme skill has always read TOGETHER_IMAGE_MODEL and
-        # nothing ever supplied it, so every backdrop came from a literal in
-        # that script.
+        # page: the house's Studio, reached through the portal.
         image_models: true
         # Derive CODE_BROKER_TOKEN_<M> per member and the instance -> username
         # map the broker checks its access list against. Only this unit: the
@@ -954,7 +952,7 @@ services:
                  CRAWL4AI_API_TOKEN,
                  TOGETHER_API_KEY,
                  # The bearer the drawing skill sends when `image_normal` or
-                 # `image_high` is on an endpoint that is not Together. The
+                 # `image_high` is on a custom endpoint. The
                  # compose files list it and `allowedEnvKeys` names it;
                  # without a declaration here it is never exported, so a
                  # household that puts one in the env file gets an empty

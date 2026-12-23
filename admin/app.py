@@ -3330,7 +3330,7 @@ def _t_or(key: str, fallback: str, **params) -> str:
     return text
 
 
-# An image slot pointed at the house's Studio instead of a hosted provider
+# An image slot pointed at the house's Studio
 # (the deployer turns it into the Studio's door behind the portal).
 STUDIO_IMAGE_MODEL = "studio:z_image"
 
@@ -3778,13 +3778,13 @@ def models_page():
 
     chosen = ((cfg.get("assistant") or {}).get("models") or {})
     every = {m["id"]: m for m in model_catalogue.all_models(catalogue)}
-    image_choices = model_catalogue.image_models(catalogue)
-    # The house's own Studio draws too (docs/home-studio.md): offered while it
+    image_choices = []
+    # The house's own Studio draws (docs/home-studio.md): offered while it
     # is on, and kept while a slot names it even if it is not, so a save of
     # this card can never quietly clear a slot that points there.
     studio_on = bool(((cfg.get("services") or {}).get("home-studio") or {}).get("enabled"))
     if studio_on or STUDIO_IMAGE_MODEL in (chosen.get("image_normal"), chosen.get("image_high")):
-        image_choices = [{"id": STUDIO_IMAGE_MODEL, "name": "Z-Image Turbo", "provider": "studio"}] + image_choices
+        image_choices = [{"id": STUDIO_IMAGE_MODEL, "name": "Z-Image Turbo", "provider": "studio"}]
     image_slots = [{"key": key,
                     "label": _t_or(f"admin.models.slot_{key}", spec["label"]),
                     "why": _t_or(f"admin.models.slot_{key}_why", spec["why"]),

@@ -5481,54 +5481,30 @@ def allow_env_keys(config_json: str, keys: list[str]) -> str:
 
 
 def image_model_env(cfg: dict) -> dict:
-    """`IMAGE_MODEL` / `IMAGE_MODEL_HIGH` for the assistants, from the config.
+    """What the drawing skills read, from the two image roles in the config.
 
-    The theme skill reads `TOGETHER_IMAGE_MODEL` and nothing ever exported it,
-    so every backdrop this house has generated came from the literal default in
-    that script -- a setting listed in `allowedEnvKeys`, documented in
-    AGENTS.md, and decorative.
-
-    Both names carry the provider prefix the picker stores (`together:...`) so
-    a skill can tell which endpoint to call; `TOGETHER_IMAGE_MODEL` keeps the
-    bare id, because that is the shape the existing script already passes
-    straight to Together.
-
-    The Together test is against `MODEL_PROVIDERS` rather than the literal
-    "together". The prefix a picker stores and the provider `split_model`
-    returns are two different strings -- `together:` maps to `together_ai` --
-    and comparing against the wrong one made this function do exactly what it
-    was written to stop: export the two neutral names, never the Together one
-    the theme skill actually reads, and leave the literal in that script the
-    real setting.
+    Only the house's own Studio draws (`studio:<model>`). Hosted image models
+    were an option until December 2026, when Together stopped serving them; a
+    role still naming one exports nothing, so the skill says it has no model
+    rather than posting to a door that will refuse it.
     """
-    together = MODEL_PROVIDERS["together"]
     models = ((cfg.get("assistant") or {}).get("models") or {})
     env = {}
     # Per role, not once: the two roles can sit on different providers, and
     # nothing says they must agree. A single endpoint variable would send the
     # good one to the cheap model or the reverse, and either way the setting on
     # the admin page would be a lie.
-    # `IMAGE_API_URL` / `_HIGH` are deliberately not exported here any more.
-    # They were synthesised for the local container; a household pointing a
-    # role at some other endpoint sets them in the env file, and the skill
-    # reads them from there.
     for role, prefixed, bare in (
             ("image_normal", "IMAGE_MODEL", "IMAGE_API_MODEL"),
             ("image_high", "IMAGE_MODEL_HIGH", "IMAGE_API_MODEL_HIGH")):
         value = models.get(role, "")
         if not value:
             continue
-        # The Studio switched off with a drawing role still on it: export
-        # nothing, so the skill says it has no model rather than posting to a
-        # door that answers "not configured".
         # A studio slot with nowhere to send it -- the Studio off, no
         # `dns.studio` (the portal then answers "not configured"), or no
         # `dns.portal` -- exports nothing, so the skill says it has no model.
-        # Exporting the model without IMAGE_API_URL sent `z_image` to the
-        # hosted default on the Together key: a paid call for a model it does
-        # not serve.
         portal = str((cfg.get("dns") or {}).get("portal") or "").strip()
-        if value.startswith("studio:") and not (studio_url(cfg) and portal):
+        if not value.startswith("studio:") or not (studio_url(cfg) and portal):
             continue
         env[prefixed] = value
         # `studio:<model>`: the house's own Studio draws it, through the one
@@ -5536,21 +5512,10 @@ def image_model_env(cfg: dict) -> dict:
         # which forwards it as the member the assistant serves -- so the
         # picture lands in that person's default project, and no assistant
         # holds a key that could act as anyone else.
-        if value.startswith("studio:"):
-            env[bare] = value.split(":", 1)[1]
-            port = ((cfg.get("services") or {}).get("home-core") or {}).get("port", 21001)
-            env["IMAGE_API_URL" if role == "image_normal" else "IMAGE_API_URL_HIGH"] = (
-                f"https://{portal}:{port}/studio/v1/images/generations")
-            continue
-        name, provider = split_model(value)
-        # The bare id, for whoever posts it to an API. Exported for every
-        # provider rather than only Together, because the skill that draws now
-        # has more than one endpoint it might be pointed at and the Together
-        # name says the wrong thing about the others.
-        env[bare] = name
-        if provider == together:
-            env["TOGETHER_IMAGE_MODEL" if role == "image_normal"
-                else "TOGETHER_IMAGE_MODEL_HIGH"] = name
+        env[bare] = value.split(":", 1)[1]
+        port = ((cfg.get("services") or {}).get("home-core") or {}).get("port", 21001)
+        env["IMAGE_API_URL" if role == "image_normal" else "IMAGE_API_URL_HIGH"] = (
+            f"https://{portal}:{port}/studio/v1/images/generations")
     return env
 
 

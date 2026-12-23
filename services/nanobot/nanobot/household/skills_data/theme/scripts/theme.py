@@ -27,6 +27,7 @@ Usage:
 import base64
 import json
 import os
+import ssl
 import subprocess
 import sys
 import urllib.error
@@ -36,132 +37,63 @@ HOMECORE_URL = os.environ.get("HOMECORE_URL", "https://portal.home:8443")
 USER_ID = os.environ.get("HOMECORE_USER_ID", "")
 TOKEN = os.environ.get("HOMECORE_PROXY_TOKEN", "")
 
-TOGETHER_KEY = os.environ.get("TOGETHER_API_KEY", "")
-TOGETHER_URL = os.environ.get("TOGETHER_API_URL", "https://api.together.xyz/v1/images/generations")
-# A Jenkins credential decides the key; this decides the model, and it is an
-# env var so a rename upstream is a redeploy rather than a code change.
-# Chosen on the admin page (Models -> "Pictures the assistant draws") and
-# exported by the deployer. Two slots: the everyday one, and a better one for
-# something that will be looked at -- a theme backdrop is exactly that, so this
-# script asks for the good one and falls back to the everyday one.
-#
-# The literal stays as a last resort, and it is worth saying why it was a
-# problem: nothing ever exported TOGETHER_IMAGE_MODEL, so this default *was*
-# the setting, and choosing a model on the admin page changed nothing.
-#
-# **The everyday slot first, and the local endpoint if there is one.** This
-# asked for the *good* model on the argument above that a backdrop is looked
-# at. That argument was written when both slots were a paid API and the only
-# question was which one. The house draws its own pictures now, and a
-# wallpaper nobody asked to be expensive is exactly what the household's own
-# GPU is for -- `high` is for a person asking, or Alfred offering after they
-# liked the draft (see the images skill's SKILL.md).
-#
-# The whole triple together, never a model from one place and a URL from
-# another. `_draw_endpoint` in the images skill says why at length and it is
-# the same trap here: `IMAGE_API_MODEL` is exported for *every* provider, so
-# reading it beside a URL that defaults to Together posts somebody's OpenAI
-# model id to api.together.xyz with the Together key. A slot is a pair.
-LOCAL_MODEL_DEFAULT = "google/flash-image-3.1-lite"
 
 
 def _image_endpoint():
-    """(url, model, key) for the backdrop: the everyday slot, then the good one.
+    """(url, model, key) that draws the backdrop: the everyday slot, then the
+    good one; ("", "", "") when neither is set.
 
-    `IMAGE_API_*` are what the deployer exports now; `TOGETHER_IMAGE_MODEL*`
-    are read after them and only as a fallback, so an env file written before
-    this stack could draw locally still works. A legacy name always means
-    Together -- that is the only provider the deployer ever wrote it for.
-
-    The key goes with the endpoint. `IMAGE_API_KEY` is whatever a custom
-    endpoint wants (empty for the house's own container, which answers whoever
-    asks) and the manifest declares it for exactly the case that is neither
-    Together nor the house; hard-coding an empty key for every custom URL
-    401'd those households on every backdrop.
+    Chosen on the admin page (Models -> "Pictures the assistant draws") and
+    exported by the deployer. The model and its URL are read as a pair.
+    `IMAGE_API_KEY` is for a custom endpoint; the house's Studio wants none.
+    There is no hosted default: Together was one, and stopped serving image
+    models in December 2026.
     """
-    for url_env, model_env, legacy in (
-            ("IMAGE_API_URL", "IMAGE_API_MODEL", "TOGETHER_IMAGE_MODEL"),
-            ("IMAGE_API_URL_HIGH", "IMAGE_API_MODEL_HIGH",
-             "TOGETHER_IMAGE_MODEL_HIGH")):
-        model = os.environ.get(model_env, "").strip()
-        url = os.environ.get(url_env, "").strip()
-        if not model:
-            # The legacy name carries no endpoint of its own and never named
-            # anything but Together, so it drops the URL beside it.
-            model, url = os.environ.get(legacy, "").strip(), ""
-        if not model:
-            continue
-        if url:
+    for suffix in ("", "_HIGH"):
+        model = os.environ.get("IMAGE_API_MODEL" + suffix, "").strip()
+        url = os.environ.get("IMAGE_API_URL" + suffix, "").strip()
+        if model and url:
             return url, model, os.environ.get("IMAGE_API_KEY", "")
-        return TOGETHER_URL, model, TOGETHER_KEY
-    return TOGETHER_URL, LOCAL_MODEL_DEFAULT, TOGETHER_KEY
+    return "", "", ""
 
 
 IMAGE_URL, IMAGE_MODEL_NAME, IMAGE_KEY = _image_endpoint()
-# "Local" means the house's own container: an endpoint of our own that wants no
-# credential. A custom endpoint that *does* take a key is somebody's paid API,
-# and calling that "the house's model" is the silence this flag exists to
-# break.
-IMAGE_IS_LOCAL = IMAGE_URL != TOGETHER_URL and not IMAGE_KEY
-# What to call the far end when something goes wrong. The `check` action exists
-# to tell a person where to look, and "Together answered 503" pointed at the
-# wrong machine on every household drawing on its own GPU.
-IMAGE_PROVIDER = "the house's image model" if IMAGE_IS_LOCAL else "Together"
-
-# Kept under the old name because the diagnostics below print it.
-TOGETHER_MODEL = IMAGE_MODEL_NAME
-
-# Together sits behind Cloudflare, and Cloudflare bans urllib's default
-# `Python-urllib/3.x` signature outright: every request comes back 403 with a
-# body of `error code: 1010` and never reaches Together at all. It looks
-# exactly like a dead API key — same key, same endpoint, 403 with the default
-# agent and 200 with any other — so it is worth saying plainly: this header is
-# load-bearing, and dropping it breaks image generation without touching a
-# single line of the request that matters.
+# The house's Studio, reached through the portal as the person this assistant
+# serves, the way the images skill does: the picture also lands in their
+# default Studio project.
+IMAGE_IS_STUDIO = "/studio/v1/" in IMAGE_URL
+IMAGE_PROVIDER = "the house's Studio" if IMAGE_IS_STUDIO else "the image endpoint"
+# Some endpoints refuse urllib's default agent outright.
 USER_AGENT = "home-stack-theme/1.0"
 
 
-def _together_request(url, data=None):
-    """Every call to Together goes through here, so none can forget the agent."""
-    headers = {"User-Agent": USER_AGENT}
-    if IMAGE_KEY:
+def _draw_request(fields):
+    """POST to the image endpoint and return its JSON."""
+    headers = {"User-Agent": USER_AGENT, "Content-Type": "application/json"}
+    kwargs = {}
+    if IMAGE_IS_STUDIO:
+        headers["X-Proxy-Secret"] = TOKEN
+        headers["X-Proxy-User"] = USER_ID
+        # The portal's certificate is the house's own, not a public one.
+        kwargs["context"] = ssl._create_unverified_context()
+    elif IMAGE_KEY:
         headers["Authorization"] = f"Bearer {IMAGE_KEY}"
-    if data is not None:
-        headers["Content-Type"] = "application/json"
-    return urllib.request.Request(url, data=data, headers=headers)
+    req = urllib.request.Request(IMAGE_URL, data=json.dumps(fields).encode(), headers=headers)
+    # The Studio takes about a minute, more when it loads the model first, and
+    # answers "queued" by itself before this runs out.
+    with urllib.request.urlopen(req, timeout=300, **kwargs) as r:
+        return json.loads(r.read().decode())
 
 
-def _auth_probe():
-    """Is this key accepted? Returns (ok, explanation) — costs nothing.
-
-    `/v1/models` is a plain listing, so it answers the only question that
-    matters here without generating anything."""
-    # The endpoint actually configured, not Together unconditionally: a
-    # custom paid endpoint gets its own key checked against its own
-    # listing, and checking Together instead answers a question nobody
-    # asked with a credential that was never meant for it.
-    models = IMAGE_URL.split("/v1/")[0] + "/v1/models"
-    try:
-        with urllib.request.urlopen(_together_request(models), timeout=30):
-            return True, None
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")[:200].strip()
-        if _blocked_at_the_edge(e.code, detail):
-            return False, ("Cloudflare refused the request (403, error code "
-                           "1010). The key was never tested: what it rejects "
-                           "is the client signature, not the credential.")
-        return False, f"{IMAGE_PROVIDER} rejected the key: {e.code} {detail}"
-    except Exception as e:
-        return None, f"could not reach {IMAGE_PROVIDER}: {e}"
-
-
-def _blocked_at_the_edge(code, detail):
-    """True when Cloudflare refused us before Together saw the request.
-
-    Worth telling apart from a real rejection: the answer to this one is a
-    header, and reading it as an expired key sends somebody to rotate a
-    credential that was never the problem."""
-    return code == 403 and "1010" in detail
+def _cannot_draw():
+    """Why no picture can be asked for at all, or None."""
+    if not IMAGE_URL:
+        return ("no image model is configured: set one on the admin page under "
+                "Models -> pictures the assistant draws")
+    if IMAGE_IS_STUDIO and not (USER_ID and TOKEN):
+        return ("the house's Studio draws for a person, and this assistant has "
+                "none (HOMECORE_USER_ID / HOMECORE_PROXY_TOKEN are missing)")
+    return None
 
 
 # The fourteen roles a theme sets, and what each one is *for*. The wording
@@ -262,10 +194,12 @@ def _homeweb(method, path, data=None):
     cmd = ["curl", "-sk", "--max-time", "30", "-X", method,
            "-H", f"X-Proxy-Secret: {TOKEN}", "-H", f"X-Proxy-User: {USER_ID}"]
     if data is not None:
-        cmd += ["-H", "Content-Type: application/json", "-d", json.dumps(data)]
+        cmd += ["-H", "Content-Type: application/json", "--data-binary", "@-"]
     cmd.append(f"{HOMECORE_URL}{path}")
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=40)
+        # The body on stdin: a backdrop is far over what one argument may hold.
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=40,
+                           input=json.dumps(data) if data is not None else None)
     except subprocess.TimeoutExpired:
         return {"error": f"HomeCore did not answer at {HOMECORE_URL}"}
     if r.returncode != 0:
@@ -324,76 +258,26 @@ def _image_kind(raw):
 
 def _generate(brief, colors):
     """(base64 png/jpeg, kind, error)."""
-    if IMAGE_URL == TOGETHER_URL and not IMAGE_KEY:
-        # Naming both places on purpose. The key reaches the *container* from
-        # the secrets file, but a skill runs as a subprocess of the agent and
-        # only sees what `tools.exec.allowedEnvKeys` lets through — so "the key
-        # is missing" sent somebody to look at the secrets, which was correct
-        # all along.
-        return None, None, (
-            "TOGETHER_API_KEY never reached this script. If it is in the "
-            "secrets file, what is missing is adding it to "
-            "`tools.exec.allowedEnvKeys` in config/config.json and "
-            "deploying again. The theme is saved either way, it just ends up "
-            "without a backdrop image.")
-    # `url` because that is what these models are documented to return — the
-    # base64 branch below stays for the ones that answer with bytes instead.
-    #
-    # `steps` is deliberately absent unless asked for. Together's models split
-    # on it: the diffusion ones (FLUX and friends) want it, and the newer ones
-    # — including the default here — reject the request outright with "this
-    # parameter is not supported for the selected model". Sending it by default
-    # broke image generation for everyone the day the model changed, so it is
-    # opt-in, and the retry below covers the other half of the split.
-    #
-    # 1264x848 is the widest landscape this model accepts, and a backdrop wants
-    # to be wide. Models disagree about which sizes exist at all, so the retry
-    # below falls back to 1024x1024 — the one size every one of them takes.
-    size = os.environ.get("TOGETHER_IMAGE_SIZE", "1264x848").lower().split("x")
+    problem = _cannot_draw()
+    if problem:
+        return None, None, problem
+    # Wide, because a backdrop is; the Studio draws the nearest size it has.
     payload_body = {
         "model": IMAGE_MODEL_NAME,
         "prompt": _backdrop_prompt(brief, colors),
-        "width": int(size[0]), "height": int(size[1]), "n": 1,
-        # Bytes inline from the house's own container, a URL from a hosted
-        # one -- the same split the images skill makes and for the same
-        # reasons. Asking the local model for a link means it writes a PNG
-        # into its own volume that nothing ever deletes, and then a second
-        # HTTP round trip to fetch back bytes it already had.
-        "response_format": "b64_json" if IMAGE_IS_LOCAL else "url",
+        "width": 1264, "height": 848, "n": 1,
+        "response_format": "b64_json",
     }
-    steps = os.environ.get("TOGETHER_IMAGE_STEPS", "").strip()
-    if steps:
-        payload_body["steps"] = int(steps)
 
-    # Longer for the house's own model than a hosted one would need: it draws
-    # in ~33 s on the card in this box, and its first call after an idle
-    # unload loads ~12 GB of weights before it starts. 180 s times out on a
-    # cold backdrop, which reads as the model being broken.
-    _timeout = 300 if IMAGE_IS_LOCAL else 180
-
-    def _post(fields):
-        req = _together_request(IMAGE_URL, json.dumps(fields).encode())
-        with urllib.request.urlopen(req, timeout=_timeout) as r:
-            return json.loads(r.read().decode())
-
-    # Together's image models disagree about their own request shape, and they
-    # only say so by rejecting one. Rather than encode one model's opinions
-    # here — which is what broke this the day the model changed — read what the
-    # 400 complains about and try again without that parameter. Bounded, and
-    # each adjustment is tried once.
+    # Image models disagree about their own request shape and only say so by
+    # rejecting one: read what the 400 complains about and try again. Bounded.
     payload, last = None, None
     for _ in range(3):
         try:
-            payload = _post(payload_body)
+            payload = _draw_request(payload_body)
             break
         except urllib.error.HTTPError as e:
             detail = e.read().decode()[:300]
-            if _blocked_at_the_edge(e.code, detail):
-                return None, None, (
-                    "Cloudflare blocked the request before it reached Together "
-                    "(403, error code 1010). It is not the key: it is the client "
-                    "signature. This script sends a User-Agent of its own for "
-                    "exactly that reason, so if you see this the header was lost.")
             last = (f"{IMAGE_PROVIDER} answered {e.code} for "
                     f"{IMAGE_MODEL_NAME} at {IMAGE_URL}: {detail}")
             if e.code == 400 and "content_policy" in detail:
@@ -407,9 +291,9 @@ def _generate(brief, colors):
                     "characters.")
             if e.code != 400:
                 return None, None, last
-            if "steps" in detail and "steps" in payload_body:
-                payload_body.pop("steps")
-            elif "steps" in detail:
+            if "response_format" in detail and "response_format" in payload_body:
+                payload_body.pop("response_format")
+            elif "steps" in detail and "steps" not in payload_body:
                 payload_body["steps"] = 28
             elif ("width" in detail or "height" in detail) and \
                     payload_body["width"] != 1024:
@@ -420,13 +304,30 @@ def _generate(brief, colors):
             return None, None, f"could not talk to {IMAGE_PROVIDER}: {e}"
     if payload is None:
         return None, None, last
+    # The card was busy: the picture is in the Studio's queue and will land in
+    # the person's Studio project, not behind the page.
+    if payload.get("queued"):
+        mins = max(1, round((payload.get("starts_in") or 0) / 60))
+        return None, None, (
+            f"the house's card is busy: the backdrop is queued in the Studio "
+            f"(starts in about {mins} min) and will land in their Studio "
+            "project. The theme is saved without it; to put a backdrop behind "
+            "the pages, set the theme again with the image once the card is free.")
     items = payload.get("data") or []
     if not items:
         return None, None, (f"{IMAGE_PROVIDER} returned no image: "
                             f"{json.dumps(payload)[:200]}")
     first = items[0]
     if first.get("b64_json"):
-        return first["b64_json"], "png", None
+        # By its own bytes: the Studio's pictures are JPEG, and this decides the
+        # Content-Type the backdrop is served with.
+        try:
+            kind = _image_kind(base64.b64decode(first["b64_json"]))
+        except ValueError:
+            kind = None
+        if not kind:
+            return None, None, f"what came back from {IMAGE_PROVIDER} is not an image"
+        return first["b64_json"], kind, None
     url = first.get("url")
     if not url:
         return None, None, f"{IMAGE_PROVIDER} returned neither b64_json nor url"
@@ -442,8 +343,7 @@ def _generate(brief, colors):
                             f"{IMAGE_PROVIDER} returned: {e}")
     kind = _image_kind(raw)
     if not kind:
-        # The link Together hands back is a short redirect, and what comes out
-        # the other end is not guaranteed to be a picture: an expired link, a
+        # What comes out the other end of a link is not guaranteed to be a picture: an expired link, a
         # rate-limit page or an error body all arrive as bytes and would
         # otherwise be stored as the backdrop and painted behind every page.
         head = raw[:80].decode("utf-8", "replace").strip()
@@ -468,59 +368,34 @@ def main():
         print(json.dumps(out, ensure_ascii=False)); return
 
     if action == "check":
-        # For when the backdrop does not appear and nobody knows which of the
-        # three links is broken: the key reaching this script, the model name,
-        # or the call itself. Answers all three in one run, with whatever
-        # Together actually said rather than a summary of it.
+        # For when the backdrop does not appear: which endpoint and model this
+        # script has, and whether that endpoint lets it in. The Studio is asked
+        # with an empty prompt, which it refuses only after signing the person
+        # in -- so nothing is drawn and nobody waits for the card.
         out = {
-            "key_arrived": bool(IMAGE_KEY),
-            "model": TOGETHER_MODEL,
-            "endpoint": IMAGE_URL,
-            "local": IMAGE_IS_LOCAL,
+            "model": IMAGE_MODEL_NAME, "endpoint": IMAGE_URL,
+            "studio": IMAGE_IS_STUDIO,
             "homeweb": {"url": HOMECORE_URL, "user": USER_ID or None,
                         "token_arrived": bool(TOKEN)},
         }
-        if IMAGE_IS_LOCAL:
-            # No key is missing here and none is meant to arrive: the house's
-            # own container answers whoever asks. Probing Together's `/v1/models`
-            # would report a rejected credential on a household that has no
-            # Together account and does not need one.
-            out["diagnosis"] = ("drawing on the house's own model, which takes "
-                                "no key. If the backdrop is missing, look at "
-                                f"{IMAGE_URL} rather than at a credential.")
-            print(json.dumps(out, ensure_ascii=False)); return
-        if not IMAGE_KEY:
-            out["diagnosis"] = (
-                "the key never reached this script. If it is in the secrets "
-                "file, what is missing is adding it to "
-                "`tools.exec.allowedEnvKeys` in config/config.json and "
-                "deploying the assistant again.")
-            print(json.dumps(out, ensure_ascii=False)); return
-        # Ask the free endpoint whether the key is any good *before* paying for
-        # a picture. It separates the two failures that look identical from the
-        # outside — a key Together rejects (401, JSON) and a client Cloudflare
-        # refuses to forward (403, `error code: 1010`) — and only the first one
-        # is a reason to go rotate a credential.
-        out["key_works"], out["diagnosis"] = _auth_probe()
-        if out["key_works"] is False:
+        problem = _cannot_draw()
+        if problem:
+            out["test"], out["diagnosis"] = "not attempted", problem
+        elif IMAGE_IS_STUDIO:
+            try:
+                _draw_request({"model": IMAGE_MODEL_NAME, "prompt": ""})
+                out["test"] = "ok"
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "replace")[:200].strip()
+                if e.code == 400 and "prompt" in detail:
+                    out["test"] = "ok"
+                else:
+                    out["test"], out["diagnosis"] = "failed", f"{IMAGE_PROVIDER} answered {e.code}: {detail}"
+            except Exception as e:
+                out["test"], out["diagnosis"] = "failed", f"could not reach {IMAGE_PROVIDER}: {e}"
+        else:
             out["test"] = "not attempted"
-            print(json.dumps(out, ensure_ascii=False)); return
-        out.pop("diagnosis", None)
-        # A real brief and a real palette, not "test" and fourteen greys: the
-        # moderator judges what it is actually sent, and a degenerate prompt
-        # gets flagged often enough to report a healthy setup as broken.
-        b64, kind, error = _generate(
-            "cotton paper with a soft grain",
-            {"plaster": "#F2EDE2", "paper": "#FBF8F1", "paper-2": "#FFFFFF",
-             "ink": "#2B2A24", "ink-soft": "#5F5C52", "wall": "#3D4A2E",
-             "wall-fg": "#F3EEDF", "wall-dim": "#8E937C", "olive": "#5C6B45",
-             "olive-2": "#7B8B5E", "honey": "#C6892B", "honey-lt": "#EBD9B4",
-             "clay": "#A6462F", "line": "#E2DACA"})
-        out["test"] = "ok" if b64 else "failed"
-        if error:
-            out["diagnosis"] = error
-        elif b64:
-            out["bytes_received"] = len(b64)
+            out["diagnosis"] = "a custom endpoint: set a theme with an image to test it"
         print(json.dumps(out, ensure_ascii=False)); return
 
     if action == "reset":
