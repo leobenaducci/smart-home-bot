@@ -916,6 +916,22 @@ def init_device_db():
             last_ip TEXT
         )
     ''')
+    # Wall displays (GET /display/<profile>): one row per physical device, so
+    # one lost panel is revoked without re-flashing the others. Only the hash
+    # of the token is kept; the token itself is shown once, at creation.
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS display_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            label TEXT NOT NULL,
+            profile TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            created_at INTEGER NOT NULL,
+            created_by TEXT NOT NULL,
+            last_seen INTEGER,
+            last_ip TEXT,
+            revoked_at INTEGER
+        )
+    ''')
     conn.commit()
     conn.close()
 
@@ -2610,7 +2626,8 @@ def append_user_history(username, msg, day=None, space=None):
         msg = {**msg, 'ts': ts}
         # A held WhatsApp reply is filed once, by _wa_draft_hold, and its buttons
         # are on this copy: never taken for a repeat of an earlier one.
-        key = '' if msg.get('wa_draft') else _dedup_key(msg.get('text'))
+        # A commission's result is filed once too, and two may end in the same words.
+        key = '' if msg.get('wa_draft') or msg.get('ev') == 'ev-dlg' else _dedup_key(msg.get('text'))
         for prev in reversed(msgs[-10:]):
             if (prev.get('role') == msg.get('role')
                     and key and _dedup_key(prev.get('text')) == key
@@ -3069,6 +3086,11 @@ def _iter_sessions(msgs, space=None):
         if m.get('project') and not cur.get('project'):
             cur['project'] = m['project']
         text = (m.get('text') or '').strip()
+        # A request's opening message was filed without its project until
+        # 2026-12-23, so one nobody had answered yet stood under "No project".
+        if space == OPENCODE_SPACE and not cur.get('project') and m.get('role') == 'user' \
+                and _IMPROVE_PROMPT_RE.match(text):
+            cur['project'] = IMPROVE_PROJECT
         if text:
             cur['preview'] = text[:120]          # ends up holding the last thing said
             if not cur['first_user'] and m.get('role') == 'user':
@@ -6561,11 +6583,80 @@ DELEGATE_SCOPE = 'dlg'
 # How long the caller's turn waits. The exec tool that invokes the skill dies at
 # 60 s, so anything above ~50 kills the *caller* rather than timing out here.
 DELEGATE_WAIT_S = 45
-# A delegate that outlives the wait keeps going and delivers into the caller's
-# conversation instead; this is the real ceiling on its work.
-DELEGATE_MAX_S = 420
-_delegations_inflight: dict = {}
+# The real ceiling on a commission's work. The assistant's API stops a turn at
+# 300 s unless told otherwise, so the request says this too: a design cut there
+# at minute five was lost with nobody told (2026-12-23).
+DELEGATE_MAX_S = 1200
+# A commission a restart of the portal cut is run again, this many times in all.
+DELEGATE_ATTEMPTS = 2
+# Waiting its turn: one runs at a time per person, the rest queue.
+DELEGATE_QUEUE_MAX = 5
+DELEGATE_KEEP = 100
 _delegations_guard = threading.Lock()
+_delegate_running: dict = {}    # username -> commission id this process is running
+_delegate_events: dict = {}     # commission id -> Event, set when it is over
+_DELEGATE_COLS = ('id', 'username', 'target', 'caller', 'day', 'conv', 'project', 'brief', 'status',
+                  'attempts', 'created', 'started', 'finished', 'answer', 'error', 'told')
+
+
+def init_delegations_db():
+    """Commissions between professions, kept: which conversation asked, how it
+    is going and how it ended. In memory they had no status anybody could ask
+    for, and a restart forgot them."""
+    conn = _bgtask_conn()
+    try:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS delegations (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                target TEXT NOT NULL,              -- a space, or 'alfred'
+                caller TEXT NOT NULL DEFAULT '',   -- the space that asked, '' for the ordinary chat
+                day TEXT NOT NULL DEFAULT '',
+                conv INTEGER NOT NULL DEFAULT 0,   -- the conversation that asked
+                project TEXT NOT NULL DEFAULT '',
+                brief TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',  -- queued | running | done | error | cancelled
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created INTEGER NOT NULL,
+                started INTEGER NOT NULL DEFAULT 0,
+                finished INTEGER NOT NULL DEFAULT 0,
+                answer TEXT NOT NULL DEFAULT '',
+                error TEXT NOT NULL DEFAULT '',
+                told INTEGER NOT NULL DEFAULT 0    -- the profession that asked has had the result
+            );
+            CREATE INDEX IF NOT EXISTS idx_delegations_user ON delegations(username, created DESC);
+        """)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _delegations(where, args=(), limit=20):
+    conn = _bgtask_conn()
+    try:
+        rows = conn.execute(f'SELECT {", ".join(_DELEGATE_COLS)} FROM delegations WHERE {where} '
+                            'ORDER BY created DESC, rowid DESC LIMIT ?', (*args, limit)).fetchall()
+    finally:
+        conn.close()
+    return [dict(zip(_DELEGATE_COLS, r)) for r in rows]
+
+
+def _delegation_set(did, only_if=None, **fields):
+    """Update one; with *only_if*, only from one of those statuses. Whether it did."""
+    conn = _bgtask_conn()
+    try:
+        n = conn.execute(
+            f'UPDATE delegations SET {", ".join(k + " = ?" for k in fields)} WHERE id = ?'
+            + (f' AND status IN ({", ".join("?" * len(only_if))})' if only_if else ''),
+            (*fields.values(), did, *(only_if or ()))).rowcount
+        conn.commit()
+        return n > 0
+    finally:
+        conn.close()
+
+
+def _delegate_title(target):
+    return CHAT_SPACES[target]['title'] if target in CHAT_SPACES else 'Alfred'
 
 
 def _delegate_chat_id(username, space):
@@ -6580,7 +6671,274 @@ def _delegate_chat_id(username, space):
     return f'homeweb:{username}:{_tasks_today().isoformat()}:{DELEGATE_SCOPE}-{scope}'
 
 
-def _run_nanobot_turn(username, chat_id, text, timeout, profile=None, images=None):
+def _delegate_origin(username, caller, origin):
+    """The conversation asking: (day, conv, project). From the assistant's own
+    session key when it sent one (NANOBOT_SESSION_KEY), else the turn this
+    person has running in that space -- the Programmer's tools do not know which
+    conversation they serve, and the portal does. conv 0 when nobody can say."""
+    parts = str(origin or '').split('homeweb:', 1)
+    if len(parts) == 2:
+        bits = ('homeweb:' + parts[1]).split(':')
+        conv, space = _chat_id_conv(bits)
+        if conv and bits[1] == username and space == caller:
+            return _valid_day(bits[2]), int(conv), ''
+    with _turns_lock:
+        live = [t for t in _turns.values() if t['user'] == username and not t['done']
+                and (t['space'] or None) == caller and t.get('conv')]
+    if live:
+        t = max(live, key=lambda x: x['started'])
+        return t['day'], int(t['conv']), t.get('project') or ''
+    return _tasks_today().isoformat(), 0, ''
+
+
+def _delegate_prompt(row, again=False):
+    asked_by = CHAT_SPACES[row['caller']]['title'] if row['caller'] in CHAT_SPACES else 'Alfred'
+    resumed = ('[You had started on this and were cut off before answering. Your earlier work may '
+               'still be there: finish it and deliver it, rather than starting over.]\n\n' if again else '')
+    if row['target'] == 'alfred':
+        return (
+            f'[Request from {asked_by}]\n'
+            f'The {asked_by}, another Alfred in this same house working for the same person, '
+            'cannot do this from where it is and is asking you. Do it with your own tools and '
+            'skills, as if the person had asked you, and answer with the result itself: what you '
+            'found or did, the contents asked for, any link exactly as the tool printed it. '
+            "Don't greet anybody and don't ask anything back -- what reads you is another "
+            'Alfred, not the person -- and do not delegate to anybody else. If you cannot do it, '
+            'say exactly why in one line.\n\n'
+            f'{resumed}{row["brief"]}')
+    return (
+        f'{_standing(_space_block(row["target"], row["username"]))}\n\n'
+        f'[Commission from {asked_by}]\n'
+        'Another Alfred in this same house is asking you for this so they can '
+        'give it to the person they are talking to. Work as you always do and '
+        '**deliver the piece**: produce the file with the `document` skill and '
+        'answer with the download link exactly as the script printed it, plus '
+        "one line on what you did. Don't greet anybody, don't ask anything back "
+        '— what reads you is another Alfred, not the person — and do not '
+        'delegate to anybody else.\n\n'
+        f'{resumed}{row["brief"]}')
+
+
+def _delegate_turn(username, chat_id, text, profile, on_step):
+    """The commission as one turn on the person's own instance: (answer, error).
+    Streamed, so each step it takes reaches *on_step* while it works.
+    `no_escalate`: a sub-agent could not call the skills, and its answer would
+    arrive somewhere else."""
+    user = find_user(username)
+    nanobot_id = user.get('nanobot_id') if user else None
+    if not nanobot_id:
+        return '', 'no assistant for this person'
+    out, deadline = [], time.time() + DELEGATE_MAX_S + 30
+    try:
+        with requests.post(
+                f'{nanobot_url(nanobot_id)}/chat/completions', headers=nanobot_auth_headers(nanobot_id),
+                json={'messages': [{'role': 'user', 'content': text}], 'stream': True,
+                      'session_id': chat_id, 'channel': 'websocket', 'chat_id': chat_id,
+                      'profile': profile, 'no_escalate': True, 'max_seconds': DELEGATE_MAX_S},
+                stream=True, timeout=(10, DELEGATE_MAX_S + 30)) as r:
+            if not r.ok:
+                return '', f'the assistant answered HTTP {r.status_code}'
+            for line in r.iter_lines():
+                if time.time() > deadline:
+                    return '', f'it was still working after {DELEGATE_MAX_S // 60} minutes'
+                if not line.startswith(b'data: '):
+                    continue
+                if line[6:] == b'[DONE]':
+                    break
+                try:
+                    chunk = json.loads(line[6:])
+                except ValueError:
+                    continue
+                if 'error' in chunk:
+                    err = chunk['error']
+                    return '', str(err.get('message') if isinstance(err, dict) else err)[:300]
+                if isinstance(chunk.get('step'), dict):
+                    on_step(chunk['step'])
+                    continue
+                try:
+                    out.append(chunk['choices'][0]['delta'].get('content') or '')
+                except (KeyError, IndexError, TypeError, AttributeError):
+                    continue
+    except requests.RequestException as e:
+        app.logger.warning('delegate: turn failed for %s: %s', username, e)
+        return '', f'the connection to the assistant was lost ({type(e).__name__})'
+    answer = ''.join(out).strip()
+    return answer, '' if answer else 'it finished without answering anything'
+
+
+def _delegate_on_panel(row):
+    """Its line on the background panel, from the moment it is asked for: one
+    still waiting can be seen and stopped as well."""
+    label = f"{_delegate_title(row['target'])}: {' '.join(row['brief'].split())[:80]}"
+    _bgtask_start(row['username'], row['id'], label, row['day'], str(row['conv'] or ''), row['caller'])
+
+
+def _delegate_run(row):
+    """Do one commission and settle it. Its steps go on the background panel,
+    so the person can watch it there too."""
+    username, did = row['username'], row['id']
+    _delegate_on_panel(row)
+
+    def on_step(step):
+        if step.get('type') == 'tool':
+            _bgtask_event(username, did, 'tool', text=str(step.get('name') or ''),
+                          detail=str(step.get('detail') or '')[:300])
+        elif step.get('type') == 'thinking':
+            _bgtask_event(username, did, 'thought', text=str(step.get('text') or ''))
+
+    space = row['target'] if row['target'] in CHAT_SPACES else None
+    try:
+        answer, error = _delegate_turn(username, _delegate_chat_id(username, space),
+                                       _delegate_prompt(row, again=row['attempts'] > 1), space, on_step)
+    except Exception as e:  # noqa: BLE001 -- whatever it was, whoever asked is told
+        app.logger.exception('delegate: %s broke', did)
+        answer, error = '', f'it broke ({type(e).__name__})'
+    done = _delegation_set(did, only_if=('running',), status='done' if answer else 'error', answer=answer,
+                           error=error, finished=int(time.time()))
+    if done:                       # else cancelled while it worked: that is how it ended
+        _bgtask_finish(username, did, 'done' if answer else 'error')
+        _bgtask_set_result(username, did, answer or error)
+        app.logger.info('delegate: %s to %s for %s: %s', did, row['target'], username, error or 'done')
+
+
+def _delegate_deliver(did):
+    """Put how a commission ended in the conversation that asked, unless the
+    asker got it in hand. Failures too: silence reads as still working."""
+    rows = _delegations('id = ?', (did,))
+    if not rows or rows[0]['told'] or rows[0]['status'] not in ('done', 'error'):
+        return
+    row = rows[0]
+    username, caller = row['username'], row['caller'] or None
+    who = _delegate_title(row['target'])
+    if row['status'] == 'done':
+        head = t_for(username, 'delegate.done', who=who)
+        text = f'🎨 **{head}**\n\n{row["answer"]}'
+    else:
+        head = t_for(username, 'delegate.failed', who=who)
+        about = ' '.join(row['brief'].split())[:160]
+        text = f'⚠️ **{head}**\n\n{row["error"]}\n\n> {about}'
+    day = _conversation_day(username, _tasks_today().isoformat(), row['conv'], caller)
+    entry = {'role': 'bot', 'ts': int(time.time() * 1000), 'text': text, 'ev': 'ev-dlg'}
+    if row['conv']:
+        entry['conv'] = row['conv']
+    if row['project']:
+        entry['project'] = row['project']
+    if append_user_history(username, entry, day, caller):
+        topic = _ntfy_topic(username)
+        if topic and not _user_watching(username):
+            send_ntfy(topic, head, title='Alfred', tags='art',
+                      click=chat_link(date=day, space=caller, conv=row['conv'] or None))
+
+
+def _delegate_pump(username):
+    """Run this person's commissions one after another until none is waiting.
+    One at a time: they are turns on one small box, and those to one profession
+    share its session."""
+    while True:
+        with _delegations_guard:
+            if username in _delegate_running:
+                return
+            waiting = _delegations("username = ? AND status = 'queued'", (username,), limit=1000)
+            if not waiting:
+                return
+            row = waiting[-1]
+            row['attempts'] += 1
+            _delegation_set(row['id'], status='running', attempts=row['attempts'], started=int(time.time()))
+            _delegate_running[username] = row['id']
+        try:
+            _delegate_run(row)
+        finally:
+            with _delegations_guard:
+                _delegate_running.pop(username, None)
+                ev = _delegate_events.pop(row['id'], None)
+            if ev:
+                ev.set()           # somebody is waiting on it, and delivers if they left
+            else:
+                _delegate_deliver(row['id'])
+
+
+def _delegate_recover():
+    """After a restart: what was running starts again, once; what was waiting
+    goes on; what cannot is said."""
+    users = set()
+    for row in _delegations("status IN ('running', 'queued')", limit=1000):
+        if row['status'] == 'running':
+            if row['attempts'] >= DELEGATE_ATTEMPTS:
+                _delegation_set(row['id'], status='error', finished=int(time.time()),
+                                error='the portal restarted while it was working, twice')
+                _bgtask_finish(row['username'], row['id'], 'error')
+                _delegate_deliver(row['id'])
+                continue
+            _delegation_set(row['id'], status='queued')
+        users.add(row['username'])
+    for u in users:
+        threading.Thread(target=_delegate_pump, args=(u,), daemon=True).start()
+    return len(users)
+
+
+def start_delegate_recovery():
+    # A moment for the assistants: a deploy of the whole stack restarts them too.
+    timer = threading.Timer(20, _delegate_recover)
+    timer.daemon = True
+    timer.start()
+
+
+def _delegation_public(row, now=None):
+    """One commission as the profession that asked reads it."""
+    now = now or int(time.time())
+    out = {'id': row['id'], 'to': _delegate_title(row['target']), 'status': row['status'],
+           'brief': ' '.join(row['brief'].split())[:200],
+           'asked': datetime.fromtimestamp(row['created'], TASKS_TZ).strftime('%H:%M')}
+    if row['status'] == 'queued':
+        out['waiting_s'] = now - row['created']
+    elif row['status'] == 'running':
+        out['running_s'] = now - row['started']
+        out['stops_after_s'] = DELEGATE_MAX_S
+        steps = [e for e in _bgtask_events(row['username'], row['id']) if e['kind'] == 'tool']
+        out['steps'] = len(steps)
+        if steps:
+            out['last_step'] = f"{steps[-1]['text']} {' '.join(steps[-1]['detail'].split())[:120]}".strip()
+            out['last_step_s_ago'] = now - steps[-1]['ts']
+        # What this one's kind has taken here, for "how long?".
+        took = sorted(r['finished'] - r['started'] for r in _delegations(
+            "username = ? AND target = ? AND status = 'done' AND started > 0",
+            (row['username'], row['target'])))
+        if len(took) >= 3:
+            out['usually_takes_s'] = took[len(took) // 2]
+    else:
+        out['took_s'] = max(0, row['finished'] - (row['started'] or row['created']))
+        if row['answer']:
+            out['answer'] = row['answer']
+        if row['error']:
+            out['error'] = row['error']
+    return out
+
+
+def _delegations_untold(username, conv, space):
+    """What came back to this conversation since its assistant last spoke, as
+    context for the turn starting now: it is on the person's screen, and the
+    assistant's own session has no record of it. The Programmer reads it in the
+    handover instead (_opencode_handover)."""
+    if not str(conv or '').isdigit() or space in PRIVATE_SPACES or _opencode_on(space, username):
+        return ''
+    try:
+        rows = _delegations("username = ? AND conv = ? AND caller = ? AND told = 0 "
+                            "AND status IN ('done', 'error')", (username, int(conv), space or ''), limit=5)
+    except sqlite3.Error as e:     # a note beside the message, never worth the message
+        app.logger.warning('delegate: could not read what came back: %s', e)
+        return ''
+    if not rows:
+        return ''
+    for r in rows:
+        _delegation_set(r['id'], told=1)
+    return ('[Delivered in this conversation since you last wrote: work you had asked another '
+            'Alfred for. The person has already seen it.]\n'
+            + '\n\n'.join(f"- {_delegate_title(r['target'])} "
+                          + (f"finished: {r['answer'][:3000]}" if r['answer'] else f"could not do it: {r['error']}")
+                          for r in reversed(rows)))
+
+
+def _run_nanobot_turn(username, chat_id, text, timeout, profile=None, images=None, powerful=False):
     """One non-streaming turn against the user's own instance. Text, or None.
 
     *profile* names the profession this turn should run as, so a delegated piece
@@ -6605,8 +6963,10 @@ def _run_nanobot_turn(username, chat_id, text, timeout, profile=None, images=Non
                       + [{'type': 'image_url', 'image_url': {'url': u}} for u in images]) if images else text}],
                   'session_id': chat_id, 'channel': 'websocket',
                   # The profile names the persona and the persona names one
-                  # model; `powerful` would only override it where none is set.
-                  'chat_id': chat_id, 'profile': profile},
+                  # model; `powerful` is for a turn with no persona that is
+                  # worth the better model all the same (the week's menu).
+                  'chat_id': chat_id, 'profile': profile,
+                  **({'powerful': True, 'no_escalate': True} if powerful else {})},
             timeout=timeout,
         )
         if not r.ok:
@@ -6625,8 +6985,8 @@ def chat_api_delegate():
 
     Answers inline when the delegate finishes inside DELEGATE_WAIT_S, which is
     the common case for a chart. A longer piece keeps running and is delivered
-    into the caller's conversation the same way a background task is, so the
-    caller is never left holding a promise that never arrives.
+    into the conversation that asked, however it ends; `GET` says how it is
+    going meanwhile.
     """
     username = session['user']
     body = request.get_json(silent=True) or {}
@@ -6643,90 +7003,74 @@ def chat_api_delegate():
         return jsonify(error='the private chat cannot be delegated to'), 400
     if not space and not to_alfred:
         return jsonify(error=f'unknown profession: {body.get("to")!r}. '
-                             f'Son: alfred, {", ".join(CHAT_SPACES)}'), 400
+                             f'One of: alfred, {", ".join(CHAT_SPACES)}'), 400
     brief = (body.get('brief') or '').strip()
     if not brief:
         return jsonify(error='`brief` is missing: what you are asking them for'), 400
-
-    # One at a time per person. This is what stops a delegate delegating back —
-    # the second call is refused rather than recursing — and it also keeps one
-    # question from starting a fan-out of turns on the same small box.
-    now = time.time()
+    target, caller = space or 'alfred', _valid_space(body.get('from'))
+    origin = str(body.get('origin') or '')[:200]
+    day, conv, project = _delegate_origin(username, caller, origin)
+    if caller == OPENCODE_SPACE and conv and not project:
+        project = _conversation_project(username, conv) or ''
+    active = _delegations("username = ? AND status IN ('queued', 'running')", (username,))
+    # Whoever receives a commission cannot pass it on: that chain has no end.
+    # Its own session says so; a tool that sends no session is somebody with no
+    # turn of the person's running, while a commission to that same space is.
+    if f':{DELEGATE_SCOPE}-' in origin or (not conv and any(
+            r['status'] == 'running' and r['target'] == (caller or 'alfred') for r in active)):
+        return jsonify(error='you are doing a commission yourself and cannot pass it on: '
+                             'answer with what you can do'), 409
+    # The same thing asked again is the same commission, not a second copy.
+    same = next((r for r in active if r['target'] == target
+                 and ' '.join(r['brief'].split()) == ' '.join(brief.split())), None)
+    if same:
+        return jsonify(ok=True, pending=True, duplicate=True, **{'from': _delegate_title(target)},
+                       **_delegation_public(same))
+    if len(active) >= DELEGATE_QUEUE_MAX:
+        return jsonify(error=f'there are already {len(active)} commissions waiting; '
+                             'let one finish first'), 409
+    did, now = f'{DELEGATE_SCOPE}-{secrets.token_hex(6)}', int(time.time())
+    conn = _bgtask_conn()
+    try:
+        conn.execute('INSERT INTO delegations (id, username, target, caller, day, conv, project, brief, '
+                     'created) VALUES (?,?,?,?,?,?,?,?,?)',
+                     (did, username, target, caller or '', day, conv, project, brief, now))
+        conn.execute("DELETE FROM delegations WHERE username = ? AND status NOT IN ('queued', 'running') "
+                     'AND id NOT IN (SELECT id FROM delegations WHERE username = ? '
+                     'ORDER BY created DESC LIMIT ?)', (username, username, DELEGATE_KEEP))
+        conn.commit()
+    finally:
+        conn.close()
+    _delegate_on_panel({'username': username, 'id': did, 'target': target, 'brief': brief, 'day': day,
+                        'conv': conv, 'caller': caller or ''})
+    over = threading.Event()
     with _delegations_guard:
-        started = _delegations_inflight.get(username, 0)
-        if now - started < DELEGATE_MAX_S:
-            return jsonify(error='there is already a delegation running for this account; '
-                                 'contesta con lo que tengas y no la repitas'), 409
-        _delegations_inflight[username] = now
-
-    meta = CHAT_SPACES[space] if space else {'title': 'Alfred', 'scope': 'alfred'}
-    caller = _valid_space(body.get('from'))
-    asked_by = CHAT_SPACES[caller]['title'] if caller else 'Alfred'
-    if to_alfred:
-        prompt = (
-            f'[Request from {asked_by}]\n'
-            f'The {asked_by}, another Alfred in this same house working for the same person, '
-            'cannot do this from where it is and is asking you. Do it with your own tools and '
-            'skills, as if the person had asked you, and answer with the result itself: what you '
-            'found or did, the contents asked for, any link exactly as the tool printed it. '
-            "Don't greet anybody and don't ask anything back -- what reads you is another "
-            'Alfred, not the person -- and do not delegate to anybody else. If you cannot do it, '
-            'say exactly why in one line.\n\n'
-            f'{brief}')
-    else:
-        prompt = (
-            f'{_standing(_space_block(space, username))}\n\n'
-            f'[Commission from {asked_by}]\n'
-            'Another Alfred in this same house is asking you for this so they can '
-            'give it to the person they are talking to. Work as you always do and '
-            '**deliver the piece**: produce the file with the `document` skill and '
-            'answer with the download link exactly as the script printed it, plus '
-            "one line on what you did. Don't greet anybody, don't ask anything back "
-            '— what reads you is another Alfred, not the person — and do not '
-            'delegate to anybody else.\n\n'
-            f'{brief}')
-    chat_id = _delegate_chat_id(username, space)
-
-    def _finish(answer):
+        _delegate_events[did] = over
+    threading.Thread(target=_delegate_pump, args=(username,), daemon=True).start()
+    if not over.wait(DELEGATE_WAIT_S):
         with _delegations_guard:
-            _delegations_inflight.pop(username, None)
-        return answer
+            still = _delegate_events.pop(did, None)
+        if still:                  # from here it is delivered when it ends
+            row = _delegations('id = ?', (did,))[0]
+            return jsonify(ok=True, pending=True, **{'from': _delegate_title(target)},
+                           **_delegation_public(row))
+    _delegation_set(did, told=1)
+    row = _delegations('id = ?', (did,))[0]
+    if not row['answer']:
+        return jsonify(error=f'{_delegate_title(target)} could not do it: {row["error"] or row["status"]}'), 502
+    return jsonify(ok=True, id=did, **{'from': _delegate_title(target), 'answer': row['answer']})
 
-    result: dict = {}
 
-    def _work():
-        result['answer'] = _run_nanobot_turn(username, chat_id, prompt,
-                                             DELEGATE_MAX_S, profile=space)
-
-    worker = threading.Thread(target=_work, daemon=True)
-    worker.start()
-    worker.join(DELEGATE_WAIT_S)
-
-    if not worker.is_alive():
-        answer = _finish(result.get('answer'))
-        if not answer:
-            return jsonify(error=f'{meta["title"]} no pudo con el encargo'), 502
-        return jsonify(ok=True, **{'from': meta['title'], 'answer': answer})
-
-    # Still working. Hand the rest to a watcher that delivers it where the
-    # caller's conversation will pick it up, and tell the caller to say so.
-    def _deliver_when_done():
-        worker.join(DELEGATE_MAX_S)
-        answer = _finish(result.get('answer'))
-        if not answer:
-            return
-        day = _tasks_today().isoformat()
-        entry = {'role': 'bot', 'ts': int(time.time() * 1000),
-                 'text': f'🎨 {meta["title"]} finished the commission:\n\n{answer}'}
-        if append_user_history(username, entry, day, caller):
-            topic = _ntfy_topic(username)
-            if topic and not _user_watching(username):
-                send_ntfy(topic, f'{meta["title"]} finished what you asked for',
-                          title='Alfred', tags='art',
-                          click=chat_link(date=day, space=caller))
-
-    threading.Thread(target=_deliver_when_done, daemon=True).start()
-    return jsonify(ok=True, pending=True, **{'from': meta['title']})
+@app.route('/chat/api/delegate', methods=['GET'])
+@api_login_required
+def chat_api_delegate_status():
+    """How the commissions are going: every one not finished, and the ones that
+    ended today -- for "how is the Designer doing?", which had no answer."""
+    username, now = session['user'], int(time.time())
+    rows = _delegations("username = ? AND (status IN ('queued', 'running') OR finished > ?)",
+                        (username, now - 24 * 3600), limit=10)
+    return jsonify(ok=True, now=datetime.fromtimestamp(now, TASKS_TZ).strftime('%H:%M'),
+                   commissions=[_delegation_public(r, now) for r in rows])
 
 
 @app.route('/chat/background-tasks')
@@ -6786,6 +7130,21 @@ def chat_background_task_cancel(task_id):
         # Already over. The outcome the caller wanted is the outcome, so this is
         # not an error — it just did not need doing.
         return jsonify(ok=True, status=task.get('status'), cancelled=False)
+
+    if task_id.startswith(f'{DELEGATE_SCOPE}-'):
+        # A commission is a turn of its own session, not a sub-agent.
+        rows = _delegations('id = ? AND username = ?', (task_id, username))
+        if rows and _delegation_set(task_id, only_if=('queued', 'running'), status='cancelled',
+                                    finished=int(time.time())):
+            space = rows[0]['target'] if rows[0]['target'] in CHAT_SPACES else None
+            api, nanobot_id = _nanobot_for(username)
+            try:
+                requests.post(f'{api}/stop', headers=nanobot_auth_headers(nanobot_id), timeout=10,
+                              json={'channel': 'websocket', 'chat_id': _delegate_chat_id(username, space)})
+            except requests.RequestException as e:
+                app.logger.warning('delegate: stop unreachable for %s: %s', username, e)
+        _bgtask_finish(username, task_id, 'cancelled')
+        return jsonify(ok=True, status='cancelled', cancelled=True)
 
     user = find_user(username)
     nanobot_id = user.get('nanobot_id') if user else None
@@ -7357,7 +7716,7 @@ def _here_line(here):
 
 
 def _compose_turn_content(username, content, images, docs, space, seed=None,
-                          project=None, reply_to=None, here=None):
+                          project=None, reply_to=None, here=None, conv=None):
     """What nanobot is actually sent for one turn.
 
     The whole assembly — location, attachments, the space's standing
@@ -7389,6 +7748,9 @@ def _compose_turn_content(username, content, images, docs, space, seed=None,
     events_block = '' if seed else _event_context_block(username, content, space)
     if events_block:
         text = f'{_turn_context(events_block)}\n\n{text}' if text else _turn_context(events_block)
+    came_back = _delegations_untold(username, conv, space)
+    if came_back:
+        text = f'{_turn_context(came_back)}\n\n{text}' if text else _turn_context(came_back)
     # Attachments first, the person's question last: what they actually asked
     # should sit next to the answer, not sixty thousand characters above it.
     doc_block = _documents_block(docs)
@@ -7501,10 +7863,6 @@ def chat_send():
     # of them, which is worse than in neither: the same question answered two
     # ways depending on whether Alfred happened to be busy.
     project = _valid_project(body, space)
-    msg_content = _compose_turn_content(username, content, images, docs, space,
-                                        project=project,
-                                        reply_to=_valid_reply(body),
-                                        here=_valid_here(body))
 
     # The page names the conversation this message belongs to (it persisted the
     # user message with that same start). No `conv` — stale cached page — falls
@@ -7518,8 +7876,15 @@ def chat_send():
     day = _conversation_day(username, day, conv_req, space)
     conv, _ = _conv_resolve(username, day, requested=conv_req if conv_req > 0 else None,
                             space=space)
+    asked = None
     if space == OPENCODE_SPACE:
         _improve_link_sent(username, day, conv, content)
+        if project == IMPROVE_PROJECT:
+            asked = _improve_from_chat(username, day, conv, content)
+    msg_content = _compose_turn_content(username, asked or content, images, docs, space,
+                                        project=project,
+                                        reply_to=_valid_reply(body),
+                                        here=_valid_here(body), conv=conv)
 
     # Anything Alfred spawns into the *background* is still delivered separately
     # through /chat/agent-event, so a task may take three hours and the phone
@@ -8477,12 +8842,19 @@ def _opencode_handover(username, conv, since_ms, engine):
            and m.get('role') in ('user', 'bot') and (m.get('text') or '').strip()]
     if not new:
         return ''
+    if all(m.get('ev') == 'ev-dlg' for m in new):
+        # Nobody took over from anybody: what it asked another Alfred for came back.
+        return ('[Delivered in this conversation since you last wrote: work you had asked another '
+                'Alfred for. The person has already seen it.]\n\n'
+                + '\n\n'.join(m['text'].strip()[:OPENCODE_HANDOVER_MSG_CHARS] for m in new)
+                + "\n\n---\n\nThe person's new message:\n")
 
     def line(m):
         text = _strip_leaked_calls(m['text']).strip()
         if len(text) > OPENCODE_HANDOVER_MSG_CHARS:
             text = text[:OPENCODE_HANDOVER_MSG_CHARS] + ' [...]'
-        return ('Person: ' if m['role'] == 'user' else 'Programmer: ') + text
+        return ('Person: ' if m['role'] == 'user' else
+                'Another Alfred, asked for this: ' if m.get('ev') == 'ev-dlg' else 'Programmer: ') + text
 
     # The opening (the request) and as much of the end as fits.
     lines = [line(m) for m in new]
@@ -9685,7 +10057,8 @@ def _improve_start(username, rid, problem, context):
         prompt = _improve_prompt((rid, problem, context), username)
         # Filed as the person's message: it is their request, it reads as the
         # first line of the conversation, and the reply files after it.
-        append_user_history(username, {'role': 'user', 'text': prompt, 'ts': conv, 'conv': conv},
+        append_user_history(username, {'role': 'user', 'text': prompt, 'ts': conv, 'conv': conv,
+                                   'project': IMPROVE_PROJECT},
                             day, OPENCODE_SPACE)
         _improve_turn(username, day, conv, prompt, api, nanobot_id)
     except Exception as exc:  # noqa: BLE001 -- a request filed is still worth the card
@@ -9725,6 +10098,32 @@ def _improve_link_sent(username, day, conv, content):
         conn.close()
 
 
+def _improve_from_chat(username, day, conv, content):
+    """A conversation started with + New on Alfred himself is a new fix request.
+
+    Its first message is the problem, so the request is filed and tied to the
+    conversation -- `improve publish` reads the person's yes from there -- and
+    the Programmer gets the same instructions a request asked in the chat does.
+    What the history keeps is the person's own words. The text to send, or None
+    when this is not a request's first message."""
+    if not (IMPROVE_DIR and conv) or _improve_conversation(username, conv) \
+            or _IMPROVE_PROMPT_RE.match(content or ''):
+        return None
+    if any(m.get('role') == 'bot' for m in _opencode_conv_msgs(username, conv)):
+        return None                      # a conversation already going: the nightly review's
+    problem = (content or '').strip() or 'See the attached.'
+    conn = _improve_conn()
+    try:
+        rid = conn.execute("INSERT INTO improve_requests (username, created_at, problem, context, "
+                           "origin, status, day, conv) VALUES (?,?,?,'','','investigating',?,?)",
+                           (username, int(time.time()), problem[:IMPROVE_TEXT_MAX], day,
+                            int(conv))).lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+    return _improve_prompt((rid, problem, ''), username)
+
+
 @app.route('/improve/api/review', methods=['POST'])
 @api_login_required
 def improve_review_start():
@@ -9744,7 +10143,8 @@ def improve_review_start():
         return jsonify(ok=False, error='no assistant for this member'), 409
     day = _writing_day(None)
     conv = int(time.time() * 1000)
-    append_user_history(username, {'role': 'user', 'text': prompt, 'ts': conv, 'conv': conv},
+    append_user_history(username, {'role': 'user', 'text': prompt, 'ts': conv, 'conv': conv,
+                                   'project': IMPROVE_PROJECT},
                         day, OPENCODE_SPACE)
     _improve_link_sent(username, day, conv, prompt)
     msg_content = _compose_turn_content(username, prompt, [], [], OPENCODE_SPACE,
@@ -9831,8 +10231,8 @@ def improve_request_publish():
         if not api:
             raise RuntimeError('no assistant for this member')
         ts = int(time.time() * 1000)
-        append_user_history(username, {'role': 'user', 'text': text, 'ts': ts, 'conv': conv},
-                            day, OPENCODE_SPACE)
+        append_user_history(username, {'role': 'user', 'text': text, 'ts': ts, 'conv': conv,
+                                   'project': IMPROVE_PROJECT}, day, OPENCODE_SPACE)
         # Through the conversation's queue, as a typed message goes: if the
         # Programmer is still answering there, this waits its turn instead of
         # talking over it on the same session.
@@ -11373,7 +11773,7 @@ def _queue_advance(username, chat_id):
                                             docs, item['space'],
                                             seed=item.get('seed'),
                                             project=item.get('project'),
-                                            reply_to=item.get('reply_to'))
+                                            reply_to=item.get('reply_to'), conv=item['conv'])
         return _turn_launch(username, item['day'], item['conv'], item['space'],
                             msg_content, api, nanobot_id,
                             project=item.get('project'))
@@ -16457,6 +16857,23 @@ def init_menu_db():
         -- share a slot, or have none) are untouched by it.
         CREATE UNIQUE INDEX IF NOT EXISTS idx_menu_slot
             ON menu_entries(day, meal) WHERE status = 'planned';
+        -- "Alfred plans the days nobody has": how many days ahead, and as whom.
+        CREATE TABLE IF NOT EXISTS menu_auto (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            username TEXT NOT NULL,
+            days INTEGER NOT NULL,
+            done_day TEXT NOT NULL DEFAULT ''   -- the last day it ran to the end
+        );
+        -- What the menu must respect. 'never' is an allergy or an intolerance:
+        -- a dish that may break it does not go on. 'prefer' is taste.
+        CREATE TABLE IF NOT EXISTS menu_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL CHECK (kind IN ('never','prefer')),
+            text TEXT NOT NULL,
+            added_by TEXT NOT NULL,
+            added_at INTEGER NOT NULL,
+            checked INTEGER NOT NULL DEFAULT 0  -- the assistant's planned dishes were held to it
+        );
     ''')
     conn.commit()
     conn.close()
@@ -16484,6 +16901,313 @@ def _menu_json(row):
         'requested_by_id': row[7],
         'added_by': _tasks_display_name(row[8]), 'added_at': row[9],
     }
+
+
+# --- The days nobody planned -------------------------------------------------
+# Off until a parent asks for it (`auto_menu` in the menu skill). Once a day,
+# Alfred's better model is asked for dishes for the meals still empty from today
+# to N days ahead, and code writes them: only into an empty slot, so a dish a
+# person chose is never touched. A slot somebody clears stays empty that day.
+MENU_AUTO_MAX_DAYS = 14
+MENU_AUTO_HOUR = 5
+MENU_AUTO_EVERY_S = 1800         # how often it looks; after a failure, the retry
+MENU_AUTO_TRIES = 4              # a day, so a model that is down is not asked all day
+MENU_AUTO_LAST_HOUR = {'lunch': 12, 'dinner': 19}   # later than this, today's meal is past planning
+MENU_AUTO_HISTORY = 60
+_menu_auto_guard = threading.Lock()
+_menu_auto_wake = threading.Event()
+_menu_auto_tries: dict = {}      # day -> attempts
+_menu_auto_started = False
+
+
+def _menu_auto():
+    conn = _menu_conn()
+    try:
+        row = conn.execute('SELECT username, days, done_day FROM menu_auto WHERE id = 1').fetchone()
+    finally:
+        conn.close()
+    return {'username': row[0], 'days': row[1], 'done_day': row[2]} if row else None
+
+
+def _menu_auto_empty(days, now=None):
+    """[(date, meal)] with nothing planned, from today to *days* ahead."""
+    now = now or datetime.now(TASKS_TZ)
+    last = (now.date() + timedelta(days=days)).isoformat()
+    conn = _menu_conn()
+    try:
+        taken = {(d, MENU_MEAL_ALIASES.get(m, m)) for d, m in conn.execute(
+            "SELECT day, meal FROM menu_entries WHERE status = 'planned' AND day BETWEEN ? AND ?",
+            (now.date().isoformat(), last))}
+    finally:
+        conn.close()
+    out = []
+    for i in range(days + 1):
+        d = (now.date() + timedelta(days=i)).isoformat()
+        out += [(d, k) for k, _l, _e in MENU_MEALS if (d, k) not in taken
+                and (i or now.hour < MENU_AUTO_LAST_HOUR.get(k, 24))]
+    return out
+
+
+MENU_RULES_MAX = 40
+MENU_RULE_MAX_LEN = 200
+
+
+def _menu_rules():
+    conn = _menu_conn()
+    try:
+        rows = conn.execute("SELECT id, kind, text, checked FROM menu_rules ORDER BY kind, id").fetchall()
+    finally:
+        conn.close()
+    return [{'id': i, 'kind': k, 'text': t_, 'checked': bool(c)} for i, k, t_, c in rows]
+
+
+def _menu_rules_text(rules):
+    lines = [f"- {'NEVER' if x['kind'] == 'never' else 'Preference'}: {x['text']}" for x in rules]
+    return '\n'.join(lines)
+
+
+def _menu_rules_broken(username, dishes, rules):
+    """The slots of *dishes* ({slot: dish}) that may break one of *rules*, asked
+    of the better model on its own, away from the one that chose them. None
+    when it did not say: nobody has then looked, which is not the same as fine."""
+    if not dishes or not rules:
+        return set()
+    order = list(dishes.items())
+    listed = '\n'.join(f'{i}. {dish}' for i, (_slot, dish) in enumerate(order, 1))
+    answer = _run_nanobot_turn(
+        username, f'homeweb:{username}:{_tasks_today().isoformat()}:ev-menu-check',
+        "[HomeCore system] Check these dishes against the family's food rules.\n\n"
+        f'Rules:\n{_menu_rules_text(rules)}\n\nDishes:\n{listed}\n\n'
+        'A dish breaks a NEVER rule when, made the usual way, it contains or may well contain what the '
+        'rule names, in any form: in a sauce, a dough, a stock, a breading. When in doubt, it breaks it. '
+        'A dish whose name already says it is made without it does not. A Preference is broken only when '
+        'the dish plainly goes against it.\n'
+        'Use no tools. Answer with JSON only: the numbers of the dishes that break a rule, [] for none.',
+        120, powerful=True)
+    m = re.search(r'\[[\d,\s]*\]', answer or '')
+    if not m:
+        return None
+    return {order[n - 1][0] for n in json.loads(m.group(0)) if 1 <= n <= len(order)}
+
+
+def _menu_rules_recheck(conf, now):
+    """Hold the assistant's own dishes still ahead to rules added since they
+    were planned; the ones that break one leave the menu, to be planned again.
+    Dishes a person set are theirs. False when it could not be checked."""
+    new = [x for x in _menu_rules() if not x['checked']]
+    if not new:
+        return True
+    username = conf['username']
+    conn = _menu_conn()
+    try:
+        rows = conn.execute("SELECT id, dish FROM menu_entries WHERE status = 'planned' AND note = ? "
+                            'AND day >= ?', (t_for(username, 'menu.auto_note'), now.date().isoformat())).fetchall()
+        broken = _menu_rules_broken(username, dict(rows), new)
+        if broken is None:
+            return False
+        for eid in broken:
+            conn.execute('DELETE FROM menu_entries WHERE id = ?', (eid,))
+        conn.executemany('UPDATE menu_rules SET checked = 1 WHERE id = ?', [(x['id'],) for x in new])
+    finally:
+        conn.close()
+    app.logger.info('menu: %d of %d planned dishes broke a new rule', len(broken), len(rows))
+    return True
+
+
+def _menu_auto_again():
+    """Look at the menu now, not tomorrow: its days or its rules changed."""
+    conn = _menu_conn()
+    try:
+        conn.execute("UPDATE menu_auto SET done_day = '' WHERE id = 1")
+    finally:
+        conn.close()
+    _menu_auto_tries.clear()
+    _menu_auto_wake.set()
+
+
+def _menu_auto_prompt(username, slots):
+    conn = _menu_conn()
+    try:
+        rows = conn.execute("SELECT day, meal, dish, note FROM menu_entries WHERE status = 'planned' "
+                            'ORDER BY day DESC LIMIT ?', (MENU_AUTO_HISTORY,)).fetchall()
+    finally:
+        conn.close()
+    idea = t_for(username, 'menu.auto_note')
+    line = lambda d, m, dish, note: (f'- {d} {MENU_MEAL_ALIASES.get(m, m)}: {dish}'   # noqa: E731
+                                     + (' (your idea)' if note == idea else ''))
+    known = '\n'.join(line(*x) for x in rows) or '(nothing planned before)'
+    want = '\n'.join(f'- {d} ({MENU_WEEKDAYS[date.fromisoformat(d).weekday()]}) {m}' for d, m in slots)
+    return (
+        "[HomeCore system] Plan the family's meals for these empty slots of the house menu:\n"
+        f'{want}\n\n'
+        'What has been on the menu, newest first. Those not marked as your idea were chosen by the '
+        f'family, so they say what this family eats:\n{known}\n\n'
+        '- Everyday home cooking this family would really make, from ingredients in season and easy to '
+        'buy where they live. Quicker on weekdays; more time at the weekend; fitting on a holiday.\n'
+        '- Balanced over the days: vary the protein, include legumes and vegetables, a lighter dinner '
+        'after a heavy lunch. Do not repeat a dish of the last 10 days, nor in this list.\n'
+        + (f"- The family's food rules. NEVER is an allergy or an intolerance: nothing that contains it "
+           f'or may contain it, in any form.\n{_menu_rules_text(rules)}\n' if (rules := _menu_rules()) else '')
+        + '- Respect anything else you know about allergies, intolerances and what somebody does not eat.\n'
+        f'- The name of the dish only, as the family would say it, in {_reply_language(username)}, '
+        '34 characters at most: it goes on a small screen.\n'
+        '- Use no tools and write nothing to the menu: HomeCore does that with your answer.\n\n'
+        'Answer with JSON only, one object per slot above:\n'
+        '[{"day": "YYYY-MM-DD", "meal": "lunch" or "dinner", "dish": "..."}]')
+
+
+def _menu_auto_parse(answer, slots):
+    """{slot: dish} out of the model's answer, for the slots asked and no other."""
+    m = re.search(r'\[.*\]', answer or '', re.S)
+    try:
+        items = json.loads(m.group(0)) if m else []
+    except ValueError:
+        return {}
+    out = {}
+    for it in items if isinstance(items, list) else []:
+        if not isinstance(it, dict):
+            continue
+        slot = (str(it.get('day') or ''), str(it.get('meal') or ''))
+        dish = ' '.join(str(it.get('dish') or '').split())[:MENU_DISH_MAX_LEN]
+        if slot in slots and dish and slot not in out:
+            out[slot] = dish
+    return out
+
+
+def _menu_auto_run(now=None):
+    """Fill the empty slots once. How many dishes were added, or None when
+    there was nothing to do today."""
+    with _menu_auto_guard:
+        conf = _menu_auto()
+        now = now or datetime.now(TASKS_TZ)
+        day = now.date().isoformat()
+        if not conf or conf['days'] < 1 or conf['done_day'] == day or now.hour < MENU_AUTO_HOUR \
+                or _menu_auto_tries.get(day, 0) >= MENU_AUTO_TRIES:
+            return None
+        username, added = conf['username'], 0
+        for old in [d for d in _menu_auto_tries if d != day]:
+            del _menu_auto_tries[old]
+        _menu_auto_tries[day] = _menu_auto_tries.get(day, 0) + 1
+        if not _menu_rules_recheck(conf, now):
+            return added                     # the next look tries again
+        slots = _menu_auto_empty(conf['days'], now)
+        if slots:
+            answer = _run_nanobot_turn(username, f'homeweb:{username}:{day}:ev-menu',
+                                       _menu_auto_prompt(username, slots), 280, powerful=True)
+            dishes = _menu_auto_parse(answer, slots)
+            broken = _menu_rules_broken(username, dishes, [x for x in _menu_rules() if x['kind'] == 'never'])
+            if broken is None:
+                app.logger.warning('menu: the dishes could not be checked against the allergies; none added')
+                return added
+            dishes = {k: v for k, v in dishes.items() if k not in broken}
+            conn = _menu_conn()
+            try:
+                for (d, meal), dish in dishes.items():
+                    # Somebody may have planned it while the model was thinking:
+                    # the slot's unique index keeps theirs.
+                    added += conn.execute(
+                        'INSERT OR IGNORE INTO menu_entries (week,day,meal,dish,note,status,added_by,added_at) '
+                        "VALUES (?,?,?,?,?,'planned',?,?)",
+                        (_menu_valid_week(d), d, meal, dish, t_for(username, 'menu.auto_note'), username,
+                         int(time.time() * 1000))).rowcount
+            finally:
+                conn.close()
+            app.logger.info('menu: %d of %d empty meals planned by the assistant', added, len(slots))
+            if len(dishes) < len(slots):
+                return added                 # the rest on the next look
+        conn = _menu_conn()
+        try:
+            conn.execute('UPDATE menu_auto SET done_day = ? WHERE id = 1', (day,))
+        finally:
+            conn.close()
+        return added
+
+
+def _menu_auto_loop():
+    time.sleep(60)                           # the assistants restart with the portal
+    while True:
+        try:
+            _menu_auto_run()
+        except Exception:                    # noqa: BLE001 -- tomorrow is another menu
+            app.logger.exception('menu: planning the empty days failed')
+        _menu_auto_wake.wait(MENU_AUTO_EVERY_S)
+        _menu_auto_wake.clear()
+
+
+def start_menu_auto():
+    global _menu_auto_started
+    if _menu_auto_started:
+        return False
+    _menu_auto_started = True
+    threading.Thread(target=_menu_auto_loop, daemon=True, name='menu-auto').start()
+    return True
+
+
+@app.route('/menu/api/auto', methods=['GET', 'POST'])
+@api_login_required
+def menu_api_auto():
+    """How many days ahead Alfred keeps planned. POST {"days": 3}, 0 for off;
+    parents only. A change is acted on at once."""
+    if request.method == 'POST':
+        me = session['user']
+        if not _tasks_is_admin(me):
+            return jsonify(error='only a parent can change this'), 403
+        try:
+            days = int((request.get_json(silent=True) or {}).get('days'))
+        except (TypeError, ValueError):
+            return jsonify(error='days: how many days ahead, 0 to stop'), 400
+        if not 0 <= days <= MENU_AUTO_MAX_DAYS:
+            return jsonify(error=f'days is 0 to {MENU_AUTO_MAX_DAYS}'), 400
+        conn = _menu_conn()
+        try:
+            conn.execute("INSERT INTO menu_auto (id, username, days) VALUES (1, ?, ?) ON CONFLICT(id) "
+                         'DO UPDATE SET username = excluded.username, days = excluded.days', (me, days))
+        finally:
+            conn.close()
+        _menu_auto_again()
+    conf = _menu_auto() or {'days': 0}
+    return jsonify(ok=True, days=conf['days'],
+                   empty=len(_menu_auto_empty(conf['days'])) if conf['days'] else 0)
+
+
+@app.route('/menu/api/rules', methods=['GET', 'POST'])
+@api_login_required
+def menu_api_rules():
+    """The family's food rules. POST {"kind": "never"|"prefer", "text": "..."}
+    adds one, {"remove": id} takes one out; parents only. Everybody can read
+    them: whoever cooks needs to know."""
+    if request.method == 'POST':
+        me = session['user']
+        if not _tasks_is_admin(me):
+            return jsonify(error='only a parent can change the food rules'), 403
+        data = request.get_json(silent=True) or {}
+        conn = _menu_conn()
+        try:
+            if data.get('remove') is not None:
+                try:
+                    gone = conn.execute('DELETE FROM menu_rules WHERE id = ?', (int(data['remove']),)).rowcount
+                except (TypeError, ValueError):
+                    gone = 0
+                if not gone:
+                    return jsonify(error='there is no such rule'), 404
+            else:
+                kind = str(data.get('kind') or '').strip().lower()
+                text = ' '.join(str(data.get('text') or '').split())[:MENU_RULE_MAX_LEN]
+                if kind not in ('never', 'prefer'):
+                    return jsonify(error="kind is 'never' (an allergy or an intolerance) or 'prefer'"), 400
+                if not text:
+                    return jsonify(error='the rule is empty'), 400
+                if conn.execute('SELECT COUNT(*) FROM menu_rules').fetchone()[0] >= MENU_RULES_MAX:
+                    return jsonify(error=f'there are already {MENU_RULES_MAX} rules'), 409
+                if not conn.execute('SELECT 1 FROM menu_rules WHERE kind = ? AND lower(text) = lower(?)',
+                                    (kind, text)).fetchone():
+                    conn.execute('INSERT INTO menu_rules (kind, text, added_by, added_at) VALUES (?,?,?,?)',
+                                 (kind, text, me, int(time.time() * 1000)))
+        finally:
+            conn.close()
+        if data.get('remove') is None:
+            _menu_auto_again()
+    return jsonify(ok=True, rules=[{k: x[k] for k in ('id', 'kind', 'text')} for x in _menu_rules()])
 
 
 def _menu_chat_link():
@@ -16560,6 +17284,7 @@ def menu_api_list():
         meals=[{'key': k, 'label': l, 'icon': e} for k, l, e in MENU_MEALS],
         prev_week=(start - timedelta(days=7)).isoformat(),
         next_week=(start + timedelta(days=7)).isoformat(),
+        rules=[{k: x[k] for k in ('id', 'kind', 'text')} for x in _menu_rules()],
     )
 
 
@@ -16903,8 +17628,12 @@ def _menu_week_label(start, end):
             f'{end.day} {MENU_MONTHS[end.month - 1]}')
 
 
-def _menu_render(week=None):
-    """The week's minuta as a 400x300 1-bit PIL image."""
+def _menu_week_data(week=None):
+    """The week's data, with no drawing: (start, end, days).
+
+    Every panel profile (the 400x300 e-ink above, the 800x480 `/display/crow7`
+    below) draws from this, so they cannot disagree about what is for dinner.
+    """
     week = _menu_valid_week(week)
     start = date.fromisoformat(week)
     end = start + timedelta(days=6)
@@ -16923,7 +17652,12 @@ def _menu_render(week=None):
         entry = _menu_json(r)
         if entry['day'] and entry['meal']:
             planned[(entry['day'], entry['meal'])] = entry
-    days = _menu_week_days(planned, start, today)
+    return start, end, _menu_week_days(planned, start, today)
+
+
+def _menu_render(week=None):
+    """The week's minuta as a 400x300 1-bit PIL image (profile `epd42`)."""
+    start, end, days = _menu_week_data(week)
 
     BLACK, WHITE = 0, 1
     img = Image.new('1', (MENU_W, MENU_H), WHITE)
@@ -17068,6 +17802,373 @@ def menu_api_render_png():
     """The same pixels as a PNG, so the layout can be iterated on in a browser
     tab instead of over a USB cable."""
     return _menu_response('png')
+
+
+# ---------------------------------------------------------------------------
+# Wall displays (GET /display/<profile>)
+# ---------------------------------------------------------------------------
+# A display fetches a finished picture for its own panel: the week's lunch and
+# dinner plus the house's pending chores. Same contract as the e-ink minuta --
+# the ETag is a hash of the *pixels*, so no clock may be drawn (a chore turning
+# late is news, and does change it) --
+# but with real per-device credentials.
+#
+# * Data and drawing are separate. `_display_data()` says what is on the wall;
+#   each entry of DISPLAY_PROFILES says how one panel draws it. A new panel
+#   (the 400x300 1-bit `epd42` is the next) is a new renderer in that table and
+#   changes no query.
+# * LAN only, twice: the VPS proxy has no route for /display, and this view
+#   refuses anything `_at_home()`/`_is_local_request()` does not vouch for.
+#   Outside the LAN it answers 404, the same as a path that does not exist.
+# * One token per device in `X-Device-Token`, stored as a sha256 and revocable
+#   one at a time. It is bound to one profile.
+# * "Reminders" are the house's pending chores (tasks of every assignee). The
+#   assistants' personal reminders are not on the wall: they are somebody's own.
+DISPLAY_REMINDER_ROWS = 6
+DISPLAY_REMINDER_HORIZON_DAYS = 7
+DISPLAY_WEEKDAYS_ES = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom']
+DISPLAY_MEAL_LABELS_ES = {'lunch': 'Almuerzo', 'dinner': 'Cena'}
+
+
+def _display_when(due, time_start, today):
+    """"Atrasada", "Hoy 18:30", "Mañana", "Jue 24" -- no clock, so the text
+    does not change by the minute."""
+    d = date.fromisoformat(due)
+    if d < today:
+        return 'Atrasada'
+    if d == today:
+        label = 'Hoy'
+    elif d == today + timedelta(days=1):
+        label = 'Mañana'
+    else:
+        label = f'{DISPLAY_WEEKDAYS_ES[d.weekday()]} {d.day}'
+    return f'{label} {time_start}' if time_start else label
+
+
+def _display_reminders(today, now=None):
+    """Everything the house has not done, in order: late, then to come.
+
+    Not done means neither done nor waiting for a parent's approval. Late is a
+    day gone by, or hours that are over today.
+    """
+    _materialize_tasks(today)
+    clock = (now or datetime.now(TASKS_TZ)).strftime('%H:%M')
+    horizon = (today + timedelta(days=DISPLAY_REMINDER_HORIZON_DAYS)).isoformat()
+    conn = _tasks_conn()
+    try:
+        rows = conn.execute(
+            "SELECT title, time_start, time_end, due_date, assignee FROM tasks "
+            "WHERE status = 'pending' AND due_date <= ? "
+            "ORDER BY due_date, COALESCE(time_start, '99:99'), id",
+            (horizon,)).fetchall()
+    finally:
+        conn.close()
+    iso = today.isoformat()
+    # A daily chore left undone yesterday is back today: the copy due today is
+    # the one to do (same rule as the widget's `_upcoming_tasks`).
+    due_today = {(t, a) for t, _s, _e, due, a in rows if due == iso}
+    out = []
+    for title, start, end, due, assignee in rows:
+        if due < iso and (title, assignee) in due_today:
+            continue
+        # An end before its start runs past midnight: not over yet.
+        late = due < iso or bool(due == iso and end and (start or '') < end <= clock)
+        out.append({'title': title, 'when': 'Atrasada' if late else _display_when(due, start, today),
+                    'overdue': late, 'who': _tasks_display_name(assignee)})
+    return out
+
+
+def _display_pick(reminders, rows):
+    """The ones that fit: what is still to come keeps half the room, so a bad
+    day's late chores do not push tonight's off the wall. The latest late ones."""
+    late = [x for x in reminders if x['overdue']]
+    ahead = [x for x in reminders if not x['overdue']]
+    keep = max(rows - len(ahead), min(len(late), rows // 2))
+    late = late[-keep:] if keep else []
+    return late + ahead[:rows - len(late)]
+
+
+def _display_data(week=None):
+    start, end, days = _menu_week_data(week)
+    return {'start': start, 'end': end, 'days': days,
+            'reminders': _display_reminders(_tasks_today())}
+
+
+DISPLAY_DAYS_ES = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']
+DISPLAY_MONTHS_ES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto',
+                     'septiembre', 'octubre', 'noviembre', 'diciembre']
+
+
+def _display_wrap(draw, text, font, width, lines=2):
+    """*text* over at most *lines* lines, the last one cut to fit."""
+    out, words = [], str(text).split()
+    while words and len(out) < lines - 1:
+        n = 1
+        while n < len(words) and draw.textlength(' '.join(words[:n + 1]), font=font) <= width:
+            n += 1
+        out.append(_menu_fit(draw, ' '.join(words[:n]), font, width))
+        words = words[n:]
+    if words:
+        out.append(_menu_fit(draw, ' '.join(words), font, width))
+    return out
+
+
+def _display_render_crow7(data):
+    """800x480 for the CrowPanel 7" (an RGB LCD, lit all day in a kitchen, so
+    light on dark), after the Designer's template: today large on the left with
+    what is pending under it, the week on the right. Drawn at twice the size
+    and brought down, which is what gives round corners and text smooth edges.
+    """
+    K = 2
+    BG, CARD, TODAY_BG = (17, 20, 25), (29, 34, 41), (36, 30, 18)
+    INK, SOFT, FAINT = (243, 238, 226), (150, 156, 164), (104, 110, 118)
+    AMBER, GREEN, BLUE, RED = (244, 178, 78), (138, 204, 166), (158, 180, 236), (255, 128, 96)
+    ON_AMBER = (32, 24, 8)
+
+    img = Image.new('RGB', (800 * K, 480 * K), BG)
+    draw = ImageDraw.Draw(img)
+
+    def font(size, bold=False):
+        return _menu_font(size * K, bold=bold)
+
+    def text(x, y, words, f, ink, h):
+        # Centred by the font, not by these letters: a word with no descender
+        # would sit lower than its neighbour.
+        top, bottom = draw.textbbox((0, 0), 'Áp', font=f)[1::2]
+        draw.text((x * K, y * K + (h * K - (bottom - top)) // 2 - top), words, font=f, fill=ink)
+
+    def width(words, f):
+        return draw.textlength(words, font=f) / K
+
+    def fit(words, f, w):
+        return _menu_fit(draw, words, f, w * K)
+
+    def box(x0, y0, x1, y1, r, fill, outline=None):
+        draw.rounded_rectangle([(x0 * K, y0 * K), (x1 * K, y1 * K)], radius=r * K, fill=fill,
+                               outline=outline, width=2 * K)
+
+    def dot(x, y, r, fill):
+        draw.ellipse([((x - r) * K, (y - r) * K), ((x + r) * K, (y + r) * K)], fill=fill)
+
+    def moon(x, y, r, fill, behind):
+        dot(x, y, r, fill)
+        dot(x - r * .55, y - r * .35, r * .85, behind)
+
+    days = data['days']
+    today = next((d for d in days if d['is_today']), None)
+    shown = date.fromisoformat((today or days[0])['date'])
+
+    # Another week can be asked for (?week=): then its first day leads the card
+    # and nothing claims to be today.
+    text(18, 8, f'{DISPLAY_DAYS_ES[shown.weekday()]} {shown.day} de {DISPLAY_MONTHS_ES[shown.month - 1]}',
+         font(25, True), INK, 40)
+    week = f"Semana {_menu_week_label(data['start'], data['end'])}"
+    f = font(15)
+    text(782 - width(week, f), 8, week, f, SOFT, 40)
+
+    # Today.
+    box(16, 56, 396, 296, 12, TODAY_BG, AMBER)
+    f = font(17, True)
+    badge = 'HOY' if today else DISPLAY_WEEKDAYS_ES[shown.weekday()].upper()
+    box(32, 72, 32 + width(badge, f) + 22, 100, 6, AMBER)
+    text(43, 72, badge, f, ON_AMBER, 28)
+    f = font(54, True)
+    text(380 - width(str(shown.day), f), 62, str(shown.day), f, AMBER, 58)
+    marks = {'lunch': GREEN, 'dinner': BLUE}
+    y = 110
+    for meal in (today or days[0])['meals']:
+        key = meal['meal']
+        colour = marks.get(key, GREEN)
+        (moon if key == 'dinner' else dot)(39, y + 11, 6, colour, *([TODAY_BG] if key == 'dinner' else []))
+        text(54, y, DISPLAY_MEAL_LABELS_ES.get(key, key).upper(), font(15, True), colour, 22)
+        dish = meal['entry']['dish'] if meal['entry'] else 'Sin planificar'
+        f = font(25, True)
+        for i, line in enumerate(_display_wrap(draw, dish, f, 344 * K)):
+            text(32, y + 22 + i * 30, line, f, INK if meal['entry'] else FAINT, 30)
+        y += 91
+
+    # What the house has not done.
+    box(16, 305, 396, 467, 12, CARD)
+    text(30, 308, 'PENDIENTES', font(13, True), SOFT, 24)
+    shown_now = _display_pick(data['reminders'], DISPLAY_REMINDER_ROWS)
+    more = len(data['reminders']) - len(shown_now)
+    if more:
+        f = font(12)
+        text(382 - width(f'y {more} más', f), 308, f'y {more} más', f, SOFT, 24)
+    if not shown_now:
+        text(30, 370, 'Nada pendiente', font(18), SOFT, 30)
+    f_when, f_what, f_who = font(13, True), font(15), font(12)
+    for i, r in enumerate(shown_now):
+        ry = 331 + i * 22
+        now = r['when'].startswith('Hoy')
+        text(30, ry, fit(r['when'], f_when, 84), f_when, RED if r['overdue'] else AMBER if now else SOFT, 22)
+        who = fit(r['who'], f_who, 70)
+        text(382 - width(who, f_who), ry, who, f_who, FAINT, 22)
+        text(118, ry, fit(r['title'], f_what, 382 - width(who, f_who) - 10 - 118), f_what, INK, 22)
+
+    # The week.
+    f_day, f_dish = font(16, True), font(16)
+    for i, day in enumerate(days):
+        top = 56 + i * 58.6
+        d = date.fromisoformat(day['date'])
+        is_today, past = day['is_today'], bool(today) and d < shown
+        ground = AMBER if is_today else CARD
+        box(406, top, 784, top + 53, 9, ground)
+        ink = ON_AMBER if is_today else FAINT if past else INK
+        name = DISPLAY_WEEKDAYS_ES[d.weekday()]
+        text(418, top + 4, name, f_day, ink if is_today or past else SOFT, 23)
+        text(418, top + 26, str(d.day), f_day, ink, 23)
+        for j, meal in enumerate(day['meals'][:2]):
+            my = top + 4 + j * 22.5
+            key = meal['meal']
+            colour = ON_AMBER if is_today else FAINT if past else marks.get(key, GREEN)
+            (moon if key == 'dinner' else dot)(472, my + 11.5, 4.5, colour, *([ground] if key == 'dinner' else []))
+            entry = meal['entry']
+            f = font(16, True) if is_today else f_dish
+            text(486, my, fit(entry['dish'], f, 288) if entry else '—', f, ink if entry or is_today else FAINT, 23)
+    return img.resize((800, 480), Image.LANCZOS)
+
+
+# profile -> (width, height, renderer(data) -> PIL image, format)
+# The CrowPanel's firmware decodes baseline JPEG and nothing else, and drops
+# anything over 400 KB or without a Content-Length.
+DISPLAY_PROFILES = {'crow7': (800, 480, _display_render_crow7, 'JPEG')}
+
+
+def _display_conn():
+    conn = sqlite3.connect(DEVICE_DB_PATH)
+    conn.execute('PRAGMA busy_timeout=5000')
+    return conn
+
+
+def _display_lan_ok():
+    return _at_home() and _is_local_request()
+
+
+def _display_token_row(raw):
+    """The live (id, profile) a token belongs to, or None. Records the poll."""
+    if not raw:
+        return None
+    conn = _display_conn()
+    try:
+        row = conn.execute(
+            'SELECT id, profile FROM display_tokens WHERE token_hash = ? AND revoked_at IS NULL',
+            (_hash_device_token(raw),)).fetchone()
+        if row:
+            conn.execute('UPDATE display_tokens SET last_seen = ?, last_ip = ? WHERE id = ?',
+                         (int(time.time()), request.remote_addr, row[0]))
+            conn.commit()
+        return row
+    finally:
+        conn.close()
+
+
+@app.route('/display/<profile>')
+def display_render(profile):
+    if not _display_lan_ok():
+        abort(404)
+    if Image is None:
+        return jsonify(error='Pillow no instalado'), 503
+    row = _display_token_row(request.headers.get('X-Device-Token', ''))
+    if not row:
+        return jsonify(error='No autenticado'), 401
+    if profile not in DISPLAY_PROFILES:
+        abort(404)
+    if row[1] != profile:
+        return jsonify(error='Token de otro perfil'), 403
+
+    img = DISPLAY_PROFILES[profile][2](_display_data(request.args.get('week')))
+    etag = f'"{hashlib.sha256(img.tobytes()).hexdigest()[:32]}"'
+
+    def _headers(resp):
+        resp.headers['ETag'] = etag
+        resp.headers['Cache-Control'] = 'no-cache'
+        resp.headers['X-Sleep-Seconds'] = str(_menu_sleep_seconds())
+        return resp
+
+    if request.headers.get('If-None-Match', '').strip() == etag:
+        return _headers(Response(status=304))
+    buf = io.BytesIO()
+    fmt = DISPLAY_PROFILES[profile][3]
+    img.save(buf, format=fmt, **({'quality': 90, 'subsampling': 0, 'progressive': False}
+                                 if fmt == 'JPEG' else {}))
+    return _headers(Response(buf.getvalue(), mimetype=f'image/{fmt.lower()}'))
+
+
+def _display_admin():
+    """None for an admin on the LAN; otherwise the refusal to return."""
+    if not _display_lan_ok():
+        abort(404)
+    if 'user' not in session:
+        return jsonify(error='No autenticado'), 401
+    if not _tasks_is_admin(session['user']):
+        return jsonify(error='Solo administradores'), 403
+    return None
+
+
+@app.route('/display/api/devices', methods=['GET'])
+def display_devices_list():
+    refused = _display_admin()
+    if refused:
+        return refused
+    conn = _display_conn()
+    try:
+        rows = conn.execute(
+            'SELECT id, label, profile, created_at, last_seen, last_ip, revoked_at '
+            'FROM display_tokens ORDER BY id').fetchall()
+    finally:
+        conn.close()
+    keys = ('id', 'label', 'profile', 'created_at', 'last_seen', 'last_ip', 'revoked_at')
+    return jsonify(devices=[dict(zip(keys, r)) for r in rows])
+
+
+@app.route('/display/api/devices', methods=['POST'])
+def display_devices_create():
+    refused = _display_admin()
+    if refused:
+        return refused
+    if not _csrf_ok():
+        abort(403)
+    data = request.get_json(silent=True) or {}
+    label = str(data.get('label') or '').strip()[:80]
+    profile = str(data.get('profile') or '').strip()
+    if not label:
+        return jsonify(error='Falta la etiqueta del dispositivo'), 400
+    if profile not in DISPLAY_PROFILES:
+        return jsonify(error='Perfil desconocido', profiles=sorted(DISPLAY_PROFILES)), 400
+    raw = secrets.token_urlsafe(32)
+    conn = _display_conn()
+    try:
+        cur = conn.execute(
+            'INSERT INTO display_tokens (label, profile, token_hash, created_at, created_by) '
+            'VALUES (?,?,?,?,?)',
+            (label, profile, _hash_device_token(raw), int(time.time()), session['user']))
+        conn.commit()
+        new_id = cur.lastrowid
+    finally:
+        conn.close()
+    # The only time the token is visible: afterwards there is only its hash.
+    return jsonify(id=new_id, label=label, profile=profile, token=raw), 201
+
+
+@app.route('/display/api/devices/<int:device_id>', methods=['DELETE'])
+def display_devices_revoke(device_id):
+    refused = _display_admin()
+    if refused:
+        return refused
+    if not _csrf_ok():
+        abort(403)
+    conn = _display_conn()
+    try:
+        cur = conn.execute(
+            'UPDATE display_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL',
+            (int(time.time()), device_id))
+        conn.commit()
+    finally:
+        conn.close()
+    if not cur.rowcount:
+        return jsonify(error='No existe o ya estaba revocado'), 404
+    return jsonify(ok=True)
 
 
 # ---------------------------------------------------------------------------
@@ -17253,6 +18354,10 @@ LOGIN_KEYED_TABLES = (
     ('devices.db', 'app_devices', 'login'),
     # Fix requests: whose words they are, and so who may read them back.
     ('improve.db', 'improve_requests', 'username'),
+    ('menu.db', 'menu_auto', 'username'),
+    ('menu.db', 'menu_rules', 'added_by'),
+    # Work one profession asked another for, on this person's behalf.
+    ('bgtasks.db', 'delegations', 'username'),
     # The phone's calendars: whose phone sent them.
     ('calendar.db', 'cal_events', 'username'),
     ('calendar.db', 'cal_sync', 'username'),
@@ -30763,6 +31868,7 @@ if __name__ == '__main__':
     init_geo_db()
     init_grocery_db()
     init_menu_db()
+    start_menu_auto()
     init_notif_db()
     init_wa_db()
     init_mail_archive_db()
@@ -30774,6 +31880,8 @@ if __name__ == '__main__':
     start_gpu_sampler()
     start_opencode_recovery()
     init_bgtask_db()
+    init_delegations_db()
+    start_delegate_recovery()
     init_improve_db()
     init_persona_db()
     init_theme_db()

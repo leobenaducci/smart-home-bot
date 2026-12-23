@@ -2792,20 +2792,18 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
               || groups[slug].some(function(s) { return s.id === curSessionId; });
       var box = foldableGroup(slug, '📁 ' + projectLabel(slug), groups[slug].length, here);
       var head = box.firstChild, items = box.lastChild;
-      if (slug !== IMPROVE_PROJECT) {
-        // Fix requests start from the request's card, not from here.
-        var add = document.createElement('button'); add.className = 'proj-new';
-        add.textContent = '+ New';
-        add.title = {{ t('chat.project_new_hint')|tojson }}.replace('{project}', projectLabel(slug));
-        add.addEventListener('click', function(e) {
-          e.stopPropagation();   // + New starts a conversation; it does not fold the heading
-          inputEl.value = '';
-          startNewChat(slug);
-          closeSidebarMobile();
-          inputEl.focus();
-        });
-        head.appendChild(add);
-      }
+      // On Alfred himself, + New is a new fix request: the first message files it.
+      var add = document.createElement('button'); add.className = 'proj-new';
+      add.textContent = '+ New';
+      add.title = {{ t('chat.project_new_hint')|tojson }}.replace('{project}', projectLabel(slug));
+      add.addEventListener('click', function(e) {
+        e.stopPropagation();   // + New starts a conversation; it does not fold the heading
+        inputEl.value = '';
+        startNewChat(slug);
+        closeSidebarMobile();
+        inputEl.focus();
+      });
+      head.appendChild(add);
       if (!groups[slug].length) {
         var none = document.createElement('div'); none.className = 'proj-empty';
         none.textContent = {{ t('chat.project_no_conversations')|tojson }};

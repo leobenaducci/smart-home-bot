@@ -176,6 +176,7 @@
     .chip:hover { border-style: solid; border-color: var(--honey); color: var(--honey); }
     .chip .plus { color: var(--honey); font-weight: 800; }
 
+    .rules-help { font-size: .8rem; color: var(--ink-soft); margin: 0 0 8px; line-height: 1.45; }
     .empty { text-align: center; color: var(--ink-soft); font-size: .85rem; padding: 22px 0; }
     .toast {
       position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
@@ -298,6 +299,20 @@
     </div>
 
     <div id="suggestions"></div>
+
+    <div class="section-title"><span>{{ t('menu.rules.title') }}</span><span class="rule"></span></div>
+    <p class="rules-help">{{ t('menu.rules.help') }}</p>
+    <div id="rules-list"></div>
+    {% if is_admin %}
+    <div class="add-card">
+      <input id="rule-text" class="full" maxlength="200" autocomplete="off"
+             placeholder="{{ t('menu.rules.placeholder') }}" aria-label="{{ t('menu.rules.placeholder') }}">
+      <div class="add-actions">
+        <button id="rule-never" class="primary">⛔ {{ t('menu.rules.add_never') }}</button>
+        <button id="rule-prefer">{{ t('menu.rules.add_prefer') }}</button>
+      </div>
+    </div>
+    {% endif %}
   </main>
 
   <div class="toast" id="toast"></div>
@@ -491,12 +506,55 @@
       });
     }
 
+    const RULE_T = { never: {{ t('menu.rules.never') | tojson }}, prefer: {{ t('menu.rules.prefer') | tojson }},
+                     none: {{ t('menu.rules.none') | tojson }}, remove: {{ t('menu.rules.remove') | tojson }},
+                     saved: {{ t('menu.rules.saved') | tojson }} };
+    async function changeRules(body) {
+      const r = await api('/menu/api/rules', 'POST', body);
+      renderRules(r.rules);
+      return r;
+    }
+    function renderRules(rules) {
+      const box = document.getElementById('rules-list');
+      box.innerHTML = '';
+      if (!(rules || []).length) { box.appendChild(el('div', 'empty', RULE_T.none)); return; }
+      rules.forEach(x => {
+        const row = el('div', 'item');
+        const body = el('div', 'body');
+        body.appendChild(el('div', 'name', (x.kind === 'never' ? '⛔ ' : '') + x.text));
+        body.appendChild(el('div', 'sub', RULE_T[x.kind]));
+        row.appendChild(body);
+        if (IS_ADMIN) {
+          const rm = el('button', 'x', '✕');
+          rm.title = RULE_T.remove; rm.setAttribute('aria-label', RULE_T.remove + ': ' + x.text);
+          rm.addEventListener('click', async () => {
+            if (!window.confirm(RULE_T.remove + ': ' + x.text + '?')) return;
+            try { await changeRules({ remove: x.id }); } catch (e) { toast(e.message); }
+          });
+          row.appendChild(rm);
+        }
+        box.appendChild(row);
+      });
+    }
+    const ruleText = document.getElementById('rule-text');
+    async function addRule(kind) {
+      const text = ruleText.value.trim();
+      if (!text) { ruleText.focus(); return; }
+      try { await changeRules({ kind, text }); ruleText.value = ''; toast(RULE_T.saved); }
+      catch (e) { toast(e.message); }
+    }
+    if (ruleText) {
+      document.getElementById('rule-never').addEventListener('click', () => addRule('never'));
+      document.getElementById('rule-prefer').addEventListener('click', () => addRule('prefer'));
+    }
+
     async function load() {
       try { DATA = await api('/menu/api/list' + (WEEK ? '?week=' + WEEK : '')); }
       catch (e) { document.getElementById('days').innerHTML = '<div class="empty">Error: ' + e.message + '</div>'; return; }
       WEEK = DATA.week;
       fillSelectors();
       renderSuggestions(DATA.suggestions);
+      renderRules(DATA.rules);
 
       const isThisWeek = (DATA.days || []).some(d => d.is_today);
       document.getElementById('week-label').textContent = isThisWeek ? 'This week' : 'Week of ' + shortDate(DATA.week);

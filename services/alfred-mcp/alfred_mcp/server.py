@@ -322,6 +322,10 @@ def delegate_to_designer(ctx: Context, brief: str) -> dict:
     When it comes back, hand over what they gave you as your own and copy their
     links verbatim. There is no back and forth -- it is a commission, not a
     conversation.
+
+    `pending: true` means it is still being made: say so in one line and carry
+    on. It arrives in this conversation by itself, and so does the reason if it
+    fails. `commission_status` says how it is going.
     """
     return _delegate.to("designer", brief)
 
@@ -343,10 +347,24 @@ def delegate_to_alfred(ctx: Context, request: str) -> dict:
     the repo; "help with the svg" does not.
 
     Their answer is yours to use: present it, or act on it. If it says it could
-    not, believe it and tell the person -- do not ask again. One request at a
-    time per person, shared with `delegate_to_designer`.
+    not, believe it and tell the person -- do not ask again. One runs at a time
+    per person, shared with `delegate_to_designer`; another waits its turn.
     """
     return _delegate.to("alfred", request)
+
+
+@mcp.tool()
+@tool
+def commission_status(ctx: Context) -> dict:
+    """How the work you handed to the Designer or to Alfred is going.
+
+    Every commission not finished and the last day's: `queued`, `running` (for
+    how long, its last step and how long ago, what this usually takes), `done`
+    with its `answer`, or `error` with why. Look here before saying anything
+    about its progress -- never say you cannot see it, never guess, and never
+    send it again to find out.
+    """
+    return _delegate.status()
 
 
 # --- where am I -------------------------------------------------------------

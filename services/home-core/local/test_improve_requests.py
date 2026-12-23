@@ -123,6 +123,12 @@ hist = [m for m in A.load_user_history(CODER, day, "programmer") if m.get("conv"
 check("the request is the conversation's first message, as theirs",
       hist and hist[0]["role"] == "user"
       and hist[0]["text"].startswith(f"Fix request #{d['id']}"), hist[:1])
+check("filed under Alfred himself from that first message, not once it is answered",
+      hist and hist[0].get("project") == "alfred-self"
+      and [c["project"] for c, _ in A._iter_sessions(hist, "programmer")] == ["alfred-self"], hist[:1])
+check("and one filed before that, without its project, is still listed there",
+      [c.get("project") for c, _ in A._iter_sessions([{k: v for k, v in hist[0].items() if k != "project"}],
+                                                     "programmer")] == ["alfred-self"])
 conn = A._improve_conn()
 st = conn.execute("SELECT status, day, conv FROM improve_requests WHERE id = ?", (d["id"],)).fetchone()
 conn.close()
@@ -299,6 +305,44 @@ check("no generic «Publish to master» under a fix request's answer",
       A._offers_fallback({"backend": "opencode", "space": "programmer", "project": "alfred-self",
                           "text": "¿Aplico el cambio?"}) == "")
 
+print("\n+ New on Alfred himself files a request")
+launched.clear()
+A.append_user_history = _REAL_APPEND
+conv_ = 1798000000000
+words = "Los recordatorios llegan tarde. " * 100
+day_ = A._writing_day(None)
+A.append_user_history(CODER, {"role": "user", "text": words, "ts": conv_, "conv": conv_, "project": "alfred-self"},
+                      day_, "programmer")
+def say(text, conv, project="alfred-self"):
+    launched.clear()
+    A._turn_stream = lambda t: iter(())
+    r = coder.post("/chat/send", headers=H, json={"content": text, "conv": conv, "space": "programmer",
+                                                  "project": project, "date": day_})
+    r.get_data()
+    return str(launched[0][4]) if launched else r.status_code
+def filed_for(conv):
+    c = A._improve_conn()
+    try:
+        return c.execute("SELECT id, status, problem FROM improve_requests WHERE conv = ?", (conv,)).fetchall()
+    finally:
+        c.close()
+sent = say(words, conv_)
+got = filed_for(conv_)
+check("its first message is a request of its own, tied to the conversation",
+      len(got) == 1 and got[0][1] == "investigating" and got[0][2] == words.strip()[:2000], got)
+check("the Programmer is told how to work on it, with every word of it",
+      f"Fix request #{got[0][0]}, asked of Alfred" in str(sent) and words.strip() in str(sent), str(sent)[:300])
+check("the history keeps the person's words",
+      [m["text"] for m in A._opencode_conv_msgs(CODER, conv_)] == [words])
+A.append_user_history(CODER, {"role": "bot", "text": "¿Lo arreglo?", "ts": conv_ + 5, "conv": conv_}, day_, "programmer")
+check("what follows in it is just an answer", "Fix request #" not in str(say("Sí", conv_)) and len(filed_for(conv_)) == 1)
+A.append_user_history(CODER, {"role": "bot", "text": "Review", "ts": conv_ + 9000, "conv": conv_ + 9000,
+                              "project": "alfred-self"}, day_, "programmer")
+say("¿Y la segunda?", conv_ + 9000)
+check("a question about a nightly review files nothing", filed_for(conv_ + 9000) == [])
+say("hola", conv_ + 20000, "fracciones")
+check("nor does a conversation about another project", filed_for(conv_ + 20000) == [])
+
 print("\nthe page")
 page = open(os.path.join(SRC, "templates", "chat.html"), encoding="utf-8").read()
 check("a goto card may carry a request number and a conversation", "(space|label|why|request|date|conv)" in page)
@@ -307,7 +351,9 @@ check("a fix request's conversation shows the special project, locked, and sends
       and "if (fixConv) return IMPROVE_PROJECT;" in page and "markFixConversation(msgs);" in page
       and "markFixConversation([]);" in page and "var IMPROVE_PROJECT = 'alfred-self';" in page)
 check("a conversation made one partway through counts too", "fixConv = (msgs || []).some(" in page)
-check("and the Programmer has no button to make one", "convert-btn" not in page
+check("+ New is beside every project, Alfred himself included", "if (slug !== IMPROVE_PROJECT)" not in page
+      and page.count("add.className = 'proj-new'") == 1)
+check("and the Programmer has no button to turn a conversation into one", "convert-btn" not in page
       and "'/improve/api/requests/convert'" not in page)
 check("nor the server a route for it",
       coder.post("/improve/api/requests/convert", headers=H, json={}).status_code in (404, 405))
