@@ -398,6 +398,20 @@ check("and a member with no name at all falls back to their id",
 # --- the dashboard ------------------------------------------------------------
 print("\nthe dashboard is generated from the enabled services")
 _manifest = D.load_yaml(D.MANIFEST)
+
+print("\na key written twice is refused, as the admin page refuses it")
+with tempfile.TemporaryDirectory() as _dir:
+    _twice = pathlib.Path(_dir) / "home-stack.yml"
+    _twice.write_text("a:\n  same: 1\n  other: 2\n  same: 1\nb:\n  same: 3\n")
+    try:
+        D.load_yaml(_twice)
+        check("it stops the deploy", False, "loaded")
+    except D.DeployError as _exc:
+        check("it stops the deploy, naming the key and both lines",
+              "'same'" in str(_exc) and "lines 2 and 4" in str(_exc), _exc)
+    _twice.write_text("x: &x {k: 1, m: 2}\ny:\n  <<: *x\n  k: 3\n")
+    check("an anchor's key overridden is not a repeat",
+          D.load_yaml(_twice)["y"] == {"k": 3, "m": 2})
 _wall = json.loads(D.build_portal_dashboard(CFG))
 _tiles = {t["name"]: t for g in _wall["groups"].values() for t in g}
 check("it says what wrote it", _wall["generated_by"] == "deploy/deploy.py")

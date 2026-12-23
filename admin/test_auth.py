@@ -77,6 +77,15 @@ for path in GUARDED:
 
 check("/healthz answers without a session",
       client.get("/healthz").status_code == 200)
+# It said "ok" over a login that answered 500, because it read nothing.
+_good = app_mod.CONFIG.read_text() if app_mod.CONFIG.exists() else None
+app_mod.CONFIG.write_text("assistant:\n  heartbeat: none\n  heartbeat: none\n")
+check("/healthz fails when the config does not load",
+      client.get("/healthz").status_code == 503)
+if _good is None:
+    app_mod.CONFIG.unlink()
+else:
+    app_mod.CONFIG.write_text(_good)
 
 r = client.get("/setup")
 check("the setup screen renders", r.status_code == 200, r.status_code)

@@ -563,6 +563,12 @@ services:
         verify:
           - http: "http://127.0.0.1:{services.admin.port}/healthz"
             expect_json: {status: ok}
+          # A page a person can use, not only a process that answers: the login,
+          # or the first-run setup it redirects to. Both ask for a password.
+          - http: "http://127.0.0.1:{services.admin.port}/login"
+            follow: true
+            expect: 'name="password"'
+            fail_message: "the admin page answers but its login does not draw; see `docker logs home-stack-admin`"
             timeout: 60
     secrets:
       # VOICE_GATEWAY_TOKEN so the Voice page can play a sample. It asks the
