@@ -17480,7 +17480,7 @@ def menu_api_render_png():
 # ---------------------------------------------------------------------------
 # Wall displays (GET /display/<profile>)
 # ---------------------------------------------------------------------------
-# A display fetches a finished PNG for its own panel: the week's lunch and
+# A display fetches a finished picture for its own panel: the week's lunch and
 # dinner plus the house's pending chores. Same contract as the e-ink minuta --
 # the ETag is a hash of the *pixels*, so nothing time-varying may be drawn --
 # but with real per-device credentials.
@@ -17552,12 +17552,12 @@ def _display_data(week=None):
 
 
 def _display_render_crow7(data):
-    """800x480 for the Crow Panel's 7-colour e-paper, drawn in black, white and
-    one accent red (the palette's only colour a chore list needs)."""
+    """800x480 for the CrowPanel 7" (an RGB LCD, lit all day in a kitchen, so
+    light on dark), with one accent for what is overdue."""
     W, H = 800, 480
-    INK, PAPER, RED = (0, 0, 0), (255, 255, 255), (200, 0, 0)
+    INK, PAPER, RED = (236, 232, 222), (18, 22, 28), (255, 138, 92)
     HEADER_H, COLHDR_H, PAD = 48, 30, 8
-    GRID_W, DAY_W = 530, 78
+    GRID_W, DAY_W = 540, 92
     meal_w = (GRID_W - DAY_W) // len(MENU_MEALS)
     row_h = (H - HEADER_H - COLHDR_H) // 7
     top = HEADER_H + COLHDR_H
@@ -17616,8 +17616,10 @@ def _display_render_crow7(data):
     return img
 
 
-# profile -> (width, height, renderer(data) -> PIL image)
-DISPLAY_PROFILES = {'crow7': (800, 480, _display_render_crow7)}
+# profile -> (width, height, renderer(data) -> PIL image, format)
+# The CrowPanel's firmware decodes baseline JPEG and nothing else, and drops
+# anything over 400 KB or without a Content-Length.
+DISPLAY_PROFILES = {'crow7': (800, 480, _display_render_crow7, 'JPEG')}
 
 
 def _display_conn():
@@ -17674,8 +17676,10 @@ def display_render(profile):
     if request.headers.get('If-None-Match', '').strip() == etag:
         return _headers(Response(status=304))
     buf = io.BytesIO()
-    img.save(buf, format='PNG')
-    return _headers(Response(buf.getvalue(), mimetype='image/png'))
+    fmt = DISPLAY_PROFILES[profile][3]
+    img.save(buf, format=fmt, **({'quality': 90, 'subsampling': 0, 'progressive': False}
+                                 if fmt == 'JPEG' else {}))
+    return _headers(Response(buf.getvalue(), mimetype=f'image/{fmt.lower()}'))
 
 
 def _display_admin():

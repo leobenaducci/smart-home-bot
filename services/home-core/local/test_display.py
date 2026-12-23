@@ -6,7 +6,7 @@ Pinned here:
 
 - only a device with a live token gets the picture, and only for its own
   profile; a revoked token stops working without touching the others;
-- the answer is a PNG of the profile's size, with an ETag over the pixels, and
+- the answer is a baseline JPEG of the profile's size, with an ETag over the pixels, and
   If-None-Match with that ETag is a 304;
 - nothing outside the LAN gets in -- not an address outside the private ranges,
   not a request that came down the VPS proxy -- and gets a plain 404;
@@ -126,7 +126,11 @@ print("\nthe picture")
 r = fetch(tok)
 check("a live token gets 200", r.status_code == 200, r.status_code)
 img = Image.open(io.BytesIO(r.data))
-check("it is a PNG of 800x480", r.mimetype == "image/png" and img.size == (800, 480), (r.mimetype, img.size))
+check("it is a JPEG of 800x480", r.mimetype == "image/jpeg" and img.format == "JPEG" and img.size == (800, 480),
+      (r.mimetype, img.format, img.size))
+check("  the panel can decode: baseline, with its length, under 400 KB",
+      not img.info.get("progressive") and r.headers.get("Content-Length") == str(len(r.data)) and len(r.data) < 400 * 1024,
+      (img.info.keys(), r.headers.get("Content-Length"), len(r.data)))
 etag = r.headers.get("ETag")
 check("it carries an ETag", bool(etag))
 check("the same content has the same ETag", fetch(tok).headers.get("ETag") == etag)
