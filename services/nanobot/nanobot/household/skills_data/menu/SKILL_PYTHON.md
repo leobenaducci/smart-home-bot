@@ -61,6 +61,16 @@ def auto_menu(days=None, **kw):
     """How many days ahead are kept planned; with `days`, set it (0 = off)."""
     return _curl("GET", "auto") if days is None else _curl("POST", "auto", {"days": int(days)})
 
+def add_rule(kind, text, **kw):
+    """An allergy or intolerance ('never') or a preference ('prefer'). Parents only."""
+    return _curl("POST", "rules", {"kind": str(kind), "text": str(text)})
+
+def remove_rule(rule_id=None, id=None, **kw):
+    return _curl("POST", "rules", {"remove": rule_id if rule_id is not None else id})
+
+def list_rules(**kw):
+    return _curl("GET", "rules")
+
 def remove_menu_entry(entry_id=None, id=None, **kw):
     return _curl("POST", "remove", {"id": entry_id if entry_id is not None else id})
 ```

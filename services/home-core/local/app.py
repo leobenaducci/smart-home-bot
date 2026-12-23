@@ -16864,6 +16864,16 @@ def init_menu_db():
             days INTEGER NOT NULL,
             done_day TEXT NOT NULL DEFAULT ''   -- the last day it ran to the end
         );
+        -- What the menu must respect. 'never' is an allergy or an intolerance:
+        -- a dish that may break it does not go on. 'prefer' is taste.
+        CREATE TABLE IF NOT EXISTS menu_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL CHECK (kind IN ('never','prefer')),
+            text TEXT NOT NULL,
+            added_by TEXT NOT NULL,
+            added_at INTEGER NOT NULL,
+            checked INTEGER NOT NULL DEFAULT 0  -- the assistant's planned dishes were held to it
+        );
     ''')
     conn.commit()
     conn.close()
@@ -16938,6 +16948,83 @@ def _menu_auto_empty(days, now=None):
     return out
 
 
+MENU_RULES_MAX = 40
+MENU_RULE_MAX_LEN = 200
+
+
+def _menu_rules():
+    conn = _menu_conn()
+    try:
+        rows = conn.execute("SELECT id, kind, text, checked FROM menu_rules ORDER BY kind, id").fetchall()
+    finally:
+        conn.close()
+    return [{'id': i, 'kind': k, 'text': t_, 'checked': bool(c)} for i, k, t_, c in rows]
+
+
+def _menu_rules_text(rules):
+    lines = [f"- {'NEVER' if x['kind'] == 'never' else 'Preference'}: {x['text']}" for x in rules]
+    return '\n'.join(lines)
+
+
+def _menu_rules_broken(username, dishes, rules):
+    """The slots of *dishes* ({slot: dish}) that may break one of *rules*, asked
+    of the better model on its own, away from the one that chose them. None
+    when it did not say: nobody has then looked, which is not the same as fine."""
+    if not dishes or not rules:
+        return set()
+    order = list(dishes.items())
+    listed = '\n'.join(f'{i}. {dish}' for i, (_slot, dish) in enumerate(order, 1))
+    answer = _run_nanobot_turn(
+        username, f'homeweb:{username}:{_tasks_today().isoformat()}:ev-menu-check',
+        "[HomeCore system] Check these dishes against the family's food rules.\n\n"
+        f'Rules:\n{_menu_rules_text(rules)}\n\nDishes:\n{listed}\n\n'
+        'A dish breaks a NEVER rule when, made the usual way, it contains or may well contain what the '
+        'rule names, in any form: in a sauce, a dough, a stock, a breading. When in doubt, it breaks it. '
+        'A dish whose name already says it is made without it does not. A Preference is broken only when '
+        'the dish plainly goes against it.\n'
+        'Use no tools. Answer with JSON only: the numbers of the dishes that break a rule, [] for none.',
+        120, powerful=True)
+    m = re.search(r'\[[\d,\s]*\]', answer or '')
+    if not m:
+        return None
+    return {order[n - 1][0] for n in json.loads(m.group(0)) if 1 <= n <= len(order)}
+
+
+def _menu_rules_recheck(conf, now):
+    """Hold the assistant's own dishes still ahead to rules added since they
+    were planned; the ones that break one leave the menu, to be planned again.
+    Dishes a person set are theirs. False when it could not be checked."""
+    new = [x for x in _menu_rules() if not x['checked']]
+    if not new:
+        return True
+    username = conf['username']
+    conn = _menu_conn()
+    try:
+        rows = conn.execute("SELECT id, dish FROM menu_entries WHERE status = 'planned' AND note = ? "
+                            'AND day >= ?', (t_for(username, 'menu.auto_note'), now.date().isoformat())).fetchall()
+        broken = _menu_rules_broken(username, dict(rows), new)
+        if broken is None:
+            return False
+        for eid in broken:
+            conn.execute('DELETE FROM menu_entries WHERE id = ?', (eid,))
+        conn.executemany('UPDATE menu_rules SET checked = 1 WHERE id = ?', [(x['id'],) for x in new])
+    finally:
+        conn.close()
+    app.logger.info('menu: %d of %d planned dishes broke a new rule', len(broken), len(rows))
+    return True
+
+
+def _menu_auto_again():
+    """Look at the menu now, not tomorrow: its days or its rules changed."""
+    conn = _menu_conn()
+    try:
+        conn.execute("UPDATE menu_auto SET done_day = '' WHERE id = 1")
+    finally:
+        conn.close()
+    _menu_auto_tries.clear()
+    _menu_auto_wake.set()
+
+
 def _menu_auto_prompt(username, slots):
     conn = _menu_conn()
     try:
@@ -16959,7 +17046,9 @@ def _menu_auto_prompt(username, slots):
         'buy where they live. Quicker on weekdays; more time at the weekend; fitting on a holiday.\n'
         '- Balanced over the days: vary the protein, include legumes and vegetables, a lighter dinner '
         'after a heavy lunch. Do not repeat a dish of the last 10 days, nor in this list.\n'
-        '- Respect anything you know about allergies, intolerances and what somebody does not eat.\n'
+        + (f"- The family's food rules. NEVER is an allergy or an intolerance: nothing that contains it "
+           f'or may contain it, in any form.\n{_menu_rules_text(rules)}\n' if (rules := _menu_rules()) else '')
+        + '- Respect anything else you know about allergies, intolerances and what somebody does not eat.\n'
         f'- The name of the dish only, as the family would say it, in {_reply_language(username)}, '
         '34 characters at most: it goes on a small screen.\n'
         '- Use no tools and write nothing to the menu: HomeCore does that with your answer.\n\n'
@@ -16995,14 +17084,22 @@ def _menu_auto_run(now=None):
         if not conf or conf['days'] < 1 or conf['done_day'] == day or now.hour < MENU_AUTO_HOUR \
                 or _menu_auto_tries.get(day, 0) >= MENU_AUTO_TRIES:
             return None
-        username, slots, added = conf['username'], _menu_auto_empty(conf['days'], now), 0
+        username, added = conf['username'], 0
+        for old in [d for d in _menu_auto_tries if d != day]:
+            del _menu_auto_tries[old]
+        _menu_auto_tries[day] = _menu_auto_tries.get(day, 0) + 1
+        if not _menu_rules_recheck(conf, now):
+            return added                     # the next look tries again
+        slots = _menu_auto_empty(conf['days'], now)
         if slots:
-            for old in [d for d in _menu_auto_tries if d != day]:
-                del _menu_auto_tries[old]
-            _menu_auto_tries[day] = _menu_auto_tries.get(day, 0) + 1
             answer = _run_nanobot_turn(username, f'homeweb:{username}:{day}:ev-menu',
                                        _menu_auto_prompt(username, slots), 280, powerful=True)
             dishes = _menu_auto_parse(answer, slots)
+            broken = _menu_rules_broken(username, dishes, [x for x in _menu_rules() if x['kind'] == 'never'])
+            if broken is None:
+                app.logger.warning('menu: the dishes could not be checked against the allergies; none added')
+                return added
+            dishes = {k: v for k, v in dishes.items() if k not in broken}
             conn = _menu_conn()
             try:
                 for (d, meal), dish in dishes.items():
@@ -17064,15 +17161,53 @@ def menu_api_auto():
         conn = _menu_conn()
         try:
             conn.execute("INSERT INTO menu_auto (id, username, days) VALUES (1, ?, ?) ON CONFLICT(id) "
-                         "DO UPDATE SET username = excluded.username, days = excluded.days, done_day = ''",
-                         (me, days))
+                         'DO UPDATE SET username = excluded.username, days = excluded.days', (me, days))
         finally:
             conn.close()
-        _menu_auto_tries.clear()
-        _menu_auto_wake.set()
+        _menu_auto_again()
     conf = _menu_auto() or {'days': 0}
     return jsonify(ok=True, days=conf['days'],
                    empty=len(_menu_auto_empty(conf['days'])) if conf['days'] else 0)
+
+
+@app.route('/menu/api/rules', methods=['GET', 'POST'])
+@api_login_required
+def menu_api_rules():
+    """The family's food rules. POST {"kind": "never"|"prefer", "text": "..."}
+    adds one, {"remove": id} takes one out; parents only. Everybody can read
+    them: whoever cooks needs to know."""
+    if request.method == 'POST':
+        me = session['user']
+        if not _tasks_is_admin(me):
+            return jsonify(error='only a parent can change the food rules'), 403
+        data = request.get_json(silent=True) or {}
+        conn = _menu_conn()
+        try:
+            if data.get('remove') is not None:
+                try:
+                    gone = conn.execute('DELETE FROM menu_rules WHERE id = ?', (int(data['remove']),)).rowcount
+                except (TypeError, ValueError):
+                    gone = 0
+                if not gone:
+                    return jsonify(error='there is no such rule'), 404
+            else:
+                kind = str(data.get('kind') or '').strip().lower()
+                text = ' '.join(str(data.get('text') or '').split())[:MENU_RULE_MAX_LEN]
+                if kind not in ('never', 'prefer'):
+                    return jsonify(error="kind is 'never' (an allergy or an intolerance) or 'prefer'"), 400
+                if not text:
+                    return jsonify(error='the rule is empty'), 400
+                if conn.execute('SELECT COUNT(*) FROM menu_rules').fetchone()[0] >= MENU_RULES_MAX:
+                    return jsonify(error=f'there are already {MENU_RULES_MAX} rules'), 409
+                if not conn.execute('SELECT 1 FROM menu_rules WHERE kind = ? AND lower(text) = lower(?)',
+                                    (kind, text)).fetchone():
+                    conn.execute('INSERT INTO menu_rules (kind, text, added_by, added_at) VALUES (?,?,?,?)',
+                                 (kind, text, me, int(time.time() * 1000)))
+        finally:
+            conn.close()
+        if data.get('remove') is None:
+            _menu_auto_again()
+    return jsonify(ok=True, rules=[{k: x[k] for k in ('id', 'kind', 'text')} for x in _menu_rules()])
 
 
 def _menu_chat_link():
@@ -17149,6 +17284,7 @@ def menu_api_list():
         meals=[{'key': k, 'label': l, 'icon': e} for k, l, e in MENU_MEALS],
         prev_week=(start - timedelta(days=7)).isoformat(),
         next_week=(start + timedelta(days=7)).isoformat(),
+        rules=[{k: x[k] for k in ('id', 'kind', 'text')} for x in _menu_rules()],
     )
 
 
@@ -18199,6 +18335,7 @@ LOGIN_KEYED_TABLES = (
     # Fix requests: whose words they are, and so who may read them back.
     ('improve.db', 'improve_requests', 'username'),
     ('menu.db', 'menu_auto', 'username'),
+    ('menu.db', 'menu_rules', 'added_by'),
     # Work one profession asked another for, on this person's behalf.
     ('bgtasks.db', 'delegations', 'username'),
     # The phone's calendars: whose phone sent them.

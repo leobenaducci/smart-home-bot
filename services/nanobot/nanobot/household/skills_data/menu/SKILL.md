@@ -1,6 +1,6 @@
 ---
 name: menu
-description: "Invoke with JSON: {\"skill\":\"menu\",\"action\":\"...\"}. The household's weekly menu: what is for lunch and dinner each day. For everyone: list_menu([week]) | request_dish(dish,[day],[meal],[note]) to ask for a dish. Adults only (the server rejects others with 403): set_menu(dish,day,meal,[note]) | clear_menu(day,meal) | approve_dish(entry_id,[day],[meal]) | reject_dish(entry_id,[note]) | auto_menu([days]) to keep the next days planned by itself. Use it when a message is about meals for the week: what is for dinner, planning a day, or asking for a dish."
+description: "Invoke with JSON: {\"skill\":\"menu\",\"action\":\"...\"}. The household's weekly menu: what is for lunch and dinner each day. For everyone: list_menu([week]) | request_dish(dish,[day],[meal],[note]) to ask for a dish. Adults only (the server rejects others with 403): set_menu(dish,day,meal,[note]) | clear_menu(day,meal) | approve_dish(entry_id,[day],[meal]) | reject_dish(entry_id,[note]) | auto_menu([days]) to keep the next days planned by itself | add_rule(kind,text) / remove_rule(rule_id) for allergies and food preferences. Use it when a message is about meals for the week: what is for dinner, planning a day, or asking for a dish."
 metadata: {"nanobot":{"translatable":true}}
 ---
 
@@ -82,6 +82,24 @@ dish somebody set.
 Without `days` it says how it is set; `0` turns it off. Changing one of its
 dishes is `set_menu`, as with any other. A meal nobody will cook is a dish too
 ("Comemos afuera"): one only cleared is filled again the next day.
+
+## Allergies and preferences
+
+`list_menu` returns the family's `rules`. A parent adds or removes them:
+```json
+{"skill": "menu", "action": "add_rule", "kind": "never", "text": "Juana is allergic to nuts"}
+{"skill": "menu", "action": "add_rule", "kind": "prefer", "text": "Fish at most once a week"}
+{"skill": "menu", "action": "remove_rule", "rule_id": 3}
+```
+- `never` for an allergy, an intolerance or a flat no ("no tuna"); `prefer` for
+  taste. Unsure whether it is an allergy: `never`. Keep who it is about and
+  their words.
+- Any time a parent tells you about an allergy or what somebody does not eat,
+  offer to add it here: the menu's planner reads only this list for certain.
+- Before you suggest a dish or set one, look at the rules. If it may break a
+  `never`, say so first, and set it only if they insist.
+- A new rule is checked at once against the dishes Alfred planned; a dish a
+  person set is theirs, so tell them if one breaks it.
 
 ## Rules
 
