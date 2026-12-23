@@ -290,6 +290,30 @@ class DeployError(Exception):
 # Config
 # --------------------------------------------------------------------------
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """YAML that refuses a key written twice in one mapping.
+
+    PyYAML keeps the last one and says nothing; the admin page's parser refuses
+    the file. So a config with a repeated key deployed green while the page
+    answered 500 (2026-12-22) -- and with two different values, one of them was
+    being ignored in silence.
+    """
+
+    def construct_mapping(self, node, deep=False):
+        seen = {}
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            key = self.construct_object(key_node, deep=True)
+            line = key_node.start_mark.line + 1
+            if key in seen:
+                raise DeployError(
+                    f"{shown_path(Path(node.start_mark.name))}: {key!r} is set twice, on lines "
+                    f"{seen[key]} and {line}. Keep one of them.")
+            seen[key] = line
+        return super().construct_mapping(node, deep)
+
+
 def load_yaml(path: Path) -> dict:
     if not path.exists():
         raise DeployError(
@@ -297,7 +321,7 @@ def load_yaml(path: Path) -> dict:
             f"Copy {path.stem}.example{path.suffix} to it, or run install.sh."
         )
     with path.open() as fh:
-        return yaml.safe_load(fh) or {}
+        return yaml.load(fh, Loader=_UniqueKeyLoader) or {}
 
 
 def shown_path(path: Path) -> str:
@@ -4476,6 +4500,8 @@ def verify(target: Target, checks: list, cfg: dict, env: dict,
             flags = "-sS -m 10"
             if check.get("insecure"):
                 flags += " -k"
+            if check.get("follow"):
+                flags += " -L"
             expect = check.get("expect_json")
             if expect:
                 # Assert the payload, not the status. `curl -sf` does not fail

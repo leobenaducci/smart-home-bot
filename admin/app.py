@@ -2684,6 +2684,13 @@ def favicon():
 
 @app.get("/healthz")
 def healthz():
+    # Every page reads the config, so a page that cannot is not healthy: this
+    # said "ok" while the login answered 500 (2026-12-22).
+    try:
+        load_config()
+    except Exception as exc:  # noqa: BLE001 -- the parser's own error types vary
+        app.logger.error("healthz: the config does not load: %s", exc)
+        return jsonify(status="config does not load"), 503
     return jsonify(status="ok")
 
 
