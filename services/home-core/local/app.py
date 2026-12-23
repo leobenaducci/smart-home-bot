@@ -6750,12 +6750,18 @@ def _delegate_turn(username, chat_id, text, profile, on_step):
     return answer, '' if answer else 'it finished without answering anything'
 
 
+def _delegate_on_panel(row):
+    """Its line on the background panel, from the moment it is asked for: one
+    still waiting can be seen and stopped as well."""
+    label = f"{_delegate_title(row['target'])}: {' '.join(row['brief'].split())[:80]}"
+    _bgtask_start(row['username'], row['id'], label, row['day'], str(row['conv'] or ''), row['caller'])
+
+
 def _delegate_run(row):
     """Do one commission and settle it. Its steps go on the background panel,
     so the person can watch it there too."""
     username, did = row['username'], row['id']
-    label = f"{_delegate_title(row['target'])}: {' '.join(row['brief'].split())[:80]}"
-    _bgtask_start(username, did, label, row['day'], str(row['conv'] or ''), row['caller'])
+    _delegate_on_panel(row)
 
     def on_step(step):
         if step.get('type') == 'tool':
@@ -7017,6 +7023,8 @@ def chat_api_delegate():
         conn.commit()
     finally:
         conn.close()
+    _delegate_on_panel({'username': username, 'id': did, 'target': target, 'brief': brief, 'day': day,
+                        'conv': conv, 'caller': caller or ''})
     over = threading.Event()
     with _delegations_guard:
         _delegate_events[did] = over

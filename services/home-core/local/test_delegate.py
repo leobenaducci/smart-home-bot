@@ -133,6 +133,8 @@ try:
     check("another waits its turn instead of being refused", second.get("status") == "queued", second)
     chained = ask({"to": "teacher", "from": "designer", "brief": "x",
                    "origin": f"websocket:homeweb:{LOGIN}:{DAY}:dlg-dsg"})
+    check("  and is on the panel already, where it can be stopped",
+          any(t["id"] == second["id"] for t in A._bgtask_list(LOGIN)))
     check("whoever is doing one cannot pass it on", chained.status_code == 409, chained.get_json())
     check("  nor when its tool sends no session",
           ask({"to": "teacher", "from": "designer", "brief": "x"}).status_code == 409)
