@@ -184,6 +184,7 @@ rows = [
     ("Lavar los platos", "19:00", iso(today), JUANA, "pending"),
     ("Regar plantas", "08:30", iso(today), MORA, "pending"),
     ("Hecha", None, iso(today), MORA, "approved"),
+    ("Por aprobar", None, iso(today), JUANA, "review"),
     ("Lejana", None, iso(today + timedelta(days=30)), MORA, "pending"),
     ("Pasado mañana", None, iso(today + timedelta(days=2)), TOMI, "pending"),
 ]
@@ -193,17 +194,32 @@ for title, start, due, who, status in rows:
               "VALUES (?,?,?,?,?,?,0)", (title, start, due, who, status, TOMI))
 c.close()
 A._materialize_tasks = lambda day: None
-rem = A._display_reminders(today)
+from datetime import datetime  # noqa: E402
+at = lambda h, m=0: datetime(today.year, today.month, today.day, h, m, tzinfo=A.TASKS_TZ)  # noqa: E731
+c = A._tasks_conn()
+c.execute("UPDATE tasks SET time_end = '10:00' WHERE title = 'Regar plantas'")
+c.execute("UPDATE tasks SET time_end = '01:00' WHERE title = 'Lavar los platos'")
+c.close()
+rem = A._display_reminders(today, now=at(9))
 titles = [r["title"] for r in rem]
 check("overdue first, then today by time, then the week",
       titles == ["Sacar la basura", "Regar plantas", "Lavar los platos", "Pasado mañana"], titles)
 check("a done chore, and one a month away, are not shown",
       "Hecha" not in titles and "Lejana" not in titles)
+check("nor one waiting for a parent's approval", "Por aprobar" not in titles, titles)
+late = {x["title"]: (x["when"], x["overdue"]) for x in A._display_reminders(today, now=at(22))}
+check("one whose hours are over today stays, as late", late["Regar plantas"] == ("Atrasada", True), late)
+check("  and one that runs past midnight is not late yet", late["Lavar los platos"] == ("Hoy 19:00", False), late)
 check("yesterday's copy of a daily chore is dropped when today's exists",
       sum(t == "Lavar los platos" for t in titles) == 1)
 check("each row says who", rem[0]["who"] == "Juana" and rem[0]["overdue"] is True, rem[0])
 check("the text has no clock in it", rem[1]["when"] == "Hoy 08:30", rem[1])
-check("the limit is respected", len(A._display_reminders(today, limit=2)) == 2)
+many = [{"title": f"L{i}", "overdue": True} for i in range(5)] + [{"title": f"P{i}", "overdue": False} for i in range(5)]
+pick = lambda x, n: [y["title"] for y in A._display_pick(x, n)]  # noqa: E731
+check("when they do not all fit, tonight's are not pushed off by the late ones",
+      pick(many, 6) == ["L2", "L3", "L4", "P0", "P1", "P2"] and pick(many[:5], 6) == ["L0", "L1", "L2", "L3", "L4"]
+      and pick(many[4:], 6) == ["L4", "P0", "P1", "P2", "P3", "P4"] and pick(many[:7], 6) == ["L1", "L2", "L3", "L4", "P0", "P1"],
+      (pick(many, 6), pick(many[:7], 6)))
 before = fetch(tok2).headers["ETag"]
 c = A._tasks_conn()
 c.execute("UPDATE tasks SET status = 'approved' WHERE title = 'Regar plantas'")

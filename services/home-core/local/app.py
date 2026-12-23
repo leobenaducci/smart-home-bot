@@ -17809,7 +17809,8 @@ def menu_api_render_png():
 # ---------------------------------------------------------------------------
 # A display fetches a finished picture for its own panel: the week's lunch and
 # dinner plus the house's pending chores. Same contract as the e-ink minuta --
-# the ETag is a hash of the *pixels*, so nothing time-varying may be drawn --
+# the ETag is a hash of the *pixels*, so no clock may be drawn (a chore turning
+# late is news, and does change it) --
 # but with real per-device credentials.
 #
 # * Data and drawing are separate. `_display_data()` says what is on the wall;
@@ -17830,8 +17831,8 @@ DISPLAY_MEAL_LABELS_ES = {'lunch': 'Almuerzo', 'dinner': 'Cena'}
 
 
 def _display_when(due, time_start, today):
-    """"Atrasada", "Hoy 18:30", "Mañana", "Jue 24" -- no clock, so the text is
-    the same all day and the ETag only moves at midnight."""
+    """"Atrasada", "Hoy 18:30", "Mañana", "Jue 24" -- no clock, so the text
+    does not change by the minute."""
     d = date.fromisoformat(due)
     if d < today:
         return 'Atrasada'
@@ -17844,32 +17845,47 @@ def _display_when(due, time_start, today):
     return f'{label} {time_start}' if time_start else label
 
 
-def _display_reminders(today, limit=DISPLAY_REMINDER_ROWS):
-    """The house's pending chores: overdue first, then today, then the week."""
+def _display_reminders(today, now=None):
+    """Everything the house has not done, in order: late, then to come.
+
+    Not done means neither done nor waiting for a parent's approval. Late is a
+    day gone by, or hours that are over today.
+    """
     _materialize_tasks(today)
+    clock = (now or datetime.now(TASKS_TZ)).strftime('%H:%M')
     horizon = (today + timedelta(days=DISPLAY_REMINDER_HORIZON_DAYS)).isoformat()
     conn = _tasks_conn()
     try:
         rows = conn.execute(
-            "SELECT title, time_start, due_date, assignee FROM tasks "
+            "SELECT title, time_start, time_end, due_date, assignee FROM tasks "
             "WHERE status = 'pending' AND due_date <= ? "
-            "ORDER BY due_date, COALESCE(time_start, '99:99'), id LIMIT ?",
-            (horizon, limit * 4)).fetchall()
+            "ORDER BY due_date, COALESCE(time_start, '99:99'), id",
+            (horizon,)).fetchall()
     finally:
         conn.close()
     iso = today.isoformat()
     # A daily chore left undone yesterday is back today: the copy due today is
     # the one to do (same rule as the widget's `_upcoming_tasks`).
-    due_today = {(t, a) for t, _s, due, a in rows if due == iso}
+    due_today = {(t, a) for t, _s, _e, due, a in rows if due == iso}
     out = []
-    for title, start, due, assignee in rows:
+    for title, start, end, due, assignee in rows:
         if due < iso and (title, assignee) in due_today:
             continue
-        out.append({'title': title, 'when': _display_when(due, start, today),
-                    'overdue': due < iso, 'who': _tasks_display_name(assignee)})
-        if len(out) == limit:
-            break
+        # An end before its start runs past midnight: not over yet.
+        late = due < iso or bool(due == iso and end and (start or '') < end <= clock)
+        out.append({'title': title, 'when': 'Atrasada' if late else _display_when(due, start, today),
+                    'overdue': late, 'who': _tasks_display_name(assignee)})
     return out
+
+
+def _display_pick(reminders, rows):
+    """The ones that fit: what is still to come keeps half the room, so a bad
+    day's late chores do not push tonight's off the wall. The latest late ones."""
+    late = [x for x in reminders if x['overdue']]
+    ahead = [x for x in reminders if not x['overdue']]
+    keep = max(rows - len(ahead), min(len(late), rows // 2))
+    late = late[-keep:] if keep else []
+    return late + ahead[:rows - len(late)]
 
 
 def _display_data(week=None):
@@ -17951,7 +17967,7 @@ def _display_render_crow7(data):
     text(782 - width(week, f), 8, week, f, SOFT, 40)
 
     # Today.
-    box(16, 56, 396, 314, 12, TODAY_BG, AMBER)
+    box(16, 56, 396, 296, 12, TODAY_BG, AMBER)
     f = font(17, True)
     badge = 'HOY' if today else DISPLAY_WEEKDAYS_ES[shown.weekday()].upper()
     box(32, 72, 32 + width(badge, f) + 22, 100, 6, AMBER)
@@ -17959,7 +17975,7 @@ def _display_render_crow7(data):
     f = font(54, True)
     text(380 - width(str(shown.day), f), 62, str(shown.day), f, AMBER, 58)
     marks = {'lunch': GREEN, 'dinner': BLUE}
-    y = 116
+    y = 110
     for meal in (today or days[0])['meals']:
         key = meal['meal']
         colour = marks.get(key, GREEN)
@@ -17968,23 +17984,27 @@ def _display_render_crow7(data):
         dish = meal['entry']['dish'] if meal['entry'] else 'Sin planificar'
         f = font(25, True)
         for i, line in enumerate(_display_wrap(draw, dish, f, 344 * K)):
-            text(32, y + 23 + i * 31, line, f, INK if meal['entry'] else FAINT, 31)
-        y += 98
+            text(32, y + 22 + i * 30, line, f, INK if meal['entry'] else FAINT, 30)
+        y += 91
 
-    # What the house has pending.
-    box(16, 324, 396, 464, 12, CARD)
-    text(30, 330, 'PENDIENTES', font(13, True), SOFT, 24)
-    if not data['reminders']:
-        text(30, 376, 'Nada pendiente', font(18), SOFT, 30)
-    f_when, f_what = font(14, True), font(16)
-    for i, r in enumerate(data['reminders'][:4]):
-        ry = 354 + i * 27
+    # What the house has not done.
+    box(16, 305, 396, 467, 12, CARD)
+    text(30, 308, 'PENDIENTES', font(13, True), SOFT, 24)
+    shown_now = _display_pick(data['reminders'], DISPLAY_REMINDER_ROWS)
+    more = len(data['reminders']) - len(shown_now)
+    if more:
+        f = font(12)
+        text(382 - width(f'y {more} más', f), 308, f'y {more} más', f, SOFT, 24)
+    if not shown_now:
+        text(30, 370, 'Nada pendiente', font(18), SOFT, 30)
+    f_when, f_what, f_who = font(13, True), font(15), font(12)
+    for i, r in enumerate(shown_now):
+        ry = 331 + i * 22
         now = r['when'].startswith('Hoy')
-        text(30, ry, fit(r['when'], f_when, 88), f_when, RED if r['overdue'] else AMBER if now else SOFT, 26)
-        f_who = font(12)
+        text(30, ry, fit(r['when'], f_when, 84), f_when, RED if r['overdue'] else AMBER if now else SOFT, 22)
         who = fit(r['who'], f_who, 70)
-        text(382 - width(who, f_who), ry, who, f_who, FAINT, 26)
-        text(122, ry, fit(r['title'], f_what, 382 - width(who, f_who) - 10 - 122), f_what, INK, 26)
+        text(382 - width(who, f_who), ry, who, f_who, FAINT, 22)
+        text(118, ry, fit(r['title'], f_what, 382 - width(who, f_who) - 10 - 118), f_what, INK, 22)
 
     # The week.
     f_day, f_dish = font(16, True), font(16)
