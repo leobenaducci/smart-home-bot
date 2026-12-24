@@ -32,6 +32,9 @@ dst = os.path.join(tmp, "local")
 shutil.copytree(SRC, dst, ignore=shutil.ignore_patterns(
     "__pycache__", "backup_data", "history", "certs"))
 os.makedirs(os.path.join(dst, "backup_data"), exist_ok=True)
+_repo_i18n = os.path.join(SRC, "..", "..", "..", "i18n")
+if not os.path.isdir(os.path.join(dst, "i18n")) and os.path.isdir(_repo_i18n):
+    shutil.copytree(_repo_i18n, os.path.join(dst, "i18n"))
 os.chdir(dst)
 TOMI = '999000111'
 with open('users.json', 'w') as f:
@@ -223,7 +226,7 @@ A._mail_intake_pass()
 check('when the model answers, it is deleted', 6 not in FakeIMAP.box)
 check('...and its document is filed once', filed == [(TOMI, 'factura.pdf')], str(filed))
 check('a silent verdict still says a document was filed, without a push',
-      any('filed factura.pdf' in t for _, t in told), str(told))
+      any('Guardé factura.pdf' in t for _, t in told), str(told))
 
 # Paperless refuses: the mail waits for it.
 filed.clear()
@@ -243,7 +246,7 @@ FakeIMAP.box[8] = mail('promo@x.example', 'tomi@example.org', 'Gane', 'Gane ya',
                        headers={'X-Spam-Flag': 'YES'})
 A._mail_intake_pass()
 check('spam is deleted without a model or a filing', 8 not in FakeIMAP.box and not asked and not filed)
-check('...and is said quietly in the chat', any('dropped as spam' in t for _, t in told), str(told))
+check('...and is said quietly in the chat', any('por spam' in t for _, t in told), str(told))
 
 # Phishing: the model says so, nothing is filed, the person is warned.
 told.clear()
@@ -252,7 +255,7 @@ FakeIMAP.box[9] = mail('Banco <avisos@banco.example>', 'tomi@example.org', 'Veri
                        'Ingrese aquí', pdf=True)
 A._mail_intake_pass()
 check('phishing: its attachment is never filed', 9 not in FakeIMAP.box and not filed, str(filed))
-check('...and the warning reaches the chat', any('phishing' in t and 'Verifique' in t for _, t in told), str(told))
+check('...and the warning reaches the chat', any('estafa' in t and 'Verifique' in t for _, t in told), str(told))
 check('the model was shown the sender checks and the link domains',
       'Sender checks' in asked[-1][2] and 'Links in it go to' in asked[-1][2])
 
@@ -318,7 +321,7 @@ filed_data.clear()
 FakeIMAP.box[15] = mail('banco@example.com', 'tomi@example.org', 'Cartola', 'Adjunta otra.', locked='nada-que-ver')
 A._mail_intake_pass()
 check('one nothing opens is filed locked', len(filed_data) == 1 and PdfReader(io.BytesIO(filed_data[0])).is_encrypted)
-check('...and the person is told', any('cartola.pdf is locked' in t for _, t in told), str(told))
+check('...and the person is told', any('cartola.pdf tiene una contraseña' in t for _, t in told), str(told))
 A._paperless_file = fake_file
 
 # A plugin that takes statements: the model names it, the portal sends the
@@ -348,7 +351,7 @@ FakeIMAP.box[17] = mail('banco@example.com', 'tomi@example.org', 'Otra', 'Otra c
 A._mail_intake_pass()
 check('an attachment named by its number is sent too', [d for _, d, _, _ in sent] == ['finance'], str(sent))
 check('one it did not take is said, and is still in Paperless',
-      any('not taken by finance (not a statement) — it is in Paperless' in t for _, t in told), str(told))
+      any('finance no aceptó cartola.pdf (not a statement) — está en Paperless' in t for _, t in told), str(told))
 check('...and the mail is deleted all the same', 17 not in FakeIMAP.box)
 sent.clear(); asked.clear()
 model['reply'] = 'PHISHING: pretends to be the bank\nSEND: cartola.pdf -> finance'

@@ -45,6 +45,9 @@ dst = os.path.join(tmp, "local")
 shutil.copytree(SRC, dst, ignore=shutil.ignore_patterns(
     "__pycache__", "backup_data", "history", "certs"))
 os.makedirs(os.path.join(dst, "backup_data"), exist_ok=True)
+_repo_i18n = os.path.join(SRC, "..", "..", "..", "i18n")
+if not os.path.isdir(os.path.join(dst, "i18n")) and os.path.isdir(_repo_i18n):
+    shutil.copytree(_repo_i18n, os.path.join(dst, "i18n"))
 os.chdir(dst)
 PROXY_SECRET = "p" * 32
 os.environ.update(SECRET_KEY="t" * 32, PROXY_SHARED_SECRET=PROXY_SECRET,
@@ -180,7 +183,7 @@ print("\nwhen Alfred no longer has that moment, the fork is refused")
 fake_post.refuse = True
 code, out = fork(CONV)
 check("409, not 500 — it is a fact about this fork, not a fault", code == 409, (code, out))
-check("and it says so in Spanish", 'memoria' in (out.get('error') or ''), out)
+check("and it says so in the reader's language", 'mensaje nuevo' in (out.get('error') or ''), out)
 check("still nothing written", A.load_user_history(USER1, DAY)[:5] == HIST)
 fake_post.refuse = False
 

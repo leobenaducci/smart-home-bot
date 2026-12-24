@@ -127,3 +127,37 @@ async def test_an_email_session_is_compacted_on_the_local_model(tmp_path, monkey
     local = object()
     monkeypatch.setattr(private, "runtime", lambda _loop, config=None: local)
     assert await loop.runtime_for_session(SimpleNamespace(key="email:juana@example.com", metadata={})) is local
+
+
+@pytest.mark.asyncio
+async def test_someone_else_s_turn_has_no_tools_and_no_memory(built, monkeypatch):
+    """Not told to keep the family's things to himself: without them. Files, the
+    shell, messages and schedules were in reach of whoever named him (2026-12-24)."""
+    from nanobot.household import context_extras
+
+    loop, _ = built
+    seen = {}
+
+    async def base_build(self, ctx):
+        seen[ctx.session_key] = (context_extras.TURN_STRANGER.get(), ctx.tools)
+
+    monkeypatch.setattr(HouseholdAgentLoop, "_household_build_turn", base_build)
+    for key in ("whatsapp:1", "whatsapp-own:1"):
+        ctx = _ctx(key)
+        ctx.session, ctx.tools, ctx.transcript_input = None, loop.tools, None
+        monkeypatch.setattr(hloop.RUNTIME, "config", None, raising=False)
+        await loop._build_turn(ctx)
+    stranger, tools = seen["whatsapp:1"]
+    assert stranger and set(tools.tool_names) <= {"exec"}
+    assert tools.get_definitions() == [], "exec only runs the skills; it is not offered"
+    assert seen["whatsapp-own:1"] == (False, loop.tools)
+
+    (loop.workspace / "memory").mkdir(parents=True, exist_ok=True)
+    (loop.workspace / "memory" / "MEMORY.md").write_text("Pili va al colegio a las 8")
+    (loop.workspace / "FAMILY.md").write_text("Mora, Tomi y Pili")
+    assert "Pili" in loop.context.build_system_prompt()
+    token = context_extras.TURN_STRANGER.set(True)
+    try:
+        assert "Pili" not in loop.context.build_system_prompt()
+    finally:
+        context_extras.TURN_STRANGER.reset(token)

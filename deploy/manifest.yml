@@ -135,6 +135,7 @@ services:
           OMP_SERVERS: "{derived.omp_servers}"
           PROGRAMMER_CLOUD_OMP_MODEL: "{derived.programmer_cloud_omp_model}"
           PROGRAMMER_OMP_ONLY: "{derived.programmer_omp_only}"
+          PROGRAMMER_CODERS: "{derived.programmer_coders}"
           # The host side of the dashboard mount, and the same path
           # `portal_dashboard:` above writes. The compose file carried a
           # default for it and nothing exported it, so the two agreed only on
@@ -263,7 +264,7 @@ services:
           # after, so bulk -- out of the nightly archive, named in its meta.
           - { path: "{paths.state}/home-core/data", mount: /app/backup_data,
               env: HOMECORE_DATA_DIR, renamed_from: "{paths.state}/home-web/data",
-              bulk_dirs: [plan_capture_video] }
+              bulk_dirs: [plan_capture_video, calls] }
           # opencode_sessions.db lives in the directory above rather than in a
           # `state:` entry of its own. It is already outside the pushed tree,
           # already in the backup inventory and already covered by
@@ -2513,6 +2514,9 @@ services:
     units:
       - name: local
         dir: services/proxy
+        # The sign-in page speaks the household's language too.
+        assets:
+          - { from: i18n, to: server/i18n }
         # The base file plus the at-home override: the override alone is a
         # service with no build and no env.
         compose: [docker-compose.yml, docker-compose.local.yml]
@@ -2537,6 +2541,7 @@ services:
           # could then forge a session.
           SESSION_SIGNING_KEY: $PROXY_SESSION_SIGNING_KEY
           AUTH_MODE: upstream
+          HOME_STACK_DEFAULT_LOCALE: "{locale.default}"
           HOUSE_ONLY_APPS: "{derived.house_only_apps}"
           # The plugins' mounts, without where they answer: this copy only routes
           # the prefix to the portal and keeps a house-only one to the house.
@@ -2601,6 +2606,9 @@ optional_services:
     units:
       - name: vps
         dir: services/proxy
+        # The sign-in page speaks the household's language too.
+        assets:
+          - { from: i18n, to: server/i18n }
         compose: docker-compose.yml
         build: true
         env:
@@ -2633,6 +2641,7 @@ optional_services:
           # household's password hashes on a machine the household does not
           # physically control, for a check the home side can answer anyway.
           AUTH_MODE: upstream
+          HOME_STACK_DEFAULT_LOCALE: "{locale.default}"
           HOUSE_ONLY_APPS: "{derived.house_only_apps}"
           # The plugins' mounts, without where they answer: this copy only routes
           # the prefix to the portal and keeps a house-only one to the house.

@@ -329,8 +329,8 @@ keeps erroring — a model that is *down*, not one that is busy. It must differ
 from every role in use, because a fallback already in use is a second attempt at
 what just failed, and the deploy refuses that.
 
-Behind the configured fallback sits `OUTAGE_FALLBACKS`, three bare names
-appended only when the fallback runs on the gateway that routes them. They are
+Behind the first rescue on OpenCode Zen sits `OUTAGE_FALLBACKS`, a name or two
+that gateway routes, added only when there is such a rescue. They are
 picked for family diversity — one outage should not take two of them — and none
 of them is a shipped role default, because a name a role already uses is
 dropped from the chain and the ladder would silently shrink.
@@ -339,6 +339,31 @@ The failure this exists for is specific and has happened: one model returned a
 hard 500 on every call while others answered on the same key, and because one
 name is used by several roles at once, that single outage was every assistant in
 the house at the same moment.
+
+**A rescue has to sit on another account.** On 2026-12-24 the Anthropic account
+every hosted role ran on had no credit from 02:27 to 09:06. The rescues were
+OpenCode Zen models written as bare names, which the assistant gives to its
+default provider — by then Anthropic — so all of them went to the empty account
+too, and the turns that failed took 100–200 s to do it. Since then:
+
+- the deployer writes every rescue with its provider, and gives any model name
+  the shipped config leaves without one the provider that file runs on;
+- `./home-stack check` and every deploy warn about a role whose hosted rescues
+  are all on the provider the role itself runs on;
+- an answer that says there is no credit (Anthropic's 400, a 402, Zen's
+  `CreditsError`, Ollama Cloud's usage limits) closes that account for 15
+  minutes, and a refused connection closes that server for 2, for every
+  assistant in the house, so the next rescue tried is on another one;
+- while another rescue is waiting, a failed model gets one or two quick retries
+  instead of the whole ladder: the first working rescue answers within about 5 s
+  of the first failure;
+- the assistants report hosted providers to HomeCore
+  (`POST /chat/provider-status`), which tells the household's admins once when
+  an account is out of credit or a provider has been down for some minutes, and
+  once when it is back. The house's own model servers are not reported: they are
+  often off on purpose.
+
+Private is outside all of this: it has no chain, and never gets one.
 
 ## A4. Prompts, professions and skills
 

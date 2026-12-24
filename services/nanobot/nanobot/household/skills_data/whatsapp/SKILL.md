@@ -46,7 +46,8 @@ is nothing.
 ```
 
 `chat` accepts the chat name or its id; without `chat`, the latest messages
-from every conversation. They come newest first.
+from every conversation. They come newest first. `from` says who wrote each one:
+the person ("You"), you ("Alfred", what you sent there) or somebody else, by name.
 
 ## What chats exist
 
@@ -55,6 +56,30 @@ from every conversation. They come newest first.
 ```
 
 Each carries `name`, `is_group`, `can_read` and `reply_mode`.
+
+## When you may answer in a chat
+
+If the person says you can answer somebody, or should stop, set that chat's mode:
+
+```json
+{"skill": "whatsapp", "action": "set_reply_mode", "chat": "Nico", "mode": "cover"}
+```
+
+- `off`: you never answer other people there.
+- `ask`: when somebody names you, you write the answer and the person says yes.
+- `urgent`: like `ask`, and something urgent they have not answered gets one reply.
+- `cover`: you answer without asking when somebody names you, and when what they
+  wrote needs an answer and the person has not given one in 5 minutes.
+- `auto`: you answer without asking whenever somebody names you, and only then.
+
+One call per chat; for "the family", one for each of their chats (`list_chats`).
+A freer mode is not set by the call: the person gets a card with Yes / No, and
+the answer says `"asked": true`. Tell them to tap it.
+
+The house does the rest: it watches the chat, waits, and answers each message
+once. **Never make a reminder, a scheduled job or a check of your own that reads
+a chat or answers in it**, whatever they ask: it cannot see what was already
+answered. If they want something these modes do not do, say so.
 
 ## Send a reply that was left waiting
 

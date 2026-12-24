@@ -538,7 +538,9 @@ _ACTION_TO_SKILL: dict[str, str] = {
     "list_calendar_events": "calendar", "search_calendar": "calendar",
     # whatsapp (the conversations themselves, not the on-screen alert)
     "search_messages": "whatsapp", "list_messages": "whatsapp",
-    "list_chats": "whatsapp",
+    "list_chats": "whatsapp", "set_reply_mode": "whatsapp",
+    # calls (what was said on the phone; the Private chat only)
+    "list_calls": "calls", "search_calls": "calls", "read_call": "calls",
     # paperless
     "search_documents": "paperless", "list_documents": "paperless",
     "get_document": "paperless", "get_document_metadata": "paperless",
@@ -629,7 +631,7 @@ _ACTION_TO_SKILL: dict[str, str] = {
     "add_recurring_chore": "chores", "edit_recurring_chore": "chores",
     "list_recurring_chores": "chores",
     "review_queue": "chores", "approve_chore": "chores",
-    "reject_chore": "chores", "add_prize": "chores",
+    "reject_chore": "chores", "close_chore": "chores", "add_prize": "chores",
     "fulfill_redemption": "chores", "cancel_redemption": "chores",
     "adjust_points": "chores",
     # grocery (shared family shopping list)

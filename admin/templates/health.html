@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}{{ t('admin.health.title') }}{% endblock %}
+{% block content %}
+
+{# One question, answered in the first line. Below it, one card per problem --
+   never per check -- with the four things somebody needs: what is wrong,
+   since when, what the family notices, and the one thing to do. What could
+   not be checked is said too: a green line that skipped something is how a
+   page like this stops being believed. The looking is admin/watch.py. #}
+
+<style>
+  .card > .answer { padding-top: 18px; }
+  .answer { display: flex; gap: var(--s2); align-items: baseline; font-size: 1.15rem; line-height: 1.35; }
+  .answer .lamp { width: 12px; height: 12px; border-radius: 50%; flex: none; align-self: center; background: var(--live); }
+  .answer.is-ok { color: var(--live-ink); }
+  .answer.is-trouble { color: var(--tag-ink); }
+  .answer.is-trouble .lamp { background: var(--tag); }
+  .answer.is-unsure { color: var(--attn-ink); }
+  .answer.is-unsure .lamp { background: var(--attn); }
+  .trouble-facts { display: grid; gap: var(--s2); font-size: .92rem; }
+  .trouble-facts dt { color: var(--ink-soft); font-size: .78rem; }
+  .trouble-facts dd { overflow-wrap: anywhere; }
+  .trouble-detail { font-family: var(--mono); font-size: .76rem; color: var(--ink-soft); overflow-wrap: anywhere; }
+  .trouble-foot { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+  .trouble-foot select { width: auto; }
+</style>
+
+{% macro trouble(p) %}
+<div class="card {% if p.level == 'urgent' and not p.until %}danger{% endif %}">
+  <h2>{{ t(p.words.what, **p.words.params) }}</h2>
+  <div>
+    <dl class="trouble-facts">
+      <div><dt>{{ t('admin.health.since') }}</dt><dd>{{ p.when }} ({{ p.ago }})</dd></div>
+      <div><dt>{{ t('admin.health.notices') }}</dt><dd>{{ t(p.words.family, **p.words.params) }}</dd></div>
+      <div><dt>{{ t('admin.health.todo') }}</dt><dd>{{ t(p.words.do, **p.words.params) }}</dd></div>
+    </dl>
+    {% if p.detail %}<p class="trouble-detail stack-s">{{ p.detail }}</p>{% endif %}
+  </div>
+  <div class="trouble-foot">
+    {% if p.go %}<a class="button" href="{{ p.go[0] }}">{{ p.go[1] }}</a>{% endif %}
+    <form method="post" action="{{ url_for('health_mute') }}" class="row-tight">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="id" value="{{ p.id }}">
+      {% if p.until %}
+        <span class="help">{{ t('admin.health.muted_until', when=p.until_when) }}</span>
+        <button type="submit" class="ghost" name="days" value="0">{{ t('admin.health.unmute') }}</button>
+      {% elif p.push %}
+        <select name="days" aria-label="{{ t('admin.health.mute_for') }}">
+          {% for d in mute_days %}<option value="{{ d }}" {% if d == 7 %}selected{% endif %}>{{ t('admin.health.mute_days', n=d) }}</option>{% endfor %}
+        </select>
+        <button type="submit" class="ghost">{{ t('admin.health.mute') }}</button>
+      {% endif %}
+    </form>
+  </div>
+</div>
+{% endmacro %}
+
+<h1>{{ t('admin.health.title') }}</h1>
+
+<div class="card stack">
+  <p class="answer {% if view.verdict == 'ok' %}is-ok{% elif view.verdict == 'trouble' %}is-trouble{% else %}is-unsure{% endif %}">
+    <span class="lamp" aria-hidden="true"></span>
+    <span>{{ t('admin.health.verdict_' ~ view.verdict, n=view.problems|length) }}</span>
+  </p>
+  <div class="trouble-foot">
+    <form method="post" action="{{ url_for('health_check') }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button type="submit" class="ghost">{{ t('admin.health.check_now') }}</button>
+    </form>
+    <span class="help">{% if looked %}{{ t('admin.health.looked', ago=looked) }}{% endif %}
+      {% if view.held %}{{ t('admin.health.held', names=view.held|join(', ')) }}{% endif %}</span>
+  </div>
+</div>
+
+{% for p in view.problems %}{{ trouble(p) }}{% endfor %}
+
+{% if view.new %}
+  <h2 class="stack">{{ t('admin.health.new_title') }}</h2>
+  <p class="help">{{ t('admin.health.new_help') }}</p>
+  {% for p in view.new %}{{ trouble(p) }}{% endfor %}
+{% endif %}
+
+{% if view.known %}
+  <h2 class="stack">{{ t('admin.health.known_title') }}</h2>
+  {% for p in view.known %}{{ trouble(p) }}{% endfor %}
+{% endif %}
+
+{% if view.unknown or view.blind %}
+<div class="card">
+  <h2>{{ t('admin.health.unknown_title') }}</h2>
+  <p class="intro">{{ t('admin.health.unknown_help') }}</p>
+  <div>
+    {% for name, why in view.unknown.items() %}
+      <p>{{ t('admin.health.check.' ~ name) }} <span class="trouble-detail">{{ why }}</span></p>
+    {% endfor %}
+    {% if view.blind %}<p>{{ t('admin.health.check.service') }} <span class="trouble-detail">{{ view.blind|join(', ') }}</span></p>{% endif %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}

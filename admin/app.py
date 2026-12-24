@@ -66,6 +66,7 @@ from i18n import Translator  # noqa: E402
 
 import models as model_catalogue  # noqa: E402
 import bench as model_bench  # noqa: E402
+import watch  # noqa: E402
 
 # Round-trip YAML, so saving from this page keeps the comments. The config file
 # is documented as hand-editable and carries about sixty lines explaining why
@@ -1190,7 +1191,9 @@ IMPACT = {
     # force-decodes speech as the old language, which produces confident
     # nonsense rather than an error, in front of a room.
     "locale": ["home-core", "admin", "mqtt", "home-cameras", "nanobot",
-               "nanobot-house", "home-voice", "home-paperless", "home-devices"],
+               "nanobot-house", "home-voice", "home-paperless", "home-devices",
+               # Their sign-in page is in the household's language.
+               "local-proxy", "cloud-proxy"],
     "hosts": ["*"],
     "paths": ["*"],
     # Every service whose env the manifest builds out of a `dns:` name. This
@@ -1536,7 +1539,7 @@ def expand_pending(names, manifest: dict) -> list[str]:
 # Phone enrollment codes
 # --------------------------------------------------------------------------
 
-def issue_phone_code(cfg: dict, member_id: str) -> tuple[str | None, str]:
+def issue_phone_code(cfg: dict, login: str) -> tuple[str | None, str]:
     """Mint a one-time enrollment code for the phone app, via the proxy that
     owns the device database.
 
@@ -1545,16 +1548,19 @@ def issue_phone_code(cfg: dict, member_id: str) -> tuple[str | None, str]:
     of whoever holds this page. With the VPS on, the code has to come from the
     cloud proxy (that is the one the phone enrolls against from outside);
     otherwise from the local one.
+
+    *login* is what the person signs in with, not the member id: the proxy
+    looks for the phone under the name typed on the sign-in page.
     """
     vps = (cfg.get("cloud") or {}).get("vps") or {}
     if vps.get("enabled") and vps.get("host"):
         argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
                 f"{vps.get('user', 'root')}@{vps['host']}",
                 "docker", "exec", "home-chat-proxy",
-                "python", "manage_devices.py", "code", member_id]
+                "python", "manage_devices.py", "code", login]
     else:
         argv = ["docker", "exec", "home-chat-proxy-local",
-                "python", "manage_devices.py", "code", member_id]
+                "python", "manage_devices.py", "code", login]
     try:
         result = subprocess.run(argv, capture_output=True, text=True, timeout=30)
     except (subprocess.TimeoutExpired, OSError) as exc:
@@ -2722,9 +2728,7 @@ def anything_deployed(cfg: dict, manifest: dict) -> bool:
     for name, spec in (manifest.get("services") or {}).items():
         if not ((cfg.get("services") or {}).get(name) or {}).get("enabled", True):
             continue
-        for unit in (spec.get("units") or []):
-            if unit.get("name"):
-                projects.add(unit.get("compose_project") or f"{name}-{unit['name']}")
+        projects |= _compose_projects(name, spec)
     return any(c["project"] in projects for c in _docker_ps())
 
 
@@ -2803,6 +2807,7 @@ def overview():
         total_count=len(services),
         member_count=len(cfg.get("members") or []),
         todo=setup_todo(cfg, manifest),
+        health=watcher.view(time.time()),
     )
 
 
@@ -3023,7 +3028,8 @@ def model_endpoints(cfg: dict) -> dict:
         # string in its config and refuses to start on an unset reference.
         out[OI.provider_of(inst["id"])] = {"url": url.rstrip("/"), "key": "ollama",
                                            "role": role if inst["id"] == "main" else "",
-                                           "instance": inst["id"]}
+                                           "instance": inst["id"],
+                                           "engine": inst.get("engine", "ollama")}
 
     cloud = conf.get("cloud") or {}
     cloud_key = get_secret("OLLAMA_API_KEY")
@@ -6097,8 +6103,12 @@ def member_profile(member_id):
             return redirect(url_for("member_profile", member_id=member_id))
 
         if action == "phone_code":
-            code, err = issue_phone_code(cfg, member_id)
-            if code:
+            login = str((login_of(member_id) or {}).get("username") or "")
+            code, err = issue_phone_code(cfg, login) if login else (None, "")
+            if not login:
+                flash(translator("admin.members.phone_code_no_login",
+                                 locale=current_locale(cfg)), "error")
+            elif code:
                 phone_code = code
             else:
                 flash(translator("admin.members.phone_code_error",
@@ -6210,6 +6220,9 @@ def member_profile(member_id):
             # it off keeps their Programmer on the assistant, which is the same
             # profession answered by a different backend.
             person["programmer"] = request.form.get("programmer") == "on"
+            # They write code themselves: their Programmer talks shop and does
+            # not ask before each step (deploy.py programmer_persona).
+            person["codes"] = request.form.get("codes") == "on"
             # Also receives the shared `Parents` topic. Subscription, not
             # sending: it changes what that phone listens to, so it is pushed
             # to the chat proxies rather than only written to the config.
@@ -9826,7 +9839,7 @@ def deploy():
     with _deploy_lock:
         job = dict(_deploy_job)
     return render_template(
-        "deploy.html", names=names, plan=plan, job=job,
+        "deploy.html", names=names, plan=plan, job=job, wanted=request.args.get("target", ""),
         has_log=DEPLOY_LOG.exists(),
         # The app build, which shares this page because it is the other thing
         # here that takes minutes and streams a log.
@@ -9883,10 +9896,32 @@ def _exited_clean(status: str) -> bool:
     return bool(match) and match.group(1) == "0"
 
 
+def _broken_containers(rows: list[dict]) -> list[dict]:
+    """The ones that should be up and are not, or say themselves they are ill."""
+    return [c for c in rows
+            if "unhealthy" in (c["status"] or "").lower()
+            or c["state"] in ("dead", "restarting")
+            or (c["state"] == "exited" and not _exited_clean(c["status"]))]
+
+
+def _compose_projects(name: str, spec: dict) -> set[str]:
+    """The compose projects a service's containers carry.
+
+    `compose_project` wins where a unit sets one, exactly as the deployer does
+    it (`unit.get("compose_project") or f"{name}-{unit['name']}"`). Two units
+    override it -- home-paperless deploys as `paperless` and home-search as
+    `home-search` -- and building only the derived name matched none of their
+    containers, and reported a running document archive as having none at all.
+    """
+    return {u.get("compose_project") or f"{name}-{u['name']}"
+            for u in (spec.get("units") or []) if u.get("name")}
+
+
 def _docker_ps() -> list[dict]:
     """Every container docker knows about, with the labels compose stamps on it."""
     fmt = ("{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t"
-           "{{.Label \"com.docker.compose.project\"}}")
+           "{{.Label \"com.docker.compose.project\"}}\t"
+           "{{.Label \"com.docker.compose.oneoff\"}}")
     try:
         out = subprocess.run(["docker", "ps", "-a", "--format", fmt],
                              capture_output=True, text=True, timeout=20)
@@ -9899,7 +9934,8 @@ def _docker_ps() -> list[dict]:
         parts = line.split("\t")
         if len(parts) >= 5:
             rows.append({"name": parts[0], "state": parts[1], "status": parts[2],
-                         "image": parts[3], "project": parts[4]})
+                         "image": parts[3], "project": parts[4],
+                         "oneoff": parts[5:6] == ["True"]})
     return rows
 
 
@@ -9973,16 +10009,7 @@ def service_status() -> list[dict]:
         if not ((cfg.get("services") or {}).get(name) or {}).get("enabled", True):
             continue
         units = spec.get("units") or []
-        # `compose_project` wins where a unit sets one, exactly as the deployer
-        # does it (`unit.get("compose_project") or f"{name}-{unit['name']}"`).
-        # Two units override it -- home-paperless deploys as `paperless` and
-        # home-search as `home-search` -- and this built only the derived name,
-        # so it matched none of their containers and reported a running document
-        # archive as having none at all. Idle is the one state that needs no
-        # action, so the row said "nothing to see" about the service that was
-        # most obviously there.
-        projects = {u.get("compose_project") or f"{name}-{u['name']}"
-                    for u in units if u.get("name")}
+        projects = _compose_projects(name, spec)
         mine = [c for c in containers if c["project"] in projects]
 
         # A container that exited 0 is *finished*, not broken. Every compose
@@ -9995,10 +10022,7 @@ def service_status() -> list[dict]:
         running = [c for c in mine if c["state"] == "running"]
         done = [c for c in mine
                 if c["state"] == "exited" and _exited_clean(c["status"])]
-        broken = [c for c in mine
-                  if "unhealthy" in (c["status"] or "").lower()
-                  or c["state"] in ("dead", "restarting")
-                  or (c["state"] == "exited" and not _exited_clean(c["status"]))]
+        broken = _broken_containers(mine)
 
         # One `docker inspect` per container, and one walk per directory.
         #
@@ -10113,6 +10137,129 @@ def status_page():
                      and not r["unhealthy"]]),
     )
 
+
+
+# --------------------------------------------------------------------------
+# Is everything all right? (watch.py does the looking; docs/admin.md)
+# --------------------------------------------------------------------------
+
+def _cards_lent() -> bool:
+    """A benchmark is running, and it may have taken the card, the speech
+    containers and the local models with it. All of that comes back by itself."""
+    coding = _codebench.status().get("state") if _codebench else "idle"
+    return bool(_bench_state().get("running")) or coding not in (None, "idle")
+
+
+def _deploying() -> set[str]:
+    with _deploy_lock:
+        job = dict(_deploy_job)
+    return ({str(t).split(" ")[0] for t in job["targets"]}
+            if job["running"] and not job["dry_run"] else set())
+
+
+def _house_disks() -> list[tuple[str, Path]]:
+    """Where the house writes, under the name the Health page gives each disk.
+    The first name wins when two are the same disk."""
+    env = lambda key, name: Path(os.environ.get(key) or f"/var/lib/home-stack/{name}")  # noqa: E731
+    return [("system", CONFIG.parent), ("docker", Path("/")),
+            ("state", env("HOME_STACK_STATE_DIR", "state")), ("media", env("HOME_STACK_MEDIA_DIR", "media")),
+            ("backups", env("HOME_STACK_BACKUPS_DIR", "backups"))]
+
+
+def _admin_topics(cfg: dict) -> list[str]:
+    """Each admin's own ntfy topic, for the day the portal cannot tell them."""
+    return [member_ntfy_topics(cfg, m)[0] for m in cfg.get("members") or [] if m.get("admin")]
+
+
+def _chat_url(cfg: dict) -> str:
+    """The page every one of these pushes opens: the app keeps only the path,
+    and it has no screen for this page (home-core's chat_link)."""
+    name = str((cfg.get("dns") or {}).get("portal") or "")
+    return f"https://{name or watch.address(cfg, 'hub')}/chat"
+
+
+class _WatchHost:
+    """What watch.py asks of this page, looked up when asked."""
+    root, config_path = ROOT, CONFIG
+    load_config = staticmethod(lambda: load_config())
+    deployer = staticmethod(lambda: _deployer())
+    backup = staticmethod(lambda: _backup_module())
+    secret = staticmethod(lambda key: get_secret(key))
+    docker_ps = staticmethod(lambda: _docker_ps())
+    broken = staticmethod(_broken_containers)
+    projects = staticmethod(_compose_projects)
+    disks = staticmethod(_house_disks)
+    lent = staticmethod(_cards_lent)
+    deploying = staticmethod(_deploying)
+    endpoints = staticmethod(model_endpoints)
+    local_users = staticmethod(_ollama_users)
+    admin_topics = staticmethod(_admin_topics)
+    chat_url = staticmethod(_chat_url)
+    say = staticmethod(lambda key, **params: translator(
+        key, locale=str((load_config().get("locale") or {}).get("default") or "en"), **params))
+
+
+# Beside the model roster: this page's own state directory.
+watcher = watch.Watcher(_WatchHost, MODELS_CACHE.parent / "health.json")
+MUTE_DAYS = (1, 7, 30, 90)
+
+
+def _local_when(cfg: dict, at: float) -> str:
+    """A moment on the household's clock, in this locale's date order."""
+    from zoneinfo import ZoneInfo
+    try:
+        zone = ZoneInfo(str((cfg.get("site") or {}).get("timezone") or "UTC"))
+    except Exception:  # noqa: BLE001 - a mistyped zone must not take the page out
+        zone = datetime.timezone.utc
+    when = datetime.datetime.fromtimestamp(at, zone)
+    return f"{format_date(when.strftime('%Y-%m-%d'), date_pattern(cfg))} {when:%H:%M}"
+
+
+def _health_action(p: dict, deployable: set[str]) -> tuple[str, str] | None:
+    """(where, the button's words) for the one thing to do, or None when this
+    page has nothing that does it."""
+    kind = p["kind"]
+    if kind.startswith("service_"):
+        name = p["params"]["name"]
+        return (url_for("deploy", target=name), t("admin.health.go_deploy")) if name in deployable else None
+    if kind.startswith("backup_"):
+        return url_for("backups"), t("admin.health.go_backups")
+    if kind.startswith("voice_"):
+        return url_for("voice_page"), t("admin.health.go_voice")
+    if kind.startswith(("model_", "provider_")):
+        return url_for("models_page"), t("admin.health.go_models")
+    return None
+
+
+@app.get("/health")
+def health_page():
+    cfg, now = load_config(), time.time()
+    view = watcher.view(now)
+    deployable = set((load_manifest().get("services") or {}))
+    for p in view["problems"] + view["new"] + view["known"]:
+        p["when"], p["ago"] = _local_when(cfg, p["since"]), _since(now - p["since"])
+        p["until_when"] = _local_when(cfg, p["until"]) if p["until"] else ""
+        p["go"] = _health_action(p, deployable)
+    return render_template("health.html", view=view, mute_days=MUTE_DAYS,
+                           looked=_since(now - view["at"]) if view["at"] else "")
+
+
+@app.post("/health/check")
+def health_check():
+    """Look now instead of at the next round."""
+    watcher.round()
+    return redirect(url_for("health_page"))
+
+
+@app.post("/health/mute")
+def health_mute():
+    """"I know": no push about this one until then. 0 days takes it back."""
+    days = request.form.get("days", type=int)
+    if days not in (0, *MUTE_DAYS) or not watcher.mute(request.form.get("id", ""), days, time.time()):
+        flash(t("admin.health.mute_gone"), "error")
+    return redirect(url_for("health_page"))
+
+
 if __name__ == "__main__":
     # This is how the container starts -- admin/Dockerfile's CMD is
     # `python /app/admin/app.py` -- not a dev-only branch.
@@ -10120,6 +10267,7 @@ if __name__ == "__main__":
     # A coding benchmark cut short by this restart: its containers go and a
     # Studio it paused is resumed now, not when somebody next opens its page.
     codebench()
+    threading.Thread(target=watcher.run_forever, daemon=True).start()
     #
     # The container is on the host's network, so there is no port publish
     # between a container side and a host side any more: what this binds is

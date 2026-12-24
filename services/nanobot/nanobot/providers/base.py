@@ -9,6 +9,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -379,12 +380,20 @@ class LLMResponse:
 _SYNTHETIC_USER_CONTENT = "(conversation continued)"
 
 
+# household: how many more times a failed call may be tried, asked with its
+# response. Set by the rescue chain around each candidate (household/outages.py),
+# so a dead model hands over in seconds; unset, the ladder below decides alone.
+RETRY_LIMIT: ContextVar[Callable[[LLMResponse], int] | None] = ContextVar(
+    "household_retry_limit", default=None)
+
+
 class LLMProvider(ABC):
     """Base class for LLM providers."""
 
     _CHAT_RETRY_DELAYS = (1, 2, 4)
     _PERSISTENT_MAX_DELAY = 60
     _PERSISTENT_IDENTICAL_ERROR_LIMIT = 10
+    _PERSISTENT_CONNECTION_ERROR_LIMIT = 4  # household: nobody is listening there
     _RETRY_HEARTBEAT_CHUNK = 30
     _TRANSIENT_ERROR_MARKERS = (
         "429",
@@ -415,6 +424,11 @@ class LLMProvider(ABC):
         "credit_balance_too_low",
         "billing_not_active",
         "payment_required",
+        # household: Anthropic's 402, and OpenCode Zen's, which come as a 401.
+        "billing_error",
+        "creditserror",
+        "monthlylimiterror",
+        "userlimiterror",
     })
     _RETRYABLE_429_ERROR_TOKENS = frozenset({
         "rate_limit_exceeded",
@@ -439,6 +453,15 @@ class LLMProvider(ABC):
         "credit balance too low",
         # Anthropic's own wording (a 400 invalid_request_error, not a 402).
         "credit balance is too low",
+        "reached your specified api usage limits",
+        # household: OpenCode Zen's, and Ollama cloud's (a 429 or a 402).
+        "no payment method",
+        "monthly spending limit",
+        "hourly usage limit",
+        "session usage limit",
+        "daily usage limit",
+        "weekly usage limit",
+        "monthly usage limit",
         "payment required",
         "out of credits",
         "out of quota",
@@ -835,6 +858,8 @@ class LLMProvider(ABC):
     @classmethod
     def is_transient_response(cls, response: LLMResponse) -> bool:
         """Prefer structured error metadata, fallback to text markers for legacy providers."""
+        if cls.is_arrearage_response(response):  # household: asking again adds no credit
+            return False
         if response.error_should_retry is not None:
             return bool(response.error_should_retry)
 
@@ -1673,8 +1698,15 @@ class LLMProvider(ABC):
                 await _finish_retry_status("cleared", response)
                 return response
 
+            limit = RETRY_LIMIT.get()  # household: one candidate of a rescue chain
+            if limit is not None and attempt > limit(response):
+                break
+
             if (
-                persistent and identical_error_count >= self._PERSISTENT_IDENTICAL_ERROR_LIMIT
+                persistent and identical_error_count >= (
+                    self._PERSISTENT_CONNECTION_ERROR_LIMIT  # household
+                    if self.public_error_kind(response) == "connection"
+                    else self._PERSISTENT_IDENTICAL_ERROR_LIMIT)
                 or not persistent and attempt > len(delays)
             ):
                 break

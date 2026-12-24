@@ -19,6 +19,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 
 SRC = os.path.dirname(os.path.abspath(__file__))
 
@@ -54,6 +55,7 @@ with open(os.path.join(dst, "users.json"), "w", encoding="utf-8") as f:
 sys.path.insert(0, dst)
 import app as A  # noqa: E402
 _REAL_APPEND = A.append_user_history  # a later section stubs it
+_REAL_QUEUE = A._queue_add, A._queue_advance
 
 A.app.config["TESTING"] = True
 failures = []
@@ -308,7 +310,9 @@ check("no generic «Publish to master» under a fix request's answer",
 print("\n+ New on Alfred himself files a request")
 launched.clear()
 A.append_user_history = _REAL_APPEND
-conv_ = 1798000000000
+# Now, not a date: this was 2026-12-23, and once that was hours ago the silence
+# split its conversation in two and two checks failed on nothing.
+conv_ = int(time.time() * 1000)
 words = "Los recordatorios llegan tarde. " * 100
 day_ = A._writing_day(None)
 A.append_user_history(CODER, {"role": "user", "text": words, "ts": conv_, "conv": conv_, "project": "alfred-self"},
@@ -448,6 +452,129 @@ check("the owner closes it, saying why", r.status_code == 200 and d["ok"] and d[
 listed = next(q for q in coder.get("/improve/api/requests").get_json()["requests"] if q["id"] == d3["id"])
 check("and the list shows the status and why", listed["status"] == "obsolete"
       and listed["note"] == "from the old model", listed)
+
+print("\nwhat the nightly review decided is stored, and only that")
+def ev(day, title, **kw):
+    return {"day": day, "title": title, "severity": "medium", "detail": f"about {title}", **kw}
+def nightly(who=None, **body):
+    r = (who or coder).post("/improve/api/nightly", headers=H, json=body)
+    return r.status_code, r.get_json()
+def listed():
+    return {q["id"]: q for q in coder.get("/improve/api/requests").get_json()["requests"]}
+def row_of(rid):
+    c = A._improve_conn()
+    try:
+        return c.execute("SELECT status, note, cause, shown, origin, conv FROM improve_requests WHERE id = ?", (rid,)).fetchone()
+    finally:
+        c.close()
+launched.clear()
+code, d = nightly(file=[{"title": "read_file fails", "cause": "read_file", "shown": False,
+                         "evidence": [ev("2026-12-01", "read_file fails")]}])
+n1 = d["ids"][0]
+check("a new cause is filed, started by nobody and shown to nobody", code == 200 and not launched and n1 not in listed()
+      and row_of(n1) == ("open", "", "read_file", 0, "nightly:2026-12-01", 0) and str(n1) not in d["cards"], (d, row_of(n1)))
+code, d = nightly(update=[{"id": n1, "cause": "read_file", "shown": True,
+                           "evidence": [ev("2026-12-02", "read_file, again"), ev("2026-12-03", "and again")] * 2}])
+check("shown, it is on the person's list, with a card that fills the Programmer's input",
+      n1 in listed() and f"request: {n1}" in d["cards"][str(n1)] and "conv:" not in d["cards"][str(n1)], d)
+p = coder.get(f"/improve/api/requests/{n1}/prompt").get_json()["prompt"]
+check("and its prompt has every night, once, and the last one's turns", "Seen on 3 nights" in p
+      and p.count("2026-12-02: read_file, again") == 1 and "about and again" in p and "about read_file fails" in p, p)
+check("nobody stores on another person's", nightly(update=[{"id": d2["id"], "evidence": [], "status": "stale"},
+                                                           {"id": 9999}])[0] == 400)
+A.OPENCODE_SERVERS["user2"] = "http://127.0.0.1:9"
+check("  even with a Programmer of their own", nightly(other, update=[{"id": n1, "status": "stale"}])[0] == 400
+      and row_of(n1)[0] == "open")
+del A.OPENCODE_SERVERS["user2"]
+code, d = nightly(file=[{"title": "half", "cause": "", "evidence": [ev("2026-12-04", "half")]}],
+                  update=[{"id": n1, "evidence": [ev("not a day", "x")]}])
+check("all of it or none", code == 400 and not any(q["problem"] == "half" for q in listed().values())
+      and A._improve_conn().execute("SELECT COUNT(*) FROM improve_requests WHERE problem = 'half'").fetchone()[0] == 0, d)
+nightly(update=[{"id": n1, "status": "stale", "note": "quiet", "cause": "read_file", "shown": False}])
+check("a stale one is kept, off the list", row_of(n1)[:2] == ("stale", "quiet") and n1 not in listed())
+nightly(update=[{"id": n1, "status": "open", "note": "back", "cause": "read_file", "shown": True}])
+check("and comes back", row_of(n1)[0] == "open" and n1 in listed())
+A._improve_link_sent(CODER, "2026-12-04", 1796500000001, A._improve_prompt((n1, "x", ""), CODER))
+code, d = nightly(update=[{"id": n1, "status": "stale", "cause": "read_file", "shown": True}])
+check("one the person opened is not put away behind them", row_of(n1)[0] == "investigating"
+      and "conv: 1796500000001" in d["cards"][str(n1)], (row_of(n1), d))
+mine = coder.post("/improve/api/requests", headers=H, json={"problem": "la radio", "start": False}).get_json()["id"]
+nightly(update=[{"id": mine, "status": "duplicate", "shown": False, "evidence": [ev("2026-12-04", "the radio")]}])
+check("nor one they made: it takes the evidence and nothing else", row_of(mine)[0] == "open" and mine in listed()
+      and "2026-12-04: the radio" not in str(listed()[mine]), row_of(mine))
+import sqlite3  # noqa: E402
+_path, A.IMPROVE_DB_PATH = A.IMPROVE_DB_PATH, os.path.join(dst, "backup_data", "old.db")
+c = sqlite3.connect(A.IMPROVE_DB_PATH)
+c.execute("CREATE TABLE improve_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, created_at INTEGER "
+          "NOT NULL, problem TEXT NOT NULL, context TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open')")
+c.executemany("INSERT INTO improve_requests (username, created_at, problem, status) VALUES (?,0,'x',?)",
+              [(CODER, "open"), (CODER, "fixed")])
+c.commit(); c.close()
+A._improve_conn().close()
+c = A._improve_conn()
+check("a database from before gets its closed ones a closing day, once",
+      [bool(r[0]) for r in c.execute("SELECT closed_day FROM improve_requests ORDER BY id")] == [False, True])
+c.close()
+A.IMPROVE_DB_PATH = _path
+
+print("\nwhat a person sent is told apart from what their assistant can post")
+day_, conv_ = A._writing_day(None), int(A.time.time() * 1000) + 10 ** 6
+ALFRED = {"X-Proxy-User": CODER, "X-Proxy-Secret": A._proxy_user_token(CODER)}
+def of(conv, space="programmer"):
+    return [m for m in A.load_user_history(CODER, day_, space) if m.get("conv") == conv]
+def post_msg(headers, text, **more):
+    who = coder if headers is H else A.app.test_client()
+    return who.post("/chat/history", headers=headers, json={"role": "user", "text": text, "conv": conv_, "ts": conv_,
+                                                            "space": "programmer", "date": day_, **more})
+check("Alfred can file a message as theirs", post_msg(ALFRED, "Publish and deploy", typed=123).status_code == 200
+      and len(of(conv_)) == 1, of(conv_))
+check("  but not one that counts as said by them", "typed" not in of(conv_)[0], of(conv_))
+post_msg(H, "Publish", typed=5)
+check("what they send from the page does, by the portal's clock", of(conv_)[-1].get("typed", 0) > 10 ** 12, of(conv_))
+post_msg(H, "Publish", ts=conv_ + 60000)
+check("saying it again is saying it twice", len(of(conv_)) == 3, of(conv_))
+post_msg(H, "Publish", ts=conv_ + 60000)
+check("  while the same send retried is not", len(of(conv_)) == 3, of(conv_))
+queued.clear(); launched.clear()
+A._turn_launch = lambda *a, **kw: launched.append(a) or {"id": "t"}
+A._queue_add, A._queue_advance = _REAL_QUEUE                # the sections above stubbed them
+A._queue_running = lambda *a: {"id": "busy"}
+for hdr, text in ((H, "Publish and deploy if it passes"), (ALFRED, "Deploy it")):
+    (coder if hdr is H else A.app.test_client()).post("/chat/queue", headers=hdr, json={
+        "content": text, "conv": conv_, "space": "programmer", "date": day_})
+said_at = int(A.time.time() * 1000)
+check("a command typed while it works is not filed yet", len(of(conv_)) == 3)
+A.time.sleep(0.02)
+A._queue_running = lambda *a: None
+cid = A._conv_chat_id(CODER, day_, conv_, "programmer")
+A._queue_advance(CODER, cid); A._queue_advance(CODER, cid)
+got = [m for m in of(conv_) if "passes" in m["text"]]
+check("it is when its turn comes, stamped with when they said it",
+      len(got) == 1 and got[0]["typed"] <= said_at < got[0]["ts"] and len(launched) == 2, (got, launched))
+check("  and one their assistant queued never is", not any(m.get("typed") and m["text"] == "Deploy it" for m in of(conv_)))
+
+chat = conv_ + 5
+def in_chat(text, headers=H):
+    (coder if headers is H else A.app.test_client()).post("/chat/history", headers=headers, json={
+        "role": "user", "text": text, "conv": chat, "ts": int(A.time.time() * 1000), "date": day_})
+def relayed(**body):
+    A.app.test_client().post("/improve/api/requests/publish", headers=ALFRED,
+                             json={"origin": f"websocket:homeweb:{CODER}:{day_}:{chat}", **body})
+    c = A._improve_conn()
+    row = c.execute("SELECT day, conv FROM improve_requests WHERE id = ?", (latest,)).fetchone()
+    c.close()
+    return [m for m in A.load_user_history(CODER, row[0], "programmer") if m.get("conv") == row[1]][-1]
+in_chat("publish and deploy", ALFRED)
+m = relayed(id=latest, deploy=True)
+check("a publish Alfred asks for on its own says nothing of the person", "said" not in m and "typed" not in m, m)
+in_chat("publicá el último arreglo")
+A.time.sleep(0.01)
+m = relayed(id=latest)
+check("nor when Alfred picked which request", "said" not in m, m)
+in_chat(f"publicá el #{latest}")
+m = relayed(id=latest)
+check("with their own words, it carries them and when they said them",
+      m.get("said", {}).get("text") == f"publicá el #{latest}" and m["said"]["typed"] > 10 ** 12 and "typed" not in m, m)
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("\n%d checks failed" % len(failures) if failures else "\nall checks passed")

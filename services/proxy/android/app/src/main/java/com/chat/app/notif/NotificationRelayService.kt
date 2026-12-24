@@ -159,6 +159,7 @@ class NotificationRelayService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        com.chat.app.casa.CasaText.load(applicationContext)
         AppLog.log(applicationContext, TAG, "notification access connected")
         syncAllowlist(applicationContext)
     }
@@ -166,11 +167,13 @@ class NotificationRelayService : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         super.onNotificationRemoved(sbn)
         sbn?.key?.let { replyTargets.remove(it) }
+        if (sbn != null) runCatching { com.chat.app.ring.FamilyWatch.removed(applicationContext, sbn) }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val n = sbn?.notification ?: return
         if (sbn.packageName == packageName) return          // our own pushes
+        runCatching { com.chat.app.ring.FamilyWatch.posted(applicationContext, sbn) }
         if (!isRelayable(sbn, n)) return
 
         val ctx = applicationContext

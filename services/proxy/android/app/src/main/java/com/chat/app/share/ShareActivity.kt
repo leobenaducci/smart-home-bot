@@ -77,7 +77,7 @@ class ShareActivity : Activity() {
                 finish()
             }
             else -> {
-                toast("No había nada que compartir.")
+                toast(getString(R.string.share_nothing))
                 finish()
             }
         }
@@ -95,13 +95,13 @@ class ShareActivity : Activity() {
         if (cookie.isNullOrBlank()) {
             // No session means the WebView has never logged in on this device.
             // Opening the app is the only useful thing to do with the share.
-            toast("Open " + getString(R.string.assistant_name) + " and sign in, then share again.")
+            toast(getString(R.string.share_sign_in, getString(R.string.assistant_name)))
             openChat("/chat")
             finish()
             return
         }
         val who = getString(R.string.assistant_name)
-        toast(if (uris.size == 1) "Sending to $who…" else "Sending ${uris.size} files to $who…")
+        toast(if (uris.size == 1) getString(R.string.share_one, who) else getString(R.string.share_many, uris.size, who))
         thread(isDaemon = true) {
             val ids = mutableListOf<String>()
             // uploadOne explains its own failures — it has the server's Spanish
@@ -113,7 +113,7 @@ class ShareActivity : Activity() {
                     uploadOne(uri, cookie)
                 } catch (e: Exception) {
                     AppLog.report(this, TAG, "share upload threw", e)
-                    thrown = "No pude enviar el archivo (${e.javaClass.simpleName})."
+                    thrown = getString(R.string.share_failed)
                     null
                 }
                 if (id != null) ids.add(id)
@@ -139,16 +139,16 @@ class ShareActivity : Activity() {
         val name = displayName(uri)
         val size = fileSize(uri)
         if (size != null && size > MAX_BYTES) {
-            postToast("\"$name\" pesa más de ${MAX_BYTES / (1024 * 1024)} MB.")
+            postToast(getString(R.string.share_big, name, MAX_BYTES / (1024 * 1024)))
             return null
         }
         val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
         if (bytes == null || bytes.isEmpty()) {
-            postToast("No pude leer \"$name\".")
+            postToast(getString(R.string.share_unread, name))
             return null
         }
         if (bytes.size > MAX_BYTES) {   // size was unknown up front
-            postToast("\"$name\" pesa más de ${MAX_BYTES / (1024 * 1024)} MB.")
+            postToast(getString(R.string.share_big, name, MAX_BYTES / (1024 * 1024)))
             return null
         }
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
@@ -167,7 +167,7 @@ class ShareActivity : Activity() {
             if (!resp.isSuccessful) {
                 val why = runCatching { JSONObject(payload).optString("error") }.getOrNull()
                 AppLog.report(this, TAG, "share upload failed HTTP ${resp.code} for $name: $why")
-                postToast(if (why.isNullOrBlank()) "No pude enviar \"$name\" (HTTP ${resp.code})." else why)
+                postToast(if (why.isNullOrBlank()) getString(R.string.share_failed_name, name) else why)
                 return null
             }
             val id = runCatching { JSONObject(payload).optString("id") }.getOrNull()

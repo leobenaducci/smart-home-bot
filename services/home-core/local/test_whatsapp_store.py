@@ -180,7 +180,7 @@ check("which the ingest answer then reports back to the channel",
 print("\n'preguntar' means the user can actually say yes")
 
 
-def outbound(chat_id, text='hola'):
+def outbound(chat_id, text='una respuesta'):
     return client.post('/chat/whatsapp/outbound', headers=_h(),
                        json={'chat_id': chat_id, 'text': text}).get_json()
 
@@ -398,7 +398,7 @@ first = send('56944@s.whatsapp.net', 'hola', wa_id='dup-1')
 again = send('56944@s.whatsapp.net', 'hola', wa_id='dup-1')
 check("the first is stored", first.get('stored') is True)
 check("the replay is not", again.get('stored') is False, again)
-check("and it appears once", len(search('hola')['entries']) == 1)
+check("and it appears once", len([e for e in search('hola')['entries'] if e['text'] == 'hola']) == 1)
 
 a = send('56944@s.whatsapp.net', 'sin id', wa_id='')
 b = send('56944@s.whatsapp.net', 'sin id tambien', wa_id='')
@@ -417,7 +417,7 @@ r = client.post('/chat/whatsapp/chats', headers=_h(),
 check("nor can she mute one of them",
       r.get('error') is not None, r)
 as_user(USER1)
-check("and Alex's is untouched", len(search('jana')['entries']) == 3, search('jana'))
+check("and Alex's is untouched", len([e for e in search('jana')['entries'] if e['from'] != 'Alfred']) == 3, search('jana'))
 
 print("\na Studio picture asked for from a WhatsApp chat goes back there")
 _WHO['u'] = USER1

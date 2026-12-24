@@ -42,6 +42,7 @@ conversation and sent the transcript with every turn; that is gone.
 | Compaction of a long private session | to the *private* journal (`ConsolidatorRouter`), on the private runtime; `/new` and `/compact` get the private runtime or nothing (`runtime_for_session`), and idle compaction leaves private sessions out, so the private model is never started unasked |
 | Dream | never sees it: it reads the shared journal and the workspace, and the private memory is in neither |
 | A hosted turn's tools reaching it (`read_file`, `exec`, a skill's call) | refused: `private-memory` and `sessions.sqlite3` are private-data signals (`private_data_refusal`) |
+| Phone calls (`call_recordings`, `call:` chats in `whatsapp.db`) | written down on this machine; asked about here and nowhere else (the `calls` skill is `privateOnly`, `/chat/whatsapp/*` leaves them out). What the scout makes of one -- a reminder, an alert's one line -- is in the everyday chat, as with email |
 | Uploaded images (`media/api/`) | deleted when the turn ends |
 | `api_server.py` logs `text[:80]` of every turn | not logged for private; the session key is logged as `private` |
 | usage.db / turn_events | **kept, metadata only** (model, tokens, latency); error text is dropped before it is sent, because it can quote what the turn was doing |
@@ -84,6 +85,15 @@ What stays, and cannot be helped from here:
   memory; nothing in this repository stores it there). On the LAN it never
   leaves the machine.
 - Whoever holds the machine holds the history, as with every chat.
+
+Nothing of it is left on the phone or the computer it is written on. The other
+chats keep what was typed and not sent, and what waits for a connection, on the
+device (`templates/_outbox.html`); here a message that could not go out waits in
+the open page only and says that closing the app loses it, and there are no
+drafts and no copy of the conversation to read without a connection. On the
+house's side, a private message not answered yet is in `sent.db` with the rest
+until it is answered (a week, if it failed and was not tried again), and
+deleting the message or the conversation deletes that too.
 
 ## Promise 2 -- local models only
 

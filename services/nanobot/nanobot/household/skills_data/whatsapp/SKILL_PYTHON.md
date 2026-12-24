@@ -51,6 +51,15 @@ def list_chats(**kw):
     return _api("GET", "chats")
 
 
+def set_reply_mode(chat, mode, **kw):
+    """When Alfred may answer other people in a chat: off, ask, urgent, cover, auto.
+
+    A stricter mode is set. A freer one is not: HomeCore shows the user a card
+    and only their tap sets it ("asked": true).
+    """
+    return _api("POST", "chats", {"chat_id": str(chat), "reply_mode": str(mode).strip().lower()})
+
+
 def approve_reply(chat, **kw):
     """The user said to send the reply that was held for approval.
 

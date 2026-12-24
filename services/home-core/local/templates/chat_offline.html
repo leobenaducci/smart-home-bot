@@ -1,0 +1,103 @@
+{# The chat when the house cannot be reached: the last conversation, to read,
+   and a box whose messages wait (_outbox.html).
+
+   Every load of the chat leaves a copy of this page on the device
+   (`alfred.offline`), and only two things ever show it: the proxy's own "I cannot
+   reach the house" page, and the app when the network gives it no page at all.
+   There is no service worker, on purpose: with the house within reach the page is
+   always the house's own, so a copy from before a deploy cannot be what somebody
+   gets. For the same reason this one only writes things down and never sends:
+   as soon as the house answers it makes way for the real chat, which does. #}
+<!DOCTYPE html>
+<html lang="{{ locale }}">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Alfred</title>
+  <style>
+    :root { --plaster:#EFE9DC; --paper:#FBF8F1; --paper-2:#fff; --ink:#2A2417; --ink-soft:#6B6250; --line:#D9D0BC;
+            --wall:#3B4636; --wall-fg:#F3EFE2; --honey:#D9A441; --on-honey:#2A2417; }
+    {{ theme_css | safe }}
+    *, *::before, *::after { box-sizing:border-box; }
+    body { margin:0; height:100dvh; display:flex; flex-direction:column; background:var(--plaster); color:var(--ink);
+           font:16px/1.45 system-ui, -apple-system, Roboto, sans-serif; }
+    header { background:var(--wall); color:var(--wall-fg); padding:12px 16px; flex:none; }
+    header h1 { margin:0; font-size:1.05rem; }
+    header p { margin:4px 0 0; font-size:.88rem; }
+    main { flex:1; overflow-y:auto; padding:14px 12px; display:flex; flex-direction:column; gap:8px; }
+    .m { max-width:86%; padding:9px 12px; border-radius:14px; background:var(--paper); border:1px solid var(--line);
+         white-space:pre-wrap; overflow-wrap:anywhere; align-self:flex-start; }
+    .m.user { align-self:flex-end; background:var(--paper-2); border-color:var(--honey); }
+    form { flex:none; display:flex; gap:8px; padding:10px 12px; background:var(--paper); border-top:1px solid var(--line); }
+    textarea { flex:1; min-width:0; min-height:44px; max-height:110px; padding:10px 12px; border:1px solid var(--line);
+               border-radius:12px; background:var(--paper-2); color:var(--ink); font:inherit; resize:none; }
+    form button { min-width:44px; min-height:44px; padding:0 16px; border:0; border-radius:12px; background:var(--honey);
+                  color:var(--on-honey); font:inherit; font-weight:600; cursor:pointer; }
+  </style>
+</head>
+<body>
+  <header><h1>{{ t('outbox.offline_title') }}</h1><p id="note" role="status">{{ t('outbox.offline_none') }}</p></header>
+  <main id="log"></main>
+  <form id="f">
+    <textarea id="box" rows="1" placeholder="{{ t('chat.input') }}" aria-label="{{ t('chat.input') }}"></textarea>
+    <button type="submit">{{ t('outbox.send') }}</button>
+  </form>
+  {% include '_say_error.html' %}
+  {% include '_outbox.html' %}
+  <script>
+  (function () {
+    Outbox.offline = true;
+    var log = document.getElementById('log'), box = document.getElementById('box'), last = null;
+    try { last = JSON.parse(localStorage.getItem('alfred.last')); } catch (e) {}
+    if (last && last.who !== Outbox.me) last = null;
+    // As the text it is: the cards and pictures of an answer need the house.
+    function plain(s) { return String(s || '').replace(/^:::\w*[^\n]*$|^:::$/gm, '').replace(/^\s*(q|question|pregunta):\s*/gm, '').replace(/\*\*/g, '').trim(); }
+    if (last && last.msgs.length) {
+      document.getElementById('note').textContent = {{ t('outbox.offline_note') | tojson }};
+      last.msgs.forEach(function (m) {
+        var d = document.createElement('div'); d.className = 'm ' + (m.role === 'user' ? 'user' : 'bot');
+        d.textContent = plain(m.text); if (d.textContent) log.appendChild(d);
+      });
+    }
+    // The conversation it goes on, by the house's rule: three hours of silence
+    // start a new one, named after its first message.
+    function conv() {
+      var waiting = Outbox.list().filter(function (i) { return i.kind === 'chat' && !i.space; }).pop();
+      if (waiting && Date.now() - waiting.at < 3 * 3600 * 1000) return waiting.conv;
+      var end = last && last.msgs.length ? last.msgs[last.msgs.length - 1].ts : 0;
+      return last && last.conv && Date.now() - end < 3 * 3600 * 1000 ? last.conv : Date.now();
+    }
+    var waiting = document.createElement('div');
+    Outbox.watch({ changed: function () {
+      waiting.textContent = '';
+      waiting.style.display = 'contents';
+      Outbox.shown().forEach(function (i) {
+        var d = document.createElement('div'); d.className = 'm user'; d.textContent = Outbox.label(i);
+        d.appendChild(Outbox.row(i)); waiting.appendChild(d);
+      });
+      log.appendChild(waiting); log.scrollTop = log.scrollHeight;
+    } });
+    var KEY = 'chat|new';
+    box.value = (Outbox.draft(KEY) || { t: '' }).t;
+    box.addEventListener('input', function () { Outbox.draft(KEY, box.value); });
+    document.getElementById('f').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var text = box.value.trim();
+      if (!text) return;
+      box.value = ''; Outbox.draft(KEY, '');
+      Outbox.hold({ kind: 'chat', path: '/chat/queue', space: '', conv: conv(), said: text,
+                    body: { content: text, images: [], documents: [] } });
+    });
+    Outbox.flush();
+    async function look() {
+      try {
+        var r = await fetch('/ping', { cache: 'no-store' });
+        if (r.status === 401 || r.redirected || (r.ok && (await r.json()).ok)) return location.replace('/chat');
+      } catch (e) {}
+      setTimeout(look, 5000);
+    }
+    look();
+  })();
+  </script>
+</body>
+</html>

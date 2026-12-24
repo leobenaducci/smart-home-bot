@@ -279,8 +279,8 @@ async def test_without_a_planner_a_long_label_stays_on_the_everyday_model(tmp_pa
         "cheap": LLMResponse(content="ok"),
     })
     RUNTIME.config = _config(plan_model=None)
-    await loop.process_direct("hacé varias cosas", session_key="email:tomi@example.org",
-                              channel="email", chat_id="tomi@example.org")
+    await loop.process_direct("hacé varias cosas", session_key="telegram:tomi",
+                              channel="telegram", chat_id="tomi")
     assert calls == ["tiny", "cheap"]
 
 

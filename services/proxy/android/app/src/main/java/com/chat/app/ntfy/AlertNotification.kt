@@ -28,6 +28,7 @@ import org.json.JSONArray
 object AlertNotification {
 
     internal const val CHANNEL_MESSAGES = "ntfy_messages"
+    private const val KEEP_MS = 4 * 60 * 60_000L
 
     /**
      * Post (or replace) notification [notifId].
@@ -36,7 +37,9 @@ object AlertNotification {
      * rebuild can reproduce the buttons without the original message. Passing
      * [statusLine] shows it as the collapsed line and appends it under the body
      * when expanded; [withActions] false drops the buttons for the brief
-     * in-flight state, so the same option can't be fired twice.
+     * in-flight state, so the same option can't be fired twice. [keep] holds
+     * it on screen until a button or a tap answers it; it goes by itself after
+     * [KEEP_MS], in case it was answered somewhere else.
      */
     fun post(
         context: Context,
@@ -47,6 +50,8 @@ object AlertNotification {
         actionsJson: String?,
         statusLine: String? = null,
         withActions: Boolean = true,
+        loud: Boolean = false,
+        keep: Boolean = false,
     ) {
         if (notifId == 0) return
         val tapIntent = PendingIntent.getActivity(
@@ -58,7 +63,8 @@ object AlertNotification {
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+        val builder = NotificationCompat.Builder(context,
+            if (loud) com.chat.app.ring.LoudAlert.CHANNEL else CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.ic_stat_ntfy)
             .setContentTitle(title.ifBlank { context.getString(R.string.assistant_name) })
             .setContentText(statusLine ?: body)
@@ -69,8 +75,15 @@ object AlertNotification {
             // the user is already looking at — buzzing again on each one would
             // punish them for pressing the button.
             .setOnlyAlertOnce(true)
+        if (keep) builder.setOngoing(true).setTimeoutAfter(KEEP_MS)
         if (statusLine != null) {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText("$body\n\n$statusLine"))
+        }
+        if (loud) {
+            // Rings until it is opened, answered with a button or swiped away.
+            com.chat.app.ring.LoudAlert.ensureChannel(context)
+            builder.setDeleteIntent(com.chat.app.ring.LoudAlert.stopIntent(context, "push:$notifId"))
+            com.chat.app.ring.LoudAlert.ring(context, "push:$notifId")
         }
         if (withActions) addActions(context, builder, notifId, title, body, click, actionsJson)
         runCatching { NotificationManagerCompat.from(context).notify(notifId, builder.build()) }
@@ -111,6 +124,7 @@ object AlertNotification {
                 putExtra(NotifyActionReceiver.EXTRA_TEXT, body)
                 putExtra(NotifyActionReceiver.EXTRA_CLICK, click)
                 putExtra(NotifyActionReceiver.EXTRA_ACTIONS, actionsJson)
+                putExtra(NotifyActionReceiver.EXTRA_CLIENT_ID, a.optString("client_id"))
             }
             // A reply action needs a MUTABLE PendingIntent so the OS can add the typed text.
             val flags = (if (isReply) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE) or
@@ -120,7 +134,7 @@ object AlertNotification {
             if (isReply) {
                 ab.addRemoteInput(
                     RemoteInput.Builder(NotifyActionReceiver.KEY_REPLY)
-                        .setLabel(a.optString("reply_placeholder").ifBlank { "Escribe…" })
+                        .setLabel(a.optString("reply_placeholder").ifBlank { context.getString(R.string.type_here) })
                         .build()
                 ).setAllowGeneratedReplies(false)
             }

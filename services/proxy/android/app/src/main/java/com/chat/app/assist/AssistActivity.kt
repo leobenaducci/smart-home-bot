@@ -1,6 +1,7 @@
 package com.chat.app.assist
 
 import com.chat.app.BuildConfig
+import com.chat.app.R
 
 import android.Manifest
 import android.app.Activity
@@ -377,7 +378,7 @@ class AssistActivity : Activity() {
                 AppLog.report(this@AssistActivity, TAG,
                     "onResults EMPTY (len=${text.length}) onDevice=$onDevice lang=$lang")
                 SttSupport.noteNoMatch(this@AssistActivity, onDevice)
-                failSoft("No te entendí")
+                failSoft(getString(R.string.not_understood))
                 return
             }
             AppLog.report(this@AssistActivity, TAG,
@@ -413,9 +414,9 @@ class AssistActivity : Activity() {
                 // on every press and answered the same way every time.
                 SttSupport.noteNoMatch(this, onDevice)
                 if (!spoke) fallbackToWhisper("no match before any speech")
-                else failSoft("No te entendí")
+                else failSoft(getString(R.string.not_understood))
             }
-            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> failSoft("No escuché nada")
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> failSoft(getString(R.string.heard_nothing))
             ERR_LANGUAGE_UNAVAILABLE, ERR_LANGUAGE_NOT_SUPPORTED -> retryNextLanguage()
             SpeechRecognizer.ERROR_CLIENT, ERR_CANNOT_CHECK_SUPPORT,
             ERR_CANNOT_LISTEN_TO_DOWNLOAD_EVENTS -> {
@@ -459,7 +460,7 @@ class AssistActivity : Activity() {
         destroyRecognizer()
         if (rearmed || spoke) {
             AppLog.report(this, TAG, "cannot re-arm ($reason, rearmed=$rearmed spoke=$spoke)")
-            failSoft(if (spoke) "No te entendí" else null)
+            failSoft(if (spoke) getString(R.string.not_understood) else null)
             return
         }
         rearmed = true
@@ -708,12 +709,12 @@ class AssistActivity : Activity() {
             }
             st = St.DONE
             if (!ok) {
-                Toast.makeText(applicationContext, "No se pudo enviar", Toast.LENGTH_SHORT).show()
+                Toast.makeText(applicationContext, getString(R.string.send_failed), Toast.LENGTH_SHORT).show()
             } else if (heardNothing) {
                 // 2xx carrying no text: Whisper heard nothing. This used to
                 // close in silence, which looks exactly like a message that was
                 // sent — the one case where saying nothing is a lie.
-                Toast.makeText(applicationContext, "No te entendí", Toast.LENGTH_SHORT).show()
+                Toast.makeText(applicationContext, getString(R.string.not_understood), Toast.LENGTH_SHORT).show()
             }
             finishAndRemoveTask()
         }, wait)
@@ -826,7 +827,7 @@ class AssistActivity : Activity() {
             if (outcome != "ok" || words.isNullOrEmpty()) {
                 handler.post {
                     if (outcome != "ok") {
-                        Toast.makeText(applicationContext, "Alfred te responde en el chat",
+                        Toast.makeText(applicationContext, getString(R.string.answer_in_chat, getString(R.string.assistant_name)),
                                        Toast.LENGTH_SHORT).show()
                     }
                     endReply()

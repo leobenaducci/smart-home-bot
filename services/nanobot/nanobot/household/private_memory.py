@@ -227,9 +227,9 @@ class PrivateMemoryTool(Tool):
                 "drop it. Never write private things anywhere else.")
 
     async def execute(self, action: str = "", text: str | None = None, **_: Any) -> str:
-        from nanobot.household.private import PRIVATE_TURN
+        from nanobot.household.private import in_private_chat
 
-        if not PRIVATE_TURN.get():
+        if not in_private_chat():
             return "Error: the private memory is only used in the Private chat."
         if action == "remember":
             return remember(text or "")

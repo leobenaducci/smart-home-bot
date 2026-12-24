@@ -116,7 +116,7 @@ def subagent_runtime(parent: Any, *, complex: bool = False, rescue: bool = False
 
 def _subagent_model_runtime(parent: Any, cfg: Any, *, complex: bool, rescue: bool,  # noqa: A002
                             session_key: str | None) -> Any:
-    from nanobot.household.routing import _provider_for
+    from nanobot.household.routing import provider_beside
     from nanobot.utils.llm_runtime import LLMRuntime
 
     d = cfg.agents.defaults
@@ -129,8 +129,7 @@ def _subagent_model_runtime(parent: Any, cfg: Any, *, complex: bool, rescue: boo
     if not model:
         return parent
     try:
-        provider = (_provider_for(cfg, provider_name, model, None)
-                    if provider_name and provider_name != d.provider else parent.provider)
+        provider = provider_beside(parent.provider, cfg, provider_name, model)
     except Exception as exc:
         logger.warning("sub-agent model {}/{} unavailable ({}); using the parent's", provider_name, model, exc)
         return parent
@@ -199,6 +198,12 @@ def cloud_endpoint(config: Any = None) -> Any:
         provider = _make_provider_core(cfg, preset=ModelPresetConfig(model=model, provider=name))
     except Exception as exc:  # noqa: BLE001
         logger.warning("sub-agent cloud model {} unavailable for pi ({})", model, exc)
+        return None
+    from nanobot.household.outages import account_out, gateway_of
+
+    if out := account_out(gateway_of(provider)):
+        # pi has no rescue of its own; the loop does.
+        logger.info("harness: the account of {} is out ({}); the loop runs it", model, out[0])
         return None
     ep = pi_runner.endpoint_for_provider(provider, model, context_window=d.harness.context_window)
     if ep is None or (why := ep.check()):

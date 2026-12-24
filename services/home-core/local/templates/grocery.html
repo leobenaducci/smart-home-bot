@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="{{ csrf_token }}">
-  <title>Home — Shopping</title>
+  <title>{{ t('common.grocery') }} — {{ site_name }}</title>
   <!-- The house faces, served by this app. See
        HomeCore/tools/fetch-fonts.sh for where they come from and why they
        are not fetched from the internet. -->
@@ -61,7 +61,7 @@
       border: 1px solid rgba(235,212,155,.25); border-radius: 12px; font-size: 1.3rem;
     }
     header h1 { font-size: 1.1rem; font-weight: 800; letter-spacing: -.01em; color: #F3EEDF; }
-    header p { font-size: .6rem; text-transform: uppercase; letter-spacing: .22em; color: var(--wall-dim, #ABB296); margin-top: 2px; }
+    header p { font-size: .75rem; text-transform: uppercase; letter-spacing: .22em; color: var(--wall-dim, #ABB296); margin-top: 2px; }
     header .hlink {
       display: inline-flex; align-items: center; gap: 6px;
       color: var(--wall-fg); text-decoration: none; font-size: .8rem; font-weight: 600;
@@ -74,15 +74,15 @@
 
     .section-title {
       display: flex; align-items: center; gap: 12px;
-      font-size: .7rem; color: var(--olive); text-transform: uppercase;
+      font-size: .75rem; color: var(--olive-ink); text-transform: uppercase;
       letter-spacing: .18em; font-weight: 700; margin: 26px 0 12px;
     }
     .section-title .rule { flex: 1; height: 1px; background: var(--line); }
     .section-title button {
       border: 1px solid var(--line); background: var(--paper-2); color: var(--ink-soft);
-      font-size: .68rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; cursor: pointer;
+      font-size: .75rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; cursor: pointer;
     }
-    .section-title button:hover { border-color: var(--clay); color: var(--clay); }
+    .section-title button:hover { border-color: var(--clay); color: var(--clay-ink); }
 
     /* add card */
     .add-card {
@@ -92,16 +92,16 @@
     }
     .add-card input, .add-card select {
       font: inherit; padding: 10px 12px; border: 1px solid var(--line);
-      border-radius: 10px; background: #fff; color: var(--ink); width: 100%;
+      border-radius: 10px; background: var(--paper-2); color: var(--ink); width: 100%;
     }
     .add-card input:focus, .add-card select:focus { outline: 2px solid var(--honey-lt); border-color: var(--honey); }
     .add-card .full { grid-column: 1 / -1; }
     .add-actions { grid-column: 1 / -1; display: flex; gap: 8px; }
     .add-actions button {
       flex: 1; font: inherit; font-weight: 700; padding: 10px; border-radius: 10px;
-      border: 1px solid var(--line); background: var(--paper); color: var(--olive); cursor: pointer;
+      border: 1px solid var(--line); background: var(--paper); color: var(--olive-ink); cursor: pointer;
     }
-    .add-actions button.primary { background: var(--olive); border-color: var(--olive); color: #fff; }
+    .add-actions button.primary { background: var(--olive); border-color: var(--olive); color: var(--on-olive); }
     .add-actions button:hover { filter: brightness(.97); }
 
     /* suggestions */
@@ -111,42 +111,42 @@
       background: var(--paper-2); border: 1px dashed var(--honey-lt); color: var(--ink-soft);
       font-size: .8rem; font-weight: 600; padding: 5px 11px; border-radius: 999px;
     }
-    .chip:hover { border-style: solid; border-color: var(--honey); color: var(--honey); }
-    .chip .plus { color: var(--honey); font-weight: 800; }
+    .chip:hover { border-style: solid; border-color: var(--honey); color: var(--honey-word); }
+    .chip .plus { color: var(--honey-word); font-weight: 800; }
 
     /* items */
     .cat-group { margin-bottom: 4px; }
-    .cat-head { font-size: .74rem; font-weight: 700; color: var(--olive-2); margin: 14px 0 6px; }
+    .cat-head { font-size: .75rem; font-weight: 700; color: var(--olive-ink); margin: 14px 0 6px; }
     .item {
       display: flex; align-items: center; gap: 11px; background: var(--paper-2);
       border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 7px;
     }
     .item .box {
       width: 22px; height: 22px; flex: none; border-radius: 7px; border: 2px solid var(--olive-2);
-      background: #fff; cursor: pointer; display: grid; place-items: center; color: #fff; font-size: .8rem;
+      background: var(--paper-2); cursor: pointer; display: grid; place-items: center; color: #fff; font-size: .8rem;
     }
     .item.bought .box { background: var(--olive); border-color: var(--olive); }
     .item .body { flex: 1; min-width: 0; }
     .item .name { font-weight: 600; font-size: .95rem; }
     .item.bought .name { text-decoration: line-through; color: var(--ink-soft); }
-    .item .sub { font-size: .74rem; color: var(--ink-soft); margin-top: 1px; }
+    .item .sub { font-size: .75rem; color: var(--ink-soft); margin-top: 1px; }
     .item .x {
-      border: none; background: none; color: #c3b8a4; font-size: 1.1rem; cursor: pointer; padding: 2px 4px;
+      border: none; background: none; color: var(--ink-soft); font-size: 1.1rem; cursor: pointer; padding: 2px 4px;
     }
-    .item .x:hover { color: var(--clay); }
+    .item .x:hover { color: var(--clay-ink); }
     .item .req-chip {
-      font-size: .64rem; font-weight: 800; text-transform: uppercase; letter-spacing: .06em;
-      color: var(--honey); background: rgba(198,137,43,.12); padding: 3px 8px; border-radius: 999px;
+      font-size: .75rem; font-weight: 800; text-transform: uppercase; letter-spacing: .06em;
+      color: var(--honey-word); background: rgba(198,137,43,.12); padding: 3px 8px; border-radius: 999px;
     }
-    .item .act { border: 1px solid var(--line); background: var(--paper); color: var(--olive);
+    .item .act { border: 1px solid var(--line); background: var(--paper); color: var(--olive-ink);
       font: inherit; font-size: .78rem; font-weight: 700; padding: 6px 11px; border-radius: 8px; cursor: pointer; }
-    .item .act.ok { background: var(--olive); border-color: var(--olive); color: #fff; }
-    .item .act.no:hover { border-color: var(--clay); color: var(--clay); }
+    .item .act.ok { background: var(--olive); border-color: var(--olive); color: var(--on-olive); }
+    .item .act.no:hover { border-color: var(--clay); color: var(--clay-ink); }
     .empty { text-align: center; color: var(--ink-soft); font-size: .85rem; padding: 22px 0; }
     .toast {
       position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
-      background: var(--wall); color: #fff; padding: 10px 18px; border-radius: 999px;
-      font-size: .85rem; font-weight: 600; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20;
+      background: var(--wall); color: var(--wall-fg); padding: 10px 18px; border-radius: 18px;
+      font-size: .9rem; font-weight: 600; opacity: 0; width: max-content; max-width: calc(100vw - 32px); transition: opacity .2s; pointer-events: none; z-index: 20;
     }
     .toast.show { opacity: 1; }
     /* ── The House: what every app in the house has in common ──
@@ -181,6 +181,7 @@
   <!-- This member's colours, after the house style so it wins by
        order. Empty when nobody is logged in or nobody has a theme,
        which leaves The House exactly as it is. -->
+  {% include '_readable.html' %}
   <link rel="stylesheet" href="/theme.css">
   <script>
     /* Pick up a theme Alfred set while this page was open. See /theme/version. */
@@ -234,15 +235,15 @@
 
   <main>
     <div class="add-card">
-      <input id="add-name" placeholder="Add an item…" autocomplete="off">
-      <input id="add-qty" placeholder="Cant." autocomplete="off">
-      <select id="add-cat" class="full"></select>
+      <input id="add-name" placeholder="{{ t('grocery.add_ph') }}" aria-label="{{ t('grocery.add_ph') }}" autocomplete="off">
+      <input id="add-qty" placeholder="{{ t('grocery.qty_ph') }}" aria-label="{{ t('grocery.qty') }}" autocomplete="off">
+      <select id="add-cat" class="full" aria-label="{{ t('grocery.category') }}"></select>
       <div class="add-actions">
         {% if is_admin %}
-        <button id="btn-add" class="primary">Add to the list</button>
-        <button id="btn-request">Pedir</button>
+        <button id="btn-add" class="primary">{{ t('grocery.add_btn') }}</button>
+        <button id="btn-request">{{ t('grocery.ask') }}</button>
         {% else %}
-        <button id="btn-request" class="primary">Pedir producto</button>
+        <button id="btn-request" class="primary">{{ t('grocery.ask_item') }}</button>
         {% endif %}
       </div>
     </div>
@@ -250,34 +251,39 @@
     <div id="suggestions"></div>
 
     <div id="requests-wrap" style="display:none">
-      <div class="section-title"><span>Solicitudes especiales</span><span class="rule"></span></div>
+      <div class="section-title"><span>{{ t('grocery.requests') }}</span><span class="rule"></span></div>
       <div id="requests-list"></div>
     </div>
 
-    <div class="section-title"><span>To buy</span><span class="rule"></span></div>
-    <div id="list"><div class="empty">Loading…</div></div>
+    <div class="section-title"><span>{{ t('grocery.to_buy') }}</span><span class="rule"></span></div>
+    <div id="list"><div class="empty">{{ t('common.loading') }}</div></div>
 
     <div id="bought-wrap" style="display:none">
-      <div class="section-title"><span>Comprados</span><span class="rule"></span><button id="clear-bought">Vaciar</button></div>
+      <div class="section-title"><span>{{ t('grocery.bought') }}</span><span class="rule"></span><button id="clear-bought" title="{{ t('grocery.clear_help') }}">{{ t('grocery.clear') }}</button></div>
       <div id="bought-list"></div>
     </div>
   </main>
 
   <div class="toast" id="toast"></div>
 
+  {% include '_say_error.html' %}
+  {% include '_outbox.html' %}
   <script>
     const CSRF = document.querySelector('meta[name="csrf-token"]').content;
     const IS_ADMIN = {{ 'true' if is_admin else 'false' }};
     const ME = {{ user | tojson }};
     let CATS = [];
 
-    async function api(path, method = 'GET', body = null) {
+    // With a `label`, a tap that can wait for the house (_outbox.html): it comes
+    // back as {waiting: true}. `about`: the row it is about.
+    async function api(path, method = 'GET', body = null, label = null, about = null) {
+      if (label) return Outbox.act({ kind: 'grocery', path, body, label, about });
       const opts = { method, headers: {} };
       if (body !== null) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
       if (method !== 'GET') opts.headers['X-CSRF-Token'] = CSRF;
       const r = await fetch(path, opts);
       let j = {}; try { j = await r.json(); } catch (e) {}
-      if (!r.ok) throw new Error(j.error || 'Something went wrong');
+      if (!r.ok) throw httpError(r, j);
       return j;
     }
     function el(tag, cls, text) {
@@ -286,11 +292,13 @@
       if (text !== undefined) n.textContent = text;
       return n;
     }
+    // What to say after a tap: that it is done, or that it is waiting to go.
+    function said(r, done) { if (r.waiting) toast({{ t('outbox.waiting') | tojson }}); else if (done) toast(done); }
     let toastTimer = null;
     function toast(msg) {
       const t = document.getElementById('toast');
       t.textContent = msg; t.classList.add('show');
-      clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+      clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 4000);
     }
 
     const nameInput = document.getElementById('add-name');
@@ -299,7 +307,7 @@
 
     function fillCategories() {
       catSelect.innerHTML = '';
-      const auto = el('option', null, '📁 Automatic category'); auto.value = '';
+      const auto = el('option', null, '📁 ' + {{ t('grocery.cat_auto')|tojson }}); auto.value = '';
       catSelect.appendChild(auto);
       CATS.forEach(c => { const o = el('option', null, c.icon + ' ' + c.label); o.value = c.key; catSelect.appendChild(o); });
     }
@@ -312,11 +320,12 @@
       if (!presetName && catSelect.value) body.category = catSelect.value;
       if (asRequest) body.request = true;
       try {
-        const r = await api('/grocery/api/add', 'POST', body);
-        toast(r.requested ? 'Request sent 🙋' : 'Agregado 🛒');
+        const r = await api('/grocery/api/add', 'POST', body,
+                            (asRequest ? {{ t('grocery.ask') | tojson }} : {{ t('common.add') | tojson }}) + ': ' + name);
+        said(r, r.requested ? {{ t('grocery.asked')|tojson }} : {{ t('grocery.added')|tojson }});
         if (!presetName) { nameInput.value = ''; qtyInput.value = ''; catSelect.value = ''; nameInput.focus(); }
         load();
-      } catch (e) { toast(e.message); }
+      } catch (e) { toast(sayError(e)); }
     }
 
     document.getElementById('btn-request').addEventListener('click', () => addItem(true));
@@ -327,10 +336,12 @@
     function itemRow(it) {
       const row = el('div', 'item' + (it.status === 'bought' ? ' bought' : ''));
       const box = el('div', 'box', it.status === 'bought' ? '✓' : '');
-      box.title = it.status === 'bought' ? 'Mark as not bought' : 'Mark as bought';
+      box.title = it.status === 'bought' ? {{ t('grocery.unmark')|tojson }} : {{ t('grocery.mark')|tojson }};
       box.addEventListener('click', async () => {
-        try { await api('/grocery/api/toggle', 'POST', { id: it.id }); load(); }
-        catch (e) { toast(e.message); }
+        try { 
+          said(await api('/grocery/api/toggle', 'POST', { id: it.id, bought: it.status !== 'bought' },
+                         box.title + ': ' + it.name, it.id)); load(); }
+        catch (e) { toast(sayError(e)); }
       });
       row.appendChild(box);
       const body = el('div', 'body');
@@ -338,14 +349,14 @@
       body.appendChild(nm);
       const subBits = [];
       if (it.note) subBits.push('“' + it.note + '”');
-      if (it.bought_by) subBits.push('bought by ' + it.bought_by);
+      if (it.bought_by) subBits.push({{ t('grocery.bought_by')|tojson }}.replace('{name}', it.bought_by));
       if (subBits.length) body.appendChild(el('div', 'sub', subBits.join('  ·  ')));
       row.appendChild(body);
       if (IS_ADMIN) {   // deleting list items is an admin power; kids only tick off / request
-        const x = el('button', 'x', '✕'); x.title = 'Remove';
+        const x = el('button', 'x', '✕'); x.title = {{ t('common.remove')|tojson }}; x.setAttribute('aria-label', x.title + ': ' + it.name);
         x.addEventListener('click', async () => {
-          try { await api('/grocery/api/remove', 'POST', { id: it.id }); load(); }
-          catch (e) { toast(e.message); }
+          try { said(await api('/grocery/api/remove', 'POST', { id: it.id }, x.title + ': ' + it.name, it.id)); load(); }
+          catch (e) { toast(sayError(e)); }
         });
         row.appendChild(x);
       }
@@ -356,19 +367,19 @@
       const row = el('div', 'item');
       const body = el('div', 'body');
       body.appendChild(el('div', 'name', (it.cat_icon ? it.cat_icon + ' ' : '') + it.name + (it.qty ? '  ·  ' + it.qty : '')));
-      body.appendChild(el('div', 'sub', 'requested by ' + (it.requested_by || '—')));
+      body.appendChild(el('div', 'sub', {{ t('grocery.asked_by')|tojson }}.replace('{name}', it.requested_by || '—')));
       row.appendChild(body);
       if (IS_ADMIN) {
-        const ok = el('button', 'act ok', 'Approve');
-        ok.addEventListener('click', async () => { try { await api('/grocery/api/approve', 'POST', { id: it.id }); toast('Aprobado ✓'); load(); } catch (e) { toast(e.message); } });
-        const no = el('button', 'act no', 'Reject');
-        no.addEventListener('click', async () => { try { await api('/grocery/api/reject', 'POST', { id: it.id }); load(); } catch (e) { toast(e.message); } });
+        const ok = el('button', 'act ok', {{ t('grocery.approve')|tojson }});
+        ok.addEventListener('click', async () => { try { said(await api('/grocery/api/approve', 'POST', { id: it.id }, ok.textContent + ': ' + it.name, it.id), {{ t('grocery.approved')|tojson }}); load(); } catch (e) { toast(sayError(e)); } });
+        const no = el('button', 'act no', {{ t('tasks.reject_btn')|tojson }});
+        no.addEventListener('click', async () => { try { said(await api('/grocery/api/reject', 'POST', { id: it.id }, no.textContent + ': ' + it.name, it.id)); load(); } catch (e) { toast(sayError(e)); } });
         row.appendChild(ok); row.appendChild(no);
       } else {
-        row.appendChild(el('span', 'req-chip', 'esperando'));
+        row.appendChild(el('span', 'req-chip', {{ t('grocery.waiting')|tojson }}));
         if (it.requested_by_id === ME) {
-          const x = el('button', 'x', '✕'); x.title = 'Cancel my request';
-          x.addEventListener('click', async () => { try { await api('/grocery/api/remove', 'POST', { id: it.id }); load(); } catch (e) { toast(e.message); } });
+          const x = el('button', 'x', '✕'); x.title = {{ t('grocery.cancel_mine')|tojson }}; x.setAttribute('aria-label', x.title);
+          x.addEventListener('click', async () => { try { said(await api('/grocery/api/remove', 'POST', { id: it.id }, x.title + ': ' + it.name, it.id)); load(); } catch (e) { toast(sayError(e)); } });
           row.appendChild(x);
         }
       }
@@ -382,20 +393,25 @@
         const chip = el('div', 'chip');
         chip.appendChild(el('span', 'plus', '+'));
         chip.appendChild(document.createTextNode((s.cat_icon ? s.cat_icon + ' ' : '') + s.name));
-        chip.title = 'Bought often (' + s.count + '×)';
+        chip.title = {{ t('grocery.often')|tojson }} + ' (' + s.count + '×)';
         chip.addEventListener('click', () => addItem(!IS_ADMIN, s.name));
         box.appendChild(chip);
       });
     }
 
+    let shown = null;      // the last list that came
     async function load() {
       let data;
-      try { data = await api('/grocery/api/list'); }
-      catch (e) { document.getElementById('list').innerHTML = '<div class="empty">Error: ' + e.message + '</div>'; return; }
+      try { data = shown = await api('/grocery/api/list'); }
+      catch (e) { data = shown; if (!data) { document.getElementById('list').replaceChildren(el('div', 'empty', sayError(e))); return; } }
       CATS = data.categories || []; fillCategories();
       renderSuggestions(data.suggestions);
 
-      const items = data.items || [];
+      // No signal in the shop: the list stays, with what was ticked ticked.
+      const items = (data.items || []).map(i => {
+        const w = Outbox.about('grocery', i.id);
+        return w && w.body.bought !== undefined ? { ...i, status: w.body.bought ? 'bought' : 'pending' } : i;
+      });
       const requested = items.filter(i => i.status === 'requested');
       const pending = items.filter(i => i.status === 'pending');
       const bought = items.filter(i => i.status === 'bought');
@@ -411,7 +427,7 @@
       // pending, grouped by category in store order
       const list = document.getElementById('list');
       list.innerHTML = '';
-      if (!pending.length) { list.appendChild(el('div', 'empty', 'The list is empty 🎉')); }
+      if (!pending.length) { list.appendChild(el('div', 'empty', {{ t('grocery.empty')|tojson }})); }
       else {
         CATS.forEach(c => {
           const group = pending.filter(i => i.category === c.key);
@@ -433,10 +449,12 @@
     }
 
     document.getElementById('clear-bought').addEventListener('click', async () => {
-      try { await api('/grocery/api/clear-bought', 'POST', {}); toast('Bought items cleared'); load(); }
-      catch (e) { toast(e.message); }
+      try { await api('/grocery/api/clear-bought', 'POST', {}); toast({{ t('grocery.cleared')|tojson }}); load(); }
+      catch (e) { toast(sayError(e)); }
     });
 
+    Outbox.mount();
+    Outbox.watch({ sent: i => { if (i.kind === 'grocery') load(); } });
     load();
   </script>
 </body>

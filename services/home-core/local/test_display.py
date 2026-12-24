@@ -208,11 +208,16 @@ check("a done chore, and one a month away, are not shown",
       "Hecha" not in titles and "Lejana" not in titles)
 check("nor one waiting for a parent's approval", "Por aprobar" not in titles, titles)
 late = {x["title"]: (x["when"], x["overdue"]) for x in A._display_reminders(today, now=at(22))}
-check("one whose hours are over today stays, as late", late["Regar plantas"] == ("Atrasada", True), late)
+check("one whose hours are over today stays, waiting for an answer", late["Regar plantas"] == ("¿Hecha?", True), late)
 check("  and one that runs past midnight is not late yet", late["Lavar los platos"] == ("Hoy 19:00", False), late)
 check("yesterday's copy of a daily chore is dropped when today's exists",
       sum(t == "Lavar los platos" for t in titles) == 1)
 check("each row says who", rem[0]["who"] == "Juana" and rem[0]["overdue"] is True, rem[0])
+c = A._tasks_conn()
+c.execute("UPDATE tasks SET times_due = 3 WHERE title = 'Sacar la basura'")
+c.close()
+check("one due several times is one row that says so",
+      [r["title"] for r in A._display_reminders(today, now=at(9))][0] == "Sacar la basura ×3")
 check("the text has no clock in it", rem[1]["when"] == "Hoy 08:30", rem[1])
 many = [{"title": f"L{i}", "overdue": True} for i in range(5)] + [{"title": f"P{i}", "overdue": False} for i in range(5)]
 pick = lambda x, n: [y["title"] for y in A._display_pick(x, n)]  # noqa: E731

@@ -19,9 +19,27 @@ answers in its place -- the fork's rule, and only that: a rescue is what tells
 a broken model from everything being down. When nothing rescues it, no window
 opens (an earlier version opened one after three failures in a row; in a
 mixed fleet that marked a model down in the file the fork's members read, on
-evidence the fork treats as "the gateway is down"). When every candidate is
-inside a window the windows are ignored for that request -- a slow answer
-beats none.
+evidence the fork treats as "the gateway is down"). When no candidate outside
+a window answers, the ones inside are asked after all -- a slow answer beats
+none.
+
+Two failures are about the *account*, not the model, and close the whole
+gateway at once, with no rescue needed as evidence (2026-12-24: the account
+ran out of credit at night, and each turn asked it for every model in turn):
+
+- **no credit** (``is_arrearage_response``: Anthropic's 400, a 402, Zen's
+  ``CreditsError``, Ollama cloud's usage limits), for ``CREDIT_OUT_S``;
+- **nobody there** (a refused connection), for ``UNREACHABLE_S``.
+
+Both are short, because trying again costs one refused call and the household
+gets its own model back that much sooner; both are shared like a model's
+window, under ``*credit`` and ``*down`` in the place of a model name. The
+first good answer from the account ends them.
+
+``retries`` keeps the walk short: while another candidate waits, one that
+fails gets a retry or two, not the whole ladder, so the first working rescue
+answers within about 5 s of the first failure. ``provider_status`` tells the
+portal, which tells the admins once.
 
 Detours (A11, fork ``_serving_route``): while the admin page lends a server's
 card to a benchmark it writes ``model-detours.json`` (``DetourStore``), and a
@@ -37,11 +55,20 @@ from typing import Any
 
 from loguru import logger
 
+from nanobot.household import provider_status
 from nanobot.household.outage_store import SHARED_DETOURS, SHARED_OUTAGES
-from nanobot.providers.base import LLMProvider, LLMResponse
+from nanobot.providers.base import RETRY_LIMIT, LLMProvider, LLMResponse
 from nanobot.providers.fallback_provider import FallbackProvider
 
 MODEL_OUTAGE_COOLDOWN_S = 3600.0
+# One request that ran out of time says less than a model that kept refusing.
+TIMEOUT_COOLDOWN_S = 300.0
+CREDIT_OUT_S = 900.0
+UNREACHABLE_S = 120.0
+# In a window's model slot: the whole gateway. No model is named like this.
+_CREDIT, _DOWN = "*credit", "*down"
+# Longest a candidate may ask us to wait while another one could answer.
+_PATIENCE_S = 2.0
 FAILURE_THRESHOLD = 3
 
 # gateway -> model -> monotonic deadline (this process); the shared store is
@@ -79,7 +106,74 @@ def _shared(gateway: str) -> bool:
     return bool(gateway) and not gateway.startswith(_NO_BASE)
 
 
+def account_out(gateway: str) -> tuple[str, float] | None:
+    """(``credit`` or ``down``, seconds left) while the whole gateway is out."""
+    for key in (_CREDIT, _DOWN):
+        local = _LOCAL.get(gateway, {}).get(key)
+        left = max(0.0, local - time.monotonic()) if local else 0.0
+        # Shared even for a provider with no base URL (Anthropic's own API):
+        # its name is the same one in every container of the house.
+        if left := left or SHARED_OUTAGES.remaining(gateway, key):
+            return key[1:], left
+    return None
+
+
+def close_account(gateway: str, kind: str) -> None:
+    seconds = CREDIT_OUT_S if kind == "credit" else UNREACHABLE_S
+    _LOCAL.setdefault(gateway, {})[f"*{kind}"] = time.monotonic() + seconds
+    SHARED_OUTAGES.mark(gateway, f"*{kind}", time.time() + seconds)
+    logger.warning("outage: every model at {} skipped for {:.0f} s ({})", gateway, seconds, kind)
+
+
+def reopen_account(gateway: str) -> None:
+    for key in (_CREDIT, _DOWN):
+        _LOCAL.get(gateway, {}).pop(key, None)
+        if SHARED_OUTAGES.remaining(gateway, key):
+            SHARED_OUTAGES.mark(gateway, key, 0)   # already past: pruned as it is written
+
+
+def account_failure(response: LLMResponse) -> str | None:
+    """``credit`` or ``down`` when the answer is about the account, not the model."""
+    if response.finish_reason != "error":
+        return None
+    if LLMProvider.is_arrearage_response(response):
+        return "credit"
+    # A stream that broke off is a server that was there.
+    if (response.error_kind == "connection" and response.error_status_code is None
+            and "stream ended" not in (response.content or "")):
+        return "down"
+    return None
+
+
+def retries(response: LLMResponse, *, first: bool, more: bool) -> int:
+    """How often a failed candidate is asked again. ``more``: another follows.
+
+    The last one keeps upstream's ladder, except for a refused connection."""
+    if account_failure(response) == "down":
+        return 1 if first or not more else 0
+    if not more:
+        return len(LLMProvider._CHAT_RETRY_DELAYS)
+    wait = LLMProvider._extract_retry_after_from_response(response) or 0.0
+    if response.error_kind == "timeout" or wait > _PATIENCE_S:
+        return 0
+    return 2 if first else 1
+
+
+def _window_s(response: LLMResponse) -> float:
+    """How long a rescued model is skipped: as long as it said, when it said."""
+    if wait := LLMProvider._extract_retry_after_from_response(response):
+        return min(max(wait, 1.0), MODEL_OUTAGE_COOLDOWN_S)
+    return TIMEOUT_COOLDOWN_S if response.error_kind == "timeout" else MODEL_OUTAGE_COOLDOWN_S
+
+
 def remaining(gateway: str, model: str) -> float:
+    """Seconds *model* is skipped for: its own window, or the account's."""
+    if out := account_out(gateway):
+        return max(out[1], _model_remaining(gateway, model))
+    return _model_remaining(gateway, model)
+
+
+def _model_remaining(gateway: str, model: str) -> float:
     key = model_key(model)
     local = _LOCAL.get(gateway, {}).get(key)
     left = max(0.0, local - time.monotonic()) if local else 0.0
@@ -155,7 +249,12 @@ MODEL_SPECIFIC_ERROR_MARKERS = (
 )
 
 
-def _skipped(model: str, left: float) -> LLMResponse:
+def _skipped(model: str, left: float, account: str | None = None) -> LLMResponse:
+    if account == "credit":   # what the person reads, and never worth a retry
+        return LLMResponse(
+            content=f"Model '{model}' is on an account that is out of credits ({left:.0f} s left)",
+            finish_reason="error", error_code="insufficient_credits", error_should_retry=False,
+        )
     return LLMResponse(
         content=f"Model '{model}' is inside a shared outage window ({left:.0f} s left)",
         finish_reason="error", error_kind="timeout", error_status_code=503,
@@ -209,8 +308,32 @@ class HouseholdFallbackProvider(FallbackProvider):
             cache[key] = self._provider_factory(ModelPresetConfig(model=detour["model"], provider=name))
         return cache[key]
 
+    @staticmethod
+    def _account_failed(state: dict[str, Any], gateway: str, provider: LLMProvider,
+                        response: LLMResponse) -> str | None:
+        kind = account_failure(response)
+        if kind:
+            state["out"][gateway] = kind
+            close_account(gateway, kind)
+            provider_status.failed(provider, kind)
+        return kind
+
+    async def _run_with_retry(self, call, kw, **options):
+        """The *whole chain* again, for a turn that retries persistently: twice
+        more, or once when the last candidate refused the connection. Upstream
+        asks for ten identical errors, and each pass here already walked every
+        candidate -- a turn made 180 calls to dead accounts (2026-12-24)."""
+        token = RETRY_LIMIT.set(lambda failed: 1 if account_failure(failed) else 2)
+        try:
+            return await super()._run_with_retry(call, kw, **options)
+        finally:
+            RETRY_LIMIT.reset(token)
+
     async def _try_candidates(self, call, kwargs, has_streamed, on_stream_recover, on_fallback_attempt):
-        state: dict[str, Any] = {"bypass": False, "skipped": 0, "called": 0, "failed": []}
+        # `seen`: candidates this walk has reached; `out`: gateways this request
+        # found out of credit or unreachable, which even a bypass leaves alone.
+        state: dict[str, Any] = {"bypass": False, "skipped": 0, "seen": 0,
+                                 "failed": [], "out": {}, "answers": {}}
 
         async def windowed(provider: LLMProvider, call_kwargs: dict[str, Any]) -> LLMResponse:
             gw = gateway_of(provider)
@@ -220,38 +343,54 @@ class HouseholdFallbackProvider(FallbackProvider):
                 provider = self._detoured(provider, detour)
                 call_kwargs = {**call_kwargs, "model": detour["model"]}
                 gw, model = gateway_of(provider), detour["model"]
+            state["seen"] += 1
+            first, more = state["seen"] == 1, state["seen"] <= len(self._fallback_presets)
             left = 0.0 if state["bypass"] else remaining(gw, model)
-            if left:
+            if left or gw in state["out"]:
                 state["skipped"] += 1
-                return _skipped(model, left)
-            state["called"] += 1
+                account = state["out"].get(gw) or (account_out(gw) or (None,))[0]
+                return _skipped(model, left, account)
+            if (gw, model) in state["answers"]:     # the second walk: asked already
+                return state["answers"][gw, model]
+            token = RETRY_LIMIT.set(lambda failed: retries(failed, first=first, more=more))
             try:
                 response = await call(provider, call_kwargs)
             except Exception as exc:
                 if not isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                    record(gw, model, LLMProvider._error_response_from_exception(exc))
+                    failure = LLMProvider._error_response_from_exception(exc)
+                    record(gw, model, failure)
+                    self._account_failed(state, gw, provider, failure)
                 raise
+            finally:
+                RETRY_LIMIT.reset(token)
             record(gw, model, response)
-            if outage_shaped(response):
-                state["failed"].append((gw, model))
+            if self._account_failed(state, gw, provider, response):
+                pass                            # the account's window covers the model
+            elif outage_shaped(response):
+                state["failed"].append((gw, model, _window_s(response)))
+                provider_status.failed(provider, "down")
             elif response.finish_reason != "error":
+                reopen_account(gw)
+                provider_status.answered(provider)
                 # Rescued: another candidate answered in the failed ones' place,
                 # which is what tells "this model is broken" from "everything
                 # is down" (fork `_mark_model_down`, called once the fallback
                 # has answered). Their windows open now, not after two more
                 # slow turns: each failed call already ran the retry ladder.
-                for down_gw, down_model in state["failed"]:
+                for down_gw, down_model, seconds in state["failed"]:
                     if (down_gw, model_key(down_model)) != (gw, model_key(model)) \
                             and not remaining(down_gw, down_model):
-                        mark_down(down_gw, down_model)
+                        mark_down(down_gw, down_model, seconds)
                 state["failed"].clear()
+            state["answers"][gw, model] = response
             return response
 
         response = await super()._try_candidates(windowed, kwargs, has_streamed, on_stream_recover,
                                                  on_fallback_attempt)
-        if state["called"] == 0 and state["skipped"] and (has_streamed is None or not has_streamed[0]):
-            logger.warning("outage: every candidate is inside a window; trying them anyway")
-            state["bypass"] = True
+        if (response.finish_reason == "error" and state["skipped"]
+                and (has_streamed is None or not has_streamed[0])):
+            logger.warning("outage: nothing answered; trying the candidates inside a window anyway")
+            state["bypass"], state["seen"] = True, 0
             self._primary_tripped_at = None
             response = await super()._try_candidates(windowed, kwargs, has_streamed, on_stream_recover,
                                                      on_fallback_attempt)
@@ -277,4 +416,5 @@ def serving_label(provider: Any, model: str) -> str:
     return model
 
 
-__all__ = ["HouseholdFallbackProvider", "gateway_of", "model_key", "serving_label", "MODEL_OUTAGE_COOLDOWN_S", "mark_down", "record", "remaining"]
+__all__ = ["HouseholdFallbackProvider", "gateway_of", "model_key", "serving_label", "MODEL_OUTAGE_COOLDOWN_S", "mark_down", "record", "remaining",
+           "account_out", "close_account", "reopen_account", "retries"]

@@ -118,6 +118,26 @@ object AppLog {
         scheduleFlush(ctx)
     }
 
+    @Volatile private var catching = false
+
+    /** Write down why the app died, for the next start to send. Android still ends it as it would. */
+    fun catchCrashes(context: Context) {
+        if (catching) return
+        catching = true
+        val ctx = context.applicationContext
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching {
+                val at = e.stackTrace.filter { it.className.startsWith("com.chat.app") }.take(4)
+                    .joinToString(" < ") { "${it.fileName}:${it.lineNumber}" }
+                val line = formatLine("Crash", "${t.name} at $at", e)
+                file(ctx).appendText(line)
+                pendingFile(ctx).appendText(line)
+            }
+            before?.uncaughtException(t, e)
+        }
+    }
+
     /** Push anything still pending now — worth calling when the app comes to the
      *  foreground, which is the moment a phone that was offline gets a network
      *  back and a session cookie that is certainly fresh. */

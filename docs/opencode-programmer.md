@@ -214,7 +214,10 @@ fits), and for a fix request the command that shows its worktree
 (`_opencode_handover`). When Go is back it returns to its own session and is
 handed what the local model did. One conversation, one worktree; only the
 model's working memory is two. `seen` in the session store records when each
-engine last took part, per conversation and not per day.
+engine last took part, per conversation and not per day: when it was told
+something, and (`:reply`) when its own answer was filed. Until 2026-12-24 only
+the first was kept, so an engine's own answer read as somebody else's work and
+every follow-up opened with the handover.
 
 The model must fit the card whole. `ornith:9b` (Ollama library; a 9B trained
 for agentic coding, 5.6 GB) was chosen on 2026-09-30 and measured on one 3060:
@@ -443,12 +446,28 @@ beside the template's kwargs rather than inside them, and the model reasons
 anyway.
 
 **The fence.** omp has no permission system and runs every call it is given.
-`deploy/host/omp/guard.ts` is an omp extension whose `tool_call` handler refuses
-what opencode's `permission` block refuses. It reads the same list from
-`guard.json`, rendered from `PROGRAMMER_BASH_RULES` and opencode's
-`external_directory` allow list, so the two harnesses cannot drift apart. It
-checks paths in shell commands as well as the file tools' own. Measured: refused
-`read /etc/hostname`, the model ran `cat /etc/hostname` next.
+`deploy/host/omp/guard.ts` is an omp extension whose `tool_call` handler judges
+every call first. Its lists come from one place, `PROGRAMMER_SHELL` in
+`deploy/deploy.py`: the deployer writes them into `guard.json` as they are, and
+renders opencode's `permission.bash` globs from the same lists. opencode's globs
+match text, so they are coarser and refuse more (`git -C`, `git merge-base`).
+
+The guard reads a shell command the way the shell does -- quotes, `$( )`,
+heredocs, pipes, `sh -c`, `xargs`, variables set on the same line -- and judges
+the arguments that are files. Until 2026-12-24 it treated any `/text` as a host
+path: 47 of 69 refusals in one member's records were wrong (a `sed` pattern, a
+URL, a path inside `docker exec`), while `docker restart` and `sudo` passed.
+
+| | |
+|---|---|
+| Passes | the checkout, `/tmp`, the self-improvement folder, system programs and headers, serial ports (`/dev/ttyUSB*`, `/dev/ttyACM*`), git that reads in any spelling, `git fetch` without a refspec, `docker ps`/`logs`, reading a service's own code inside its container, a throwaway `docker run --rm` on the checkout |
+| Refused | everything else on the disk, other members' containers, the paths a container mounts from the household's state, printing credentials, `bench/cases.json`; git that writes a commit, moves a ref or sends; `docker`/`systemctl` verbs that change what is running, `sudo`, `ssh`, `./home-stack deploy` and `deploy.py`; stopping a process the conversation did not start; anything it cannot read |
+
+It is a fence and not a sandbox: a program the model writes and runs can still
+open what the account can open. The guard reads the code on a command line and a
+short script on disk for the obvious cases, and no more. It also covers omp's
+`edit` tool, whose default format names its file in an `@@:open` line; the old
+guard knew only one of the formats, so most edits were not checked at all.
 
 omp also **carries on without an extension it could not load**. A guard path
 with an unexpanded `~` failed to load, and the turn that followed read
@@ -459,6 +478,68 @@ with an unexpanded `~` failed to load, and the turn that followed read
 
 The same run, unfenced, `pip install --break-system-packages`-ed pytest into
 the account. Both harnesses now refuse that flag.
+
+**What omp can use** (2026-12-24): `read`, `bash`, `edit`, `write`, `grep`,
+`glob`, `todo`, `lsp`, the household's tools, and `web_search` while
+`home-search` is on.
+
+- **Search is the house's own SearXNG or nothing.** omp's chain is eleven
+  services, most of them somebody else's; the deployer replaces it with
+  `web/searxng` and an empty fallback list. With `home-search` off there is no
+  search tool at all, and the Programmer can still open an address it is given.
+  `providers.webKeyless` is off either way, so opening a page does not go
+  through a reader service. Checked against omp 19.8.6 with the SearXNG
+  stopped: the search fails and nothing else is asked.
+- **It starts in the project's folder.** The portal names the conversation's
+  project and omp-serve starts omp there, so the project's `AGENTS.md` or
+  `CLAUDE.md` is in its context without being asked for. A project not checked
+  out yet starts in the checkouts' folder and moves on the next message.
+- **A repository's own omp settings do not count.** MCP servers, language-server
+  commands and extensions in a checkout are commands omp would run without the
+  guard seeing them. They are switched off, and `config.yml` is passed again as
+  `--config`, which wins over the project's `.omp/config.yml`.
+- **`lsp` needs a language server on the machine**, on the account's `PATH`:
+  `clangd` for C++ (with a `compile_commands.json` in the project's folder),
+  `rust-analyzer`, `pyright`. Without one the tool answers that there is none.
+- **No sub-agents.** omp has them (`task`). What the Programmer's cloud model
+  spends is not recorded in the portal's usage table, so the monthly limits do
+  not see it, and several agents at once would multiply a bill nobody is
+  counting. Recording it comes first.
+
+**Photos and a second message** (2026-12-24). A photo goes to the cloud model as
+a photo. The local model cannot see, so it is told that there is one, and nothing
+else in the house or outside describes it (`images.describeForTextModels` is
+off). A message sent while omp works goes into that turn and is read before its
+next step (`POST /v1/steer`); it is filed in the conversation where it was said.
+It waits in the queue, as before, when the turn is on opencode or just over, when
+something is already waiting, when it carries a document, or when it asks for the
+cloud model. Two things follow from how omp does this:
+
+- omp puts the command it is running in the background to read the message, and
+  comes back to it when it ends. The turn is over only then, so omp-serve waits
+  for that and not for the first `prompt_result`.
+- Stop also takes back what omp has not read yet; left there, it would start
+  another turn by itself.
+
+**What the screen keeps** (2026-12-24). A turn's steps stay in the conversation:
+one line above the answer, opened by a tap, and under it a card with the files
+that changed. A step opens to its response, an edit to its diff, and a running
+command shows its last lines as it writes them. omp's `todo` list is drawn as the
+plan card.
+
+- The reply's history entry has a summary only: how many steps, how long, which
+  files, how many lines. The steps, responses and diffs are in
+  `history/<login>/<the Programmer's folder>/work/<turn>.json`, read when they
+  are opened (`GET /chat/work/<turn>`, the caller's own only). The last 400 turns
+  are kept for each member, up to a million characters each; past that a step
+  keeps its line and loses its text. They are command output and source code, so
+  treat them as the conversation itself; they are in its backup.
+- The card lists what `edit` and `write` changed. A file changed by a command
+  (`sed -i`, a formatter, `git checkout`) is not on it, and neither are the
+  edits of a turn on opencode, which gives no diff here.
+- omp-serve passes a command's output on once a second at most, and the portal
+  less often the longer it runs, so that a long build does not use up the turn's
+  events (`TURN_MAX_EVENTS`).
 
 ### Thinking on omp
 
@@ -513,6 +594,22 @@ and only the household's additions are ours.
 file added to a running server does not appear in `/agent`, and an edited
 prompt still serves the old text. So the deploy restarts `opencode-serve` after
 writing — without that, the change looks applied and is not.
+
+**Somebody who writes code gets a different voice** (2026-12-24). The file
+assumes a person who does not read diffs, which is right for most of a household
+and wrong for a professional. `members[].codes` ("This person writes code" on
+their admin page) replaces four of its sections with those of
+`deploy/host/opencode/alfred-programmer.codes.md` (`programmer_persona`): terse,
+paths and diffs shown, a clear request acted on without asking, a question only
+before publishing, deploying or deleting. Git, security and the household's
+rules are the same text for both. The portal learns who they are from
+`PROGRAMMER_CODERS`, swaps the block that asks for buttons after every job, and
+does not add buttons of its own. Changing it takes a deploy of `alfred-mcp`
+(which writes the instructions and restarts that member's omp) and `home-core`.
+
+Neither harness is sent the older file: the portal puts it in every Programmer
+message in case nanobot answers, and takes it out again when omp or opencode
+does (`_without_persona`), because it names tools they do not have.
 
 The persona is a second file, not a rewrite of
 `services/home-core/local/personas/programmer.md`. That one is still live: it

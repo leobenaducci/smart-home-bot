@@ -174,8 +174,8 @@ _, mine = call('GET', '/tasks/api/list', TOMI)
 lav = [t for t in mine['tasks'] if t['title'] == 'Lavar'][0]
 check("Tomi's row says it waits for Mora",
       lav['status'] == 'review' and lav['partners'][0]['waiting'], lav)
-# Backdated rather than swept in the future: the auto-excuse window is as long
-# as the auto-approve one, so moving the clock would excuse Mora's row too.
+# Backdated rather than swept in the future: moving the clock would run out
+# Mora's time too, and release it.
 _c = A._tasks_conn()
 _c.execute('UPDATE tasks SET completed_at = ? WHERE id = ?',
            (int(NOW.timestamp()) - (A.TASKS_AUTO_APPROVE_DAYS + 1) * 86400, r[TOMI][0]))
@@ -206,15 +206,15 @@ code, body = call('POST', '/tasks/api/templates', PARENT, {
 r2 = rows('Recoger')
 call('POST', '/tasks/api/complete', MORA, {'task_id': r2[MORA][0]})
 check("Mora's part is held", ('Recoger', MORA) not in queue(), queue())
-# Days later Tomi's row is overdue past the auto-excuse window: he is excused
-# and charged, and Mora's part is free to be approved.
-far = NOW + timedelta(days=max(A.TASKS_AUTO_EXCUSE_DAYS, A.TASKS_AUTO_APPROVE_DAYS) + 1)
+# Tomi's time runs out: his row waits for his answer, and Mora's part is free
+# to be approved.
+far = NOW + timedelta(days=A.TASKS_AUTO_APPROVE_DAYS + 1)
 m_before, t_before = balance(MORA), balance(TOMI)
 to_admins.clear()
-sweep(far)          # excuses Tomi
+sweep(far)
 st = rows('Recoger')
-check("Tomi is excused", st[TOMI][1] == 'excused', st)
-check("and charged", balance(TOMI) < t_before, (t_before, balance(TOMI)))
+check("Tomi's part still waits for his answer", st[TOMI][1] == 'pending', st)
+check("and cost him nothing", balance(TOMI) == t_before, (t_before, balance(TOMI)))
 check("the parents are told Mora's part is there to review",
       any('Mora' in m and 'Tomi' in m and 'Recoger' in m for m in to_admins), to_admins)
 check("it is in the review queue", ('Recoger', MORA) in queue(), queue())

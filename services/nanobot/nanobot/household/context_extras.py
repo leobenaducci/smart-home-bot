@@ -40,6 +40,11 @@ TURN_RECENT: contextvars.ContextVar[str] = contextvars.ContextVar("household_rec
 # steps"), in front of this turn's message only, never persisted.
 TURN_NOTE: contextvars.ContextVar[str] = contextvars.ContextVar("household_turn_note", default="")
 
+# A turn driven by somebody else's WhatsApp message: the prompt is built without
+# the owner's memory, profile and family. The frame tells Alfred not to share
+# them (the household's first rule there); this way he does not have them.
+TURN_STRANGER: contextvars.ContextVar[bool] = contextvars.ContextVar("household_turn_stranger", default=False)
+
 
 def take_standing(session: Any, content: Any) -> tuple[Any, str]:
     """(content to persist and route, standing text for the system prompt)."""
@@ -94,6 +99,8 @@ def install(loop: Any) -> None:
     build_current_message = context.build_current_message
 
     def system_prompt(*args: Any, **kwargs: Any) -> str:
+        if TURN_STRANGER.get():
+            kwargs["include_memory"] = False
         prompt = build_system_prompt(*args, **kwargs)
         standing = TURN_STANDING.get()
         return f"{prompt}\n\n{standing}" if standing else prompt
@@ -113,5 +120,5 @@ def install(loop: Any) -> None:
     context.build_current_message = current_message
 
 
-__all__ = ["STANDING_KEY", "TURN_NOTE", "TURN_RECENT", "TURN_STANDING", "install", "limit_history",
+__all__ = ["STANDING_KEY", "TURN_NOTE", "TURN_RECENT", "TURN_STANDING", "TURN_STRANGER", "install", "limit_history",
            "recent_history", "take_standing"]

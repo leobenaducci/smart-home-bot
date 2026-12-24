@@ -148,7 +148,7 @@ class AlfredWidget : AppWidgetProvider() {
                 val item = items.getOrNull(i)
                 views.setViewVisibility(row, if (item == null) View.GONE else View.VISIBLE)
                 if (item != null) {
-                    views.setTextViewText(whenId, label(item, now))
+                    views.setTextViewText(whenId, label(ctx, item, now))
                     views.setTextViewText(whatId, what(item))
                     views.setOnClickPendingIntent(row, open(ctx, 20 + i, target(ctx, item)))
                 }
@@ -169,18 +169,19 @@ class AlfredWidget : AppWidgetProvider() {
         }
 
         /** The left column: when, or what kind of thing it is when it has no time. */
-        private fun label(item: JSONObject, now: Long): String {
+        private fun label(ctx: Context, item: JSONObject, now: Long): String {
             val at = item.optLong("at_ms")
             val kind = item.optString("kind")
             if (at == 0L) return when {
                 kind == "grocery" -> "🛒"
                 kind == "announce" -> "📢"
-                item.optBoolean("overdue") -> "atrasada"
-                else -> "hoy"
+                item.optBoolean("waiting") -> ctx.getString(R.string.unconfirmed)
+                item.optBoolean("overdue") -> ctx.getString(R.string.late)
+                else -> ctx.getString(R.string.today)
             }
             val allDay = (kind == "announce" || kind == "event") && item.optBoolean("all_day")
-            if (kind == "event" && !allDay && at <= now) return "ahora"
-            val text = if (allDay) dayText(at, now) else whenText(at, now)
+            if (kind == "event" && !allDay && at <= now) return ctx.getString(R.string.now)
+            val text = if (allDay) dayText(ctx, at, now) else whenText(ctx, at, now)
             return text + if (item.optBoolean("recurring")) " ↻" else ""
         }
 
@@ -211,30 +212,30 @@ class AlfredWidget : AppWidgetProvider() {
         }
 
         /** "hoy", "mañana", "sáb" this week, "14/12" further on. */
-        private fun dayText(ms: Long, now: Long): String {
-            val es = Locale("es")
+        private fun dayText(ctx: Context, ms: Long, now: Long): String {
+            val words = Locale.getDefault()
             val days = dayNumber(Calendar.getInstance().apply { timeInMillis = ms }) -
                 dayNumber(Calendar.getInstance().apply { timeInMillis = now })
             return when (days) {
-                0 -> "hoy"
-                1 -> "mañana"
-                in 2..6 -> SimpleDateFormat("EEE", es).format(Date(ms)).trimEnd('.')
-                else -> SimpleDateFormat("d/M", es).format(Date(ms))
+                0 -> ctx.getString(R.string.today)
+                1 -> ctx.getString(R.string.tomorrow)
+                in 2..6 -> SimpleDateFormat("EEE", words).format(Date(ms)).trimEnd('.')
+                else -> SimpleDateFormat("d/M", words).format(Date(ms))
             }
         }
 
         /** "16:00" today, "mañana 9:30", "vie 12/12 16:00" further on. */
-        private fun whenText(ms: Long, now: Long): String {
-            val es = Locale("es")
+        private fun whenText(ctx: Context, ms: Long, now: Long): String {
+            val words = Locale.getDefault()
             val at = Calendar.getInstance().apply { timeInMillis = ms }
             val today = Calendar.getInstance().apply { timeInMillis = now }
             val days = dayNumber(at) - dayNumber(today)
-            val time = SimpleDateFormat("H:mm", es).format(Date(ms))
+            val time = SimpleDateFormat("H:mm", words).format(Date(ms))
             return when (days) {
                 0 -> time
-                1 -> "mañana $time"
-                in 2..6 -> SimpleDateFormat("EEE", es).format(Date(ms)).trimEnd('.') + " $time"
-                else -> SimpleDateFormat("d/M", es).format(Date(ms)) + " $time"
+                1 -> ctx.getString(R.string.tomorrow) + " $time"
+                in 2..6 -> SimpleDateFormat("EEE", words).format(Date(ms)).trimEnd('.') + " $time"
+                else -> SimpleDateFormat("d/M", words).format(Date(ms)) + " $time"
             }
         }
 

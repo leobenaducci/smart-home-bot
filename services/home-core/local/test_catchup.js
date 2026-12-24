@@ -16,7 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const HTML = fs.readFileSync(path.join(__dirname, 'templates', 'chat.html'), 'utf8');
+const HTML = require('./chat_source.js').html();
 
 /* The function's own source, brace-matched from its declaration. Taking it by
    text is the point: a paraphrase here would pass forever while the page broke. */
@@ -45,7 +45,7 @@ const SOURCE = [
   lift('function persistMsg(role, text, conv, day)'),
   lift('function conversationActiveAt(entry)'),
   lift('function launchStaysWarm(entry)'),
-  lift('function startNewChat()'),
+  lift('function startNewChat(project)'),
   lift('async function catchUp()'),
 ].join('\n\n');
 
@@ -88,6 +88,8 @@ function runIn(dayMsgs, state, code) {
     hooks: {},
   }, state);
   page.spaceQ = () => '';
+  page.releaseView = page.markFixConversation = page.paintProject = page.queueSchedule = () => {};
+  page.newProject = null; page.activeProject = () => null; page.convProject = null;
   page.paintMessages = () => { page.painted++; };
   page.renderSidebar = () => { page.sidebarRendered++; };
   page.connectEvents = () => { page.reconnected++; };
@@ -411,7 +413,9 @@ const DAY = FIRST.concat(SECOND);
                   "persistMsg('user', 'hola')");
   check('writing into a new chat ends its fresh state', p.freshChat === false, p.freshChat);
   check('and the message names that conversation',
-        p.posted[0].conv === T0 && p.posted[0].date === TODAY, p.posted[0]);
+        p.allMsgs[0].conv === T0, p.allMsgs[0]);
+  check('and is filed by the request that asks it, not by a second one',
+        p.posted.length === 0, p.posted);
   check('and it appears in the view', p.allMsgs.length === 1, p.allMsgs);
 
   /* "+ Nuevo" pressed while the previous answer was still streaming: the view

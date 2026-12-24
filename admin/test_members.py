@@ -554,8 +554,9 @@ if _D is not None:
     check("  and the deployer asks compose to start it",
           "whatsapp-user1" in _CM.profiles(A.load_config()),
           "a bridge nothing starts is a bridge that is not there")
-post("/members/user1", display_name="Renamed", locale="es", active="on")
+post("/members/user1", display_name="Renamed", locale="es", active="on", codes="on")
 check("unchecked takes it away", member("user1").get("whatsapp") is False)
+check("\"this person writes code\" is stored the same way", member("user1").get("codes") is True)
 if _D is not None:
     check("  and the bridge with it",
           "whatsapp-bridge-user1:" not in _CM.render(A.load_config()))
@@ -1633,6 +1634,21 @@ _got["answer"] = {"ok": False, "error": "no"}
 check("a refusal is reported, not raised", A.sync_share_account(_scfg, "user1", _PW) == "failed")
 check("no accounts_url, no call", A.sync_share_account(_pcfg, "user1", _PW) == "off")
 _srv.shutdown()
+
+print("\nthe code for a new phone")
+# The proxy looks for the phone under the name typed at sign-in, so a code
+# minted for the member id enrolled a phone that could then never get in.
+_minted = []
+_mint, A.issue_phone_code = A.issue_phone_code, lambda cfg, login: (_minted.append(login) or "123456", "")
+_lookup, A.login_of = A.login_of, lambda mid: {"username": "999000111", "member": mid}
+_page = post("/members/user1", action="phone_code").get_data(as_text=True)
+check("it is for the name they sign in with", _minted == ["999000111"] and "123456" in _page, _minted)
+A.login_of = lambda mid: None
+_minted.clear()
+_page = post("/members/user1", action="phone_code").get_data(as_text=True)
+check("without a login: none, and the page says why", _minted == [] and "123456" not in _page
+      and "no portal login yet, and the phone" in _page)
+A.issue_phone_code, A.login_of = _mint, _lookup
 
 print()
 if failures:

@@ -23,7 +23,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const HTML = fs.readFileSync(path.join(__dirname, 'templates', 'chat.html'), 'utf8');
+const HTML = require('./chat_source.js').html();
 
 function lift(signature) {
   const at = HTML.indexOf(signature);
@@ -42,7 +42,7 @@ function lift(signature) {
 const SOURCE = [
   lift('function splitConversations(msgs)'),
   lift('function mainConversations(convs)'),
-  lift('function startNewChat()'),
+  lift('function startNewChat(project)'),
   lift('async function backToCurrentChat(force)'),
 ].join('\n\n');
 
@@ -62,6 +62,8 @@ function runIn(dayMsgs, state) {
     painted: 0, reconnected: 0, sidebarRendered: 0, fetched: [], offline: false,
   }, state);
   page.spaceQ = () => '';
+  page.releaseView = page.markFixConversation = page.paintProject = page.queueSchedule = () => {};
+  page.newProject = null; page.activeProject = () => null; page.convProject = null;
   page.paintMessages = () => { page.painted++; };
   page.renderSidebar = () => { page.sidebarRendered++; };
   page.connectEvents = () => { page.reconnected++; };

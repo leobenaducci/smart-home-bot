@@ -283,14 +283,74 @@ async def healthz():
 
 
 # ---------------------------------------------------------------------------
+# What this proxy says itself
+# ---------------------------------------------------------------------------
+# Two pages and a handful of errors; everything else is the portal's. They come
+# from the household's catalogue (`proxy.*` in i18n/, staged beside this file by
+# the deployer) in the household's language: nobody has signed in yet, so there
+# is no person to ask. These are the English ones, kept here as well because a
+# proxy deployed by hand has no catalogue, and a sign-in page of key names is
+# the one page nobody could get past. test_proxy_routes.py compares the two.
+_TEXT = {
+    "tab": "Sign in",
+    "login_sub": "Sign in with your user name and your password.",
+    "user": "User name",
+    "user_ph": "your user name",
+    "pw": "Password",
+    "enter": "Sign in",
+    "code": "Activation code",
+    "code_ph": "6-digit code",
+    "activate": "Activate this phone",
+    "code_bad": "That code is not right or it is too old. Ask at home for a new one.",
+    "net": "There is no connection. Check the internet on your phone and try again.",
+    "wrong": "The user name or the password is not right. Try again.",
+    "device": "This phone is not activated yet. Ask at home for an activation code.",
+    "signed_out": "Your session ended. Sign in again.",
+    "missing": "That is not here.",
+    "away_tab": "No connection to the house",
+    "away_h": "I can’t reach the house",
+    "away_1": "Nothing you wrote has been lost. The computer at home is not answering right now.",
+    "away_2": "It is usually a moment: it is restarting or updating.",
+    "retry": "Try again",
+    "checking": "Checking…",
+    "still": "It still does not answer.",
+    "away_json": "I can’t reach the house right now. Trying again…",
+}
+LOCALE = os.environ.get("HOME_STACK_DEFAULT_LOCALE", "") or "en"
+
+
+def _load_texts(locale: str) -> dict:
+    texts = dict(_TEXT)
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n", f"{locale}.json")
+        with open(path, encoding="utf-8") as f:
+            catalogue = json.load(f)
+        texts.update({k: catalogue[f"proxy.{k}"] for k in _TEXT if catalogue.get(f"proxy.{k}")})
+    except (OSError, ValueError):
+        logger.info("no catalogue for %s: the sign-in page is in English", locale)
+    return texts
+
+
+_texts = _load_texts(LOCALE)
+
+
+def _page(source: str) -> str:
+    """*source* with `[[key]]` replaced by its text, and `[[js:key]]` by the
+    same as a JavaScript string."""
+    source = source.replace("[[lang]]", html.escape(LOCALE))
+    source = re.sub(r"\[\[js:(\w+)\]\]", lambda m: json.dumps(_texts[m.group(1)]).replace("<", "\\u003c"), source)
+    return re.sub(r"\[\[(\w+)\]\]", lambda m: html.escape(_texts[m.group(1)]), source)
+
+
+# ---------------------------------------------------------------------------
 # Login / logout
 # ---------------------------------------------------------------------------
-LOGIN_HTML = """<!DOCTYPE html>
-<html lang="en">
+LOGIN_HTML = _page("""<!DOCTYPE html>
+<html lang="[[lang]]">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ingresar — Alfred</title>
+  <title>[[tab]] — Alfred</title>
   <style>
     *, *::before, *::after {{ box-sizing: border-box; margin: 0; padding: 0; }}
     body {{
@@ -304,7 +364,7 @@ LOGIN_HTML = """<!DOCTYPE html>
       box-shadow: 0 8px 40px rgba(92,61,46,.18), 0 2px 8px rgba(92,61,46,.10);
     }}
     h1 {{ font-family: Georgia,serif; font-size: 1.6rem; color: #5C3D2E; margin-bottom: 6px; }}
-    .sub {{ font-size: .88rem; color: #9E7A5A; margin-bottom: 32px; }}
+    .sub {{ font-size: .95rem; color: #6E4A2E; margin-bottom: 32px; }}
     label {{ display: block; font-size: .82rem; font-weight: 600; color: #7A5030; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 6px; }}
     input {{
       display: block; width: 100%; padding: 11px 14px;
@@ -314,7 +374,7 @@ LOGIN_HTML = """<!DOCTYPE html>
     input:focus {{ border-color: #D4845A; background: #fff; }}
     .btn {{
       width: 100%; padding: 13px; border: none; border-radius: 999px;
-      background: linear-gradient(135deg,#D4845A,#B8622E); color: #fff;
+      background: linear-gradient(135deg,#B8622E,#9A4E22); color: #fff;
       font-size: 1rem; font-weight: 600; cursor: pointer; letter-spacing: .03em;
       box-shadow: 0 4px 16px rgba(180,98,46,.30); transition: transform .15s, box-shadow .15s; margin-top: 6px;
     }}
@@ -326,28 +386,28 @@ LOGIN_HTML = """<!DOCTYPE html>
 <body>
   <div class="card">
     <h1>🤵 Alfred</h1>
-    <p class="sub">Enter your credentials to continue</p>
+    <p class="sub">[[login_sub]]</p>
     <form id="login-form" method="POST" action="/login" novalidate>
-      <label for="username">Username</label>
+      <label for="username">[[user]]</label>
       <input id="username" name="username" type="text" autocomplete="username"
-             inputmode="text" placeholder="your username" value="{username}" required autofocus>
-      <label for="password">Password</label>
+             inputmode="text" placeholder="[[user_ph]]" value="{username}" required autofocus>
+      <label for="password">[[pw]]</label>
       <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" required>
       <input id="challenge-field" type="hidden" name="challenge" value="">
       <input id="signature-field" type="hidden" name="signature" value="">
-      <button class="btn" type="submit">Sign in</button>
+      <button class="btn" type="submit">[[enter]]</button>
       {error}
     </form>
     <form id="enroll-form" novalidate style="display:none">
-      <label for="code">Activation code</label>
-      <input id="code" name="code" type="text" inputmode="numeric" placeholder="6-digit code" required autofocus>
-      <button class="btn" type="submit">Activate device</button>
+      <label for="code">[[code]]</label>
+      <input id="code" name="code" type="text" inputmode="numeric" placeholder="[[code_ph]]" required autofocus>
+      <button class="btn" type="submit">[[activate]]</button>
       <div id="enroll-error" class="error" style="display:none"></div>
     </form>
   </div>
   {script}
 </body>
-</html>"""
+</html>""")
 
 # Runs only inside the Android app's WebView (window.AndroidDeviceKey only
 # exists there - see MainActivity.kt's DeviceKeyBridge). A plain browser has no
@@ -357,7 +417,7 @@ LOGIN_HTML = """<!DOCTYPE html>
 # (manage_devices.py) - this script just redeems one the admin already gave
 # the family member out-of-band, handling the public-key exchange
 # automatically so the human only ever has to type the code.
-LOGIN_SCRIPT = """<script>
+LOGIN_SCRIPT = _page("""<script>
 (function() {
   var bridge = window.AndroidDeviceKey;
   if (!bridge) return;
@@ -379,9 +439,9 @@ LOGIN_SCRIPT = """<script>
         body: JSON.stringify({code: code, public_key: publicKey}),
       }).then(function(r) { return r.json(); }).then(function(data) {
         if (data.ok) { window.location.reload(); }
-        else { errEl.textContent = 'Codigo invalido o vencido.'; errEl.style.display = 'block'; }
+        else { errEl.textContent = [[js:code_bad]]; errEl.style.display = 'block'; }
       }).catch(function() {
-        errEl.textContent = 'Error de red.'; errEl.style.display = 'block';
+        errEl.textContent = [[js:net]]; errEl.style.display = 'block';
       });
     });
     return;
@@ -396,7 +456,7 @@ LOGIN_SCRIPT = """<script>
     });
   });
 })();
-</script>"""
+</script>""")
 
 
 def _render_login(username: str = "", error: str = "") -> HTMLResponse:
@@ -441,7 +501,7 @@ async def login_submit(
     # and never should be.
     if not ok:
         logger.info("login refused for %s: credentials", username)
-        return _render_login(username, "Wrong username or password.")
+        return _render_login(username, _texts["wrong"])
     # Restricts login to enrolled devices (the Android app) - a plain browser
     # never has a bridge to produce challenge/signature, so this always fails
     # there regardless of password correctness. See devices.py.
@@ -450,7 +510,7 @@ async def login_submit(
                     "expired (challenge=%s signature=%s)", username,
                     "yes" if challenge else "missing",
                     "yes" if signature else "missing")
-        return _render_login(username, "Este dispositivo no esta autorizado.")
+        return _render_login(username, _texts["device"])
     logger.info("login accepted for %s", username)
     resp = RedirectResponse("/", status_code=302)
     _set_session_cookie(resp, username)
@@ -577,7 +637,7 @@ async def root(request: Request):
 async def ntfy_config_route(request: Request):
     user = _current_user(request)
     if not user:
-        return JSONResponse({"error": "No autenticado"}, status_code=401)
+        return JSONResponse({"error": _texts["signed_out"]}, status_code=401)
     cfg = ntfy_config.get_ntfy_config(user)
     if not cfg or not cfg.get("topics"):
         return JSONResponse({"error": "not configured"}, status_code=404)
@@ -600,12 +660,12 @@ async def ntfy_config_route(request: Request):
 # rather than a better sentence — /healthz on the VPS reports whether the tunnel
 # is up, so the page can heal itself the moment the house answers, which is the
 # difference between "try again later" and not having to.
-UNREACHABLE_HTML = """<!DOCTYPE html>
-<html lang="en">
+UNREACHABLE_HTML = _page("""<!DOCTYPE html>
+<html lang="[[lang]]">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>No connection to the house — Alfred</title>
+  <title>[[away_tab]] — Alfred</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -624,11 +684,11 @@ UNREACHABLE_HTML = """<!DOCTYPE html>
     p + p { margin-top: 10px; }
     .btn {
       margin-top: 24px; width: 100%; padding: 13px; border: none; border-radius: 999px;
-      background: linear-gradient(135deg,#D4845A,#B8622E); color: #fff;
+      background: linear-gradient(135deg,#B8622E,#9A4E22); color: #fff;
       font-size: 1rem; font-weight: 600; cursor: pointer; letter-spacing: .03em;
       box-shadow: 0 4px 16px rgba(180,98,46,.30);
     }
-    .status { margin-top: 16px; font-size: .78rem; color: #9E7A5A; min-height: 1.2em; }
+    .status { margin-top: 16px; font-size: .88rem; color: #6E4A2E; min-height: 1.2em; }
     .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%;
            background: #B8622E; margin-right: 6px; animation: pulse 1.4s ease-in-out infinite; }
     @keyframes pulse { 0%, 100% { opacity: .25 } 50% { opacity: 1 } }
@@ -638,11 +698,10 @@ UNREACHABLE_HTML = """<!DOCTYPE html>
 <body>
   <div class="card">
     <div class="icon">🏠</div>
-    <h1>I can't reach the house</h1>
-    <p>Alfred is fine and nothing you wrote has been lost. What is not
-       answering right now is the house server.</p>
-    <p>It is usually a moment: it is restarting or updating.</p>
-    <button class="btn" id="retry">Try again</button>
+    <h1>[[away_h]]</h1>
+    <p>[[away_1]]</p>
+    <p>[[away_2]]</p>
+    <button class="btn" id="retry">[[retry]]</button>
     <div class="status" id="status"></div>
   </div>
   <script>
@@ -653,23 +712,31 @@ UNREACHABLE_HTML = """<!DOCTYPE html>
     function delay() { return Math.min(15000, 2000 + tries * 2000); }
     async function probe(manual) {
       tries++;
-      status.innerHTML = '<span class="dot"></span>Checking…';
+      status.innerHTML = '<span class="dot"></span>' + [[js:checking]];
       try {
         var r = await fetch('/healthz', { cache: 'no-store' });
         var d = await r.json();
         if (d && d.upstream) { location.reload(); return; }
       } catch (e) {}
-      status.textContent = manual ? 'Still not answering.' : '';
+      status.textContent = manual ? [[js:still]] : '';
       setTimeout(probe, delay());
     }
     document.getElementById('retry').addEventListener('click', function () {
       tries = 0;
       probe(true);
     });
-    probe(false);
+    // The chat leaves a page on the device for this moment: the last
+    // conversation, and a box whose messages wait (chat_offline.html). It looks
+    // for the house by itself.
+    var kept = null;
+    try { kept = location.pathname.replace(/\\/$/, '') === '/chat' && localStorage.getItem('alfred.offline'); } catch (e) {}
+    if (kept) document.addEventListener('DOMContentLoaded', function () {
+      document.open(); document.write(kept); document.close();
+    });
+    else probe(false);
   </script>
 </body>
-</html>"""
+</html>""")
 
 
 def _unreachable(request: Request, detail: str) -> Response:
@@ -690,7 +757,7 @@ def _unreachable(request: Request, detail: str) -> Response:
     if wants_page:
         return HTMLResponse(UNREACHABLE_HTML, status_code=503)
     return JSONResponse(
-        {"error": "No puedo hablar con la casa ahora mismo. Reintentando…"},
+        {"error": _texts["away_json"]},
         status_code=503,
     )
 
@@ -754,7 +821,7 @@ async def proxy_chat(request: Request, rest: str):
         # A bare page navigation -> send to login; API/SSE calls -> 401.
         if request.method == "GET" and rest == "":
             return RedirectResponse("/login", status_code=302)
-        return JSONResponse({"error": "No autenticado"}, status_code=401)
+        return JSONResponse({"error": _texts["signed_out"]}, status_code=401)
     return await _forward_to_homeweb(
         request, _upstream_url(PROXY_PREFIX, rest, request.url.query), user
     )
@@ -783,7 +850,7 @@ async def proxy_code(request: Request, rest: str):
     if not user:
         if request.method == "GET":
             return RedirectResponse("/login", status_code=302)
-        return JSONResponse({"error": "No autenticado"}, status_code=401)
+        return JSONResponse({"error": _texts["signed_out"]}, status_code=401)
     return await _forward_to_homeweb(
         request, _upstream_url("/_code", rest, request.url.query), user
     )
@@ -800,7 +867,7 @@ async def proxy_tasks(request: Request, rest: str):
         # Bare page navigation -> login; API calls -> 401.
         if request.method == "GET" and rest in ("", "/"):
             return RedirectResponse("/login", status_code=302)
-        return JSONResponse({"error": "No autenticado"}, status_code=401)
+        return JSONResponse({"error": _texts["signed_out"]}, status_code=401)
     return await _forward_to_homeweb(
         request, _upstream_url("/tasks", rest, request.url.query), user
     )
@@ -813,7 +880,7 @@ async def proxy_geo(request: Request, rest: str):
     /tasks; HomeCore's @api_login_required handlers work unchanged."""
     user = _current_user(request)
     if not user:
-        return JSONResponse({"error": "No autenticado"}, status_code=401)
+        return JSONResponse({"error": _texts["signed_out"]}, status_code=401)
     return await _forward_to_homeweb(
         request, _upstream_url("/geo", rest, request.url.query), user
     )
@@ -829,7 +896,7 @@ async def proxy_grocery(request: Request, rest: str):
         # Bare page navigation -> login; API calls -> 401.
         if request.method == "GET" and rest in ("", "/"):
             return RedirectResponse("/login", status_code=302)
-        return JSONResponse({"error": "No autenticado"}, status_code=401)
+        return JSONResponse({"error": _texts["signed_out"]}, status_code=401)
     return await _forward_to_homeweb(
         request, _upstream_url("/grocery", rest, request.url.query), user
     )
@@ -849,7 +916,7 @@ async def proxy_menu(request: Request, rest: str):
         # Bare page navigation -> login; API calls -> 401.
         if request.method == "GET" and rest in ("", "/"):
             return RedirectResponse("/login", status_code=302)
-        return JSONResponse({"error": "No autenticado"}, status_code=401)
+        return JSONResponse({"error": _texts["signed_out"]}, status_code=401)
     return await _forward_to_homeweb(
         request, _upstream_url("/menu", rest, request.url.query), user
     )
@@ -868,7 +935,7 @@ async def proxy_stats(request: Request, rest: str):
     if not user:
         if request.method == "GET" and rest in ("", "/"):
             return RedirectResponse("/login", status_code=302)
-        return JSONResponse({"error": "No autenticado"}, status_code=401)
+        return JSONResponse({"error": _texts["signed_out"]}, status_code=401)
     return await _forward_to_homeweb(
         request, _upstream_url("/stats", rest, request.url.query), user
     )
@@ -881,7 +948,7 @@ def _settings_gate(request, rest):
         return None, user
     if request.method == "GET" and rest in ("", "/"):
         return RedirectResponse("/login", status_code=302), None
-    return JSONResponse({"error": "No autenticado"}, status_code=401), None
+    return JSONResponse({"error": _texts["signed_out"]}, status_code=401), None
 
 
 # The four Ajustes pages — Proyectos, Credenciales, Directorio familiar and
@@ -1083,7 +1150,7 @@ async def proxy_camaras(request: Request, rest: str):
     if not user:
         if request.method == "GET":
             return RedirectResponse("/login", status_code=302)
-        return JSONResponse({"error": "No autenticado"}, status_code=401)
+        return JSONResponse({"error": _texts["signed_out"]}, status_code=401)
     return await _forward_to_homeweb(
         request, _upstream_url("/camaras", rest, request.url.query), user
     )
@@ -1104,7 +1171,7 @@ async def proxy_files(request: Request, rest: str):
     if not user:
         if request.method == "GET":
             return RedirectResponse("/login", status_code=302)
-        return JSONResponse({"error": "No autenticado"}, status_code=401)
+        return JSONResponse({"error": _texts["signed_out"]}, status_code=401)
     return await _forward_to_homeweb(
         request, _upstream_url("/files", rest, request.url.query), user
     )
@@ -1127,7 +1194,7 @@ async def proxy_theme(request: Request, rest: str):
     as the /menu gap: works on the LAN, silently wrong off-VPN.
     """
     if rest not in _THEME_GET_PATHS:
-        return JSONResponse({"error": "No encontrado"}, status_code=404)
+        return JSONResponse({"error": _texts["missing"]}, status_code=404)
     user = _current_user(request)
     if not user:
         # Never an error and never a redirect for the sheet — it is a <link> in
@@ -1136,7 +1203,7 @@ async def proxy_theme(request: Request, rest: str):
         if rest == ".css":
             return Response("", media_type="text/css",
                             headers={"Cache-Control": "no-cache"})
-        return JSONResponse({"error": "No autenticado"}, status_code=401)
+        return JSONResponse({"error": _texts["signed_out"]}, status_code=401)
     return await _forward_to_homeweb(
         request, _upstream_url("/theme", rest, request.url.query), user
     )
@@ -1178,7 +1245,7 @@ def _route_mount(mount: dict) -> None:
         if not user:
             if request.method == "GET":
                 return RedirectResponse("/login", status_code=302)
-            return JSONResponse({"error": "No autenticado"}, status_code=401)
+            return JSONResponse({"error": _texts["signed_out"]}, status_code=401)
         return await _forward_to_homeweb(request, _upstream_url(path, rest, request.url.query), user,
                                          cookies=mount["cookies"])
 

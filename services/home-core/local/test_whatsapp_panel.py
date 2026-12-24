@@ -16,6 +16,7 @@ anybody can see it.
 The endpoints themselves are covered by test_whatsapp_store.py; this is only
 about the three ends meeting.
 """
+import json
 import os
 import re
 import shutil
@@ -35,6 +36,9 @@ dst = os.path.join(tmp, "local")
 shutil.copytree(SRC, dst, ignore=shutil.ignore_patterns(
     "__pycache__", "backup_data", "history", "certs"))
 os.makedirs(os.path.join(dst, "backup_data"), exist_ok=True)
+_repo_i18n = os.path.join(SRC, "..", "..", "..", "i18n")
+if not os.path.isdir(os.path.join(dst, "i18n")) and os.path.isdir(_repo_i18n):
+    shutil.copytree(_repo_i18n, os.path.join(dst, "i18n"))
 os.chdir(dst)
 os.environ.update(SECRET_KEY="t" * 32, PROXY_SHARED_SECRET="p" * 32,
                   DEBUG_API_KEY="d" * 32)
@@ -113,9 +117,11 @@ check("and rejects a mode the panel never offers", r.status_code == 400)
 # --- The panel does not claim more than the server does ------------------------
 print("\nwhat the panel says matches what the server does")
 panel = html[html.index('id="wa-panel"'):html.index('id="notif-panel"')]
+_es = json.load(open(os.path.join(dst, "i18n", "es.json"), encoding="utf-8"))
+panel = re.sub(r"t\('([\w.]+)'", lambda m: _es[m.group(1)], panel)
 check("it tells the user the trigger word", 'alfred' in panel.lower(), panel[:200])
 check("it explains that answering is per conversation",
-      'preguntar' in panel and 'siempre' in panel)
+      'pregunta' in panel.lower() and 'siempre' in panel.lower())
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("\n%d checks failed" % len(failures) if failures else "\nall checks passed")

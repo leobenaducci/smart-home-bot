@@ -62,6 +62,9 @@ shutil.copytree(os.path.dirname(os.path.abspath(__file__)),
                 ignore=shutil.ignore_patterns('backup_data', 'history',
                                               '__pycache__'))
 os.chdir(os.path.join(_tmp, 'local'))
+if not os.path.isdir('i18n'):
+    shutil.copytree(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 '..', '..', '..', 'i18n'), 'i18n')
 os.makedirs('backup_data', exist_ok=True)
 sys.path.insert(0, os.getcwd())
 

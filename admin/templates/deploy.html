@@ -31,14 +31,14 @@
       <label for="target">{{ t('admin.services.name') }}</label>
       <select id="target" name="target" {% if job.running or blocked_roles %}disabled{% endif %}>
         {% if pending %}
-        <option value="__pending__" selected>{{ t('admin.deploy.only_pending') }}</option>
+        <option value="__pending__" {% if not wanted %}selected{% endif %}>{{ t('admin.deploy.only_pending') }}</option>
         {% endif %}
         <option value="all">{{ t('admin.deploy.all') }}</option>
         {% for n in names %}
           {# This page cannot deploy itself: `compose down` comes before `up`,
              and the process doing the deploying is inside the container being
              taken down. It would die halfway with nothing to report. #}
-          <option value="{{ n }}" {% if n == self_service %}disabled{% endif %}>
+          <option value="{{ n }}" {% if n == self_service %}disabled{% elif n == wanted %}selected{% endif %}>
             {{ n }}{% if n == self_service %} — {{ t('admin.deploy.self_note') }}{% endif %}
           </option>
         {% endfor %}

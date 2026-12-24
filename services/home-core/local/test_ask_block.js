@@ -14,7 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const HTML = fs.readFileSync(path.join(__dirname, 'templates', 'chat.html'), 'utf8');
+const HTML = require('./chat_source.js').html();
 
 function lift(signature) {
   const at = HTML.indexOf(signature);
@@ -73,6 +73,7 @@ function makeDom() {
         })(this);
         return out;
       },
+      closest() { return null; },      // no message around it: not a reply to an older one
     };
     node.classList = {
       add: (c) => { node.classes.add(c); node.className += ' ' + c; },
@@ -100,7 +101,7 @@ function build(body, opts) {
   page.send = () => { page.sent.push(page.inputEl.value); };
   const names = ['document', 'busy', 'inputEl', 'autoResize', 'send'];
   const fn = new Function(...names, 'Array',
-    `${SOURCE}\nreturn { parsed: parseAskBlock(${JSON.stringify(body)}),
+    `var messagesEl = { querySelectorAll: () => [] };\n${SOURCE}\nreturn { parsed: parseAskBlock(${JSON.stringify(body)}),
                           el: buildAskEl(parseAskBlock(${JSON.stringify(body)})) };`);
   const out = fn(...names.map(n => page[n]), Array);
   return { page, dom, ...out };
@@ -198,7 +199,7 @@ function sino(body, opts = {}) {
   page.send = () => { page.sent.push(page.inputEl.value); };
   const names = ['document', 'busy', 'inputEl', 'autoResize', 'send'];
   const fn = new Function(...names, 'Array',
-    `${SOURCE}\nreturn { parsed: parseYesNoBlock(${JSON.stringify(body)}),
+    `var messagesEl = { querySelectorAll: () => [] };\n${SOURCE}\nreturn { parsed: parseYesNoBlock(${JSON.stringify(body)}),
                           el: buildAskEl(parseYesNoBlock(${JSON.stringify(body)})),
                           RE: SINO_RE };`);
   const out = fn(...names.map(n => page[n]), Array);
@@ -210,6 +211,10 @@ check('the face is a check and a cross',
 // Alfred answers "Yes" rather than having to read an emoji.
 check('but what it sends is still Yes / No',
       sino('q: Shall I tell Sam?').parsed.values.join('|') === 'Yes|No');
+// In the page's language: a Spanish chat used to get "Yes" from a tap on ✅.
+check('the words come from the catalogue, so a Spanish page sends Sí / No',
+      /values: \[\{\{ t\('common\.yes'\)\s*\|\s*tojson \}\}, \{\{ t\('common\.no'\)\s*\|\s*tojson \}\}\]/.test(
+        fs.readFileSync(path.join(__dirname, 'templates', 'chat.html'), 'utf8')));
 check('and tapping one sends the word, not the symbol',
       (function () {
         const t = sino('q: ¿Vamos?');

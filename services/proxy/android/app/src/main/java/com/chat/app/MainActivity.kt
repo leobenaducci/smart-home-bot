@@ -45,6 +45,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -60,6 +61,9 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
+import com.chat.app.casa.CasaApi
+import com.chat.app.casa.CasaText
+import com.chat.app.casa.NetworkWatch
 import com.chat.app.geo.GeofenceManager
 import com.chat.app.geo.LocationPingWorker
 import com.chat.app.notif.NotificationRelayService
@@ -144,7 +148,7 @@ class MainActivity : FragmentActivity() {
                 Log.e("AlfredWeb", "update download failed: status=$status reason=$reason")
                 Toast.makeText(
                     this@MainActivity,
-                    "No se pudo descargar la actualización (error $reason)",
+                    getString(R.string.update_failed),
                     Toast.LENGTH_LONG,
                 ).show()
             }
@@ -177,7 +181,60 @@ class MainActivity : FragmentActivity() {
      *
      * Back returns to the chat, because this is an ordinary history entry.
      */
-    private fun showBlockedPage(view: WebView, title: String, detail: String) {
+    // --- at home or not ---------------------------------------------------
+
+    /** Over a house-only page while the phone is away. The page stays loaded
+     *  underneath, so what was being written in it is there on the way back. */
+    private lateinit var awayNote: TextView
+    /** The page under [awayNote] is the refusal itself, so coming home has to load it again. */
+    private var awayRefused = false
+    private var awayReloads = 0
+    private val networkWatch by lazy { NetworkWatch(this) { awayReloads = 0; followHouse() } }
+
+    /**
+     * After a change of network, and when a page is refused: ask the house what
+     * this phone may open now, redraw the menu's house links from the answer,
+     * and cover or uncover the page in front. Asked over the app's own
+     * connections: the WebView can hold one from the network it has left.
+     */
+    private fun followHouse() {
+        val page = webView.url.orEmpty()
+        val at = Uri.parse(page)
+        val path = at.path.orEmpty()
+        val mine = HOST.equals(at.host, ignoreCase = true)
+        val chat = path == "/" || path == "/chat" || path.startsWith("/chat/") || path.startsWith("/login")
+        Thread {
+            val apps = CasaApi.raw("GET", BASE_URL + "chat/apps", emptyMap(), null)
+            val here = if (mine && !chat) CasaApi.raw("GET", page, emptyMap(), null) else null
+            runOnUiThread {
+                if (isFinishing || isDestroyed || webView.url.orEmpty() != page) return@runOnUiThread
+                if (mine && apps.code == 200) webView.evaluateJavascript(
+                    "try{window.onNativeApps&&window.onNativeApps(" +
+                        org.json.JSONObject.quote(String(apps.bytes)) + ")}catch(e){}", null)
+                when {
+                    here == null -> awayNote.visibility = View.GONE
+                    here.away -> {
+                        awayNote.text = CasaText.t("devices.casa_page_away")
+                        awayNote.visibility = View.VISIBLE
+                    }
+                    here.code in 200..299 -> {
+                        // The refusal stays covered until the page itself has
+                        // arrived. The WebView may still be on the connection
+                        // that was refused, so a few tries, then its own answer.
+                        if (!awayRefused) awayNote.visibility = View.GONE
+                        else if (awayReloads < 3) { awayReloads++; webView.reload() }
+                        else awayNote.visibility = View.GONE
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /** [keptChat]: this was the chat itself, so show the page it leaves on the
+     *  device for when there is no connection -- the last conversation and a box
+     *  whose messages wait (HomeCore's chat_offline.html) -- if there is one.
+     *  The page needs the chat's own address to reach what it left. */
+    private fun showBlockedPage(view: WebView, title: String, detail: String, keptChat: Boolean = false) {
         fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         val html = """
             <!doctype html><meta charset="utf-8">
@@ -192,7 +249,18 @@ class MainActivity : FragmentActivity() {
             </style>
             <main><h1>${esc(title)}</h1><p>${esc(detail)}</p></main>
         """.trimIndent()
-        view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+        val kept = """
+            <script>
+              document.addEventListener('DOMContentLoaded', function () {
+                try {
+                  var kept = localStorage.getItem('alfred.offline');
+                  if (kept) { document.open(); document.write(kept); document.close(); }
+                } catch (e) {}
+              });
+            </script>
+        """.trimIndent()
+        if (keptChat) view.loadDataWithBaseURL(BASE_URL + "chat", html + kept, "text/html", "utf-8", null)
+        else view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
     }
 
     companion object {
@@ -447,6 +515,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppLog.catchCrashes(this)
 
         pendingChatReload = intent?.getBooleanExtra(EXTRA_DEEP_LINK, false) == true
         if (pendingChatReload) pendingChatUrl = deepLinkUrl(intent?.getStringExtra(EXTRA_OPEN_URL))
@@ -471,8 +540,21 @@ class MainActivity : FragmentActivity() {
             isClickable = true
             isFocusable = true
         }
+        CasaText.load(this)
+        Thread { runCatching { CasaText.refresh(applicationContext) } }.start()
+        awayNote = TextView(this).apply {
+            textSize = 17f
+            gravity = Gravity.CENTER
+            val pad = (28 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.wall))
+            setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.plaster))
+            isClickable = true   // covers the page, so it must stop its taps too
+            visibility = View.GONE
+        }
         val root = FrameLayout(this).apply {
             addView(webView, FrameLayout.LayoutParams(-1, -1))
+            addView(awayNote, FrameLayout.LayoutParams(-1, -1))   // under the lock
             addView(lockView, FrameLayout.LayoutParams(-1, -1))
         }
         setContentView(root)
@@ -597,15 +679,29 @@ class MainActivity : FragmentActivity() {
                 Log.w("AlfredWeb", "ssl error on $host: ${error.primaryError}")
                 showBlockedPage(
                     view,
-                    "No se pudo verificar $host",
+                    getString(R.string.cert_title, host),
                     if (host.equals(CODE_HOST, ignoreCase = true) && CODE_HOST.isNotEmpty())
-                        "Este nombre lo sirve la casa con su propio certificado. " +
-                            "Instalá el CA de la casa en este teléfono (Ajustes → " +
-                            "Seguridad → Cifrado y credenciales → Instalar un certificado " +
-                            "→ Certificado de CA) y volvé a entrar."
+                        getString(R.string.cert_house)
                     else
-                        "El certificado de este sitio no es de fiar. No se cargó la página.",
+                        getString(R.string.cert_other),
                 )
+            }
+
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                if (!awayRefused) awayNote.visibility = View.GONE
+                awayRefused = false
+            }
+
+            // The refusal is a line of JSON, which is what the screen showed.
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                if (!request.isForMainFrame || response.statusCode != 404) return
+                if (!HOST.equals(request.url.host, ignoreCase = true)) return
+                awayRefused = true
+                view.postDelayed({ if (awayRefused) followHouse() }, 700L * (1 + awayReloads))
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                if (!awayRefused) awayNote.visibility = View.GONE
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -614,12 +710,12 @@ class MainActivity : FragmentActivity() {
                 Log.w("AlfredWeb", "load error on $host: ${error.errorCode} ${error.description}")
                 showBlockedPage(
                     view,
-                    "No se pudo abrir $host",
+                    getString(R.string.page_title, host),
                     if (host.equals(CODE_HOST, ignoreCase = true) && CODE_HOST.isNotEmpty())
-                        "Este nombre sólo responde en la red de casa. " +
-                            "Conectate al wifi de casa o a la VPN y probá de nuevo."
+                        getString(R.string.page_house)
                     else
-                        "${error.description}",
+                        getString(R.string.page_other),
+                    keptChat = host.equals(HOST, ignoreCase = true) && request.url.path?.trimEnd('/') == "/chat",
                 )
             }
         }
@@ -644,10 +740,10 @@ class MainActivity : FragmentActivity() {
                     setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
                 }
                 getSystemService(DownloadManager::class.java)?.enqueue(req)
-                Toast.makeText(this, "Descargando $fileName…", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.downloading, fileName), Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 Log.e("AlfredWeb", "file download failed", e)
-                Toast.makeText(this, "No se pudo descargar el archivo", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.download_failed), Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -704,7 +800,7 @@ class MainActivity : FragmentActivity() {
                 val cameraIntent = createCameraIntent()
                 val chooser = Intent(Intent.ACTION_CHOOSER).apply {
                     putExtra(Intent.EXTRA_INTENT, contentIntent)
-                    putExtra(Intent.EXTRA_TITLE, "Selecciona un archivo")
+                    putExtra(Intent.EXTRA_TITLE, getString(R.string.pick_file))
                     if (cameraIntent != null) {
                         putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(cameraIntent))
                     }
@@ -804,6 +900,8 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // Its notification tapped with the chat already in front: onStart does not run again.
+        com.chat.app.ring.LoudAlert.stopPushed(applicationContext)
         if (intent.getBooleanExtra(EXTRA_DEEP_LINK, false)) {
             pendingChatReload = true
             pendingChatUrl = deepLinkUrl(intent.getStringExtra(EXTRA_OPEN_URL))
@@ -842,6 +940,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        networkWatch.start()
+        com.chat.app.ring.LoudAlert.stopPushed(applicationContext)
         // elapsedRealtime, never wall time: a lock whose timeout is measured
         // on a clock the user can set is a lock the user can set open.
         val needsAuth = lock.needsAuthOnForeground(SystemClock.elapsedRealtime())
@@ -887,6 +987,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        networkWatch.stop()
         // Belt as well as braces. The receiver above is the prompt signal, but
         // it is a broadcast, and a broadcast to a process the OS has frozen is
         // delivered when it thaws — which is a race with our own onStart. This
@@ -938,7 +1039,7 @@ class MainActivity : FragmentActivity() {
             // No fingerprint and no screen lock configured — can't enforce a lock.
             Toast.makeText(
                 this,
-                "Configura una huella o bloqueo de pantalla para proteger el chat.",
+                getString(R.string.lock_none),
                 Toast.LENGTH_LONG,
             ).show()
             onAuthSuccess()
@@ -947,7 +1048,7 @@ class MainActivity : FragmentActivity() {
 
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle(getString(R.string.assistant_name))
-            .setSubtitle("Desbloquea para acceder al chat")
+            .setSubtitle(getString(R.string.lock_ask))
             .setAllowedAuthenticators(AUTHENTICATORS)
             .build()
 
@@ -1058,7 +1159,7 @@ class MainActivity : FragmentActivity() {
         val prefs = getSharedPreferences("alfred_prompts", MODE_PRIVATE)
         if (prefs.getBoolean("dnd_asked", false)) return
         prefs.edit().putBoolean("dnd_asked", true).apply()
-        Toast.makeText(this, "Permití 'No molestar' para que los mensajes de la familia suenen siempre.",
+        Toast.makeText(this, getString(R.string.dnd_ask),
             Toast.LENGTH_LONG).show()
         runCatching {
             startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
@@ -1068,7 +1169,7 @@ class MainActivity : FragmentActivity() {
     private fun toastMicDenied() {
         Toast.makeText(
             this,
-            "Micrófono bloqueado. Actívalo en Ajustes para usar la voz.",
+            getString(R.string.mic_denied),
             Toast.LENGTH_LONG,
         ).show()
         // Offer a shortcut to the app's settings.
@@ -1241,7 +1342,7 @@ class MainActivity : FragmentActivity() {
             } catch (e: Exception) {
                 Toast.makeText(
                     this@MainActivity,
-                    "No se pudo abrir los ajustes de notificaciones",
+                    getString(R.string.notif_settings_failed),
                     Toast.LENGTH_LONG,
                 ).show()
             }
@@ -1422,6 +1523,60 @@ class MainActivity : FragmentActivity() {
      * Android lets one app open another from the background; without it an
      * app Alfred is asked to open arrives as a notification to tap.
      */
+    private var loudSettings: com.chat.app.ring.LoudSettings? = null
+
+    /** One phone number out of the contacts; Android hands over that one only. */
+    private val contactPicker = registerForActivityResult(
+        object : androidx.activity.result.contract.ActivityResultContract<Void?, Uri?>() {
+            override fun createIntent(context: Context, input: Void?) = Intent(Intent.ACTION_PICK,
+                android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI)
+            override fun parseResult(resultCode: Int, intent: Intent?) = intent?.data
+        }) { uri ->
+        if (uri != null) com.chat.app.ring.FamilyPeople.picked(this, uri)?.let { loudSettings?.add(it) }
+    }
+
+    private val callsPermission = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) com.chat.app.notif.CallRecordings.watch(this)
+        else {
+            // On and doing nothing would look like calls that never arrive.
+            com.chat.app.notif.CallRecordings.set(this, false)
+            Toast.makeText(this, CasaText.t("devices.calls_denied"), Toast.LENGTH_LONG).show()
+        }
+        askForLoud()
+    }
+
+    /** How the family is saved on this phone, looked up by their numbers. */
+    private val contactsPermission = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { askForAccess() }
+
+    private var askOverlayToo = false
+
+    /** Back from Android's notification-access screen: on to the next question. */
+    private val accessScreen = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { askForOverlayToo() }
+
+    /** What the saved settings still need of Android, one question at a time. */
+    private fun askForLoud() {
+        if (loudSettings?.wantsFamily == true && !com.chat.app.ring.FamilyPeople.canReadContacts(this))
+            contactsPermission.launch(Manifest.permission.READ_CONTACTS)
+        else askForAccess()
+    }
+
+    private fun askForAccess() {
+        // Seeing WhatsApp and calls needs Android's "notification access".
+        if (loudSettings?.wantsFamily == true && !NotificationRelayService.isEnabled(this)) {
+            Toast.makeText(this, CasaText.t("devices.loud_access", "name" to getString(R.string.assistant_name)),
+                Toast.LENGTH_LONG).show()
+            if (runCatching { accessScreen.launch(NotificationRelayService.settingsIntent()) }.isFailure) askForOverlayToo()
+        } else askForOverlayToo()
+    }
+
+    private fun askForOverlayToo() {
+        if (askOverlayToo && !com.chat.app.device.DeviceIdentity.canOpenApps(this)) askForOverlay()
+        else Toast.makeText(this, getString(R.string.saved), Toast.LENGTH_SHORT).show()
+    }
+
     private fun showDeviceSettings() {
         val pad = (20 * resources.displayMetrics.density).toInt()
         val box = android.widget.LinearLayout(this).apply {
@@ -1435,39 +1590,53 @@ class MainActivity : FragmentActivity() {
             isSingleLine = true
         }
         val remote = android.widget.Switch(this).apply {
-            text = "Control remoto"
+            text = getString(R.string.remote)
             isChecked = com.chat.app.device.DeviceIdentity.remote(this@MainActivity)
         }
-        box.addView(TextView(this).apply { text = "Nombre (por ejemplo, \"Tablet de los chicos\")" })
+        box.addView(TextView(this).apply { text = getString(R.string.device_name) })
         box.addView(name)
         box.addView(remote)
         box.addView(TextView(this).apply {
-            text = "Con el control remoto, un padre o madre puede pedirle a " +
-                getString(R.string.assistant_name) + " que cambie el volumen, abra una app o haga sonar este dispositivo."
+            text = getString(R.string.remote_help, getString(R.string.assistant_name))
+            textSize = 13f
+        })
+        val loud = com.chat.app.ring.LoudSettings(this) { runCatching { contactPicker.launch(null) } }
+        loudSettings = loud
+        box.addView(loud)
+        val calls = android.widget.Switch(this).apply {
+            text = CasaText.t("devices.calls_switch")
+            isChecked = com.chat.app.notif.CallRecordings.on(this@MainActivity)
+            setPadding(0, pad, 0, 0)
+        }
+        box.addView(calls)
+        box.addView(TextView(this).apply {
+            text = CasaText.t("devices.calls_help")
             textSize = 13f
         })
         android.app.AlertDialog.Builder(this)
-            .setTitle("Este dispositivo")
-            .setView(box)
-            .setNegativeButton("Cancelar", null)
-            .setPositiveButton("Guardar") { _, _ ->
+            .setTitle(getString(R.string.this_device))
+            .setView(android.widget.ScrollView(this).apply { addView(box) })
+            .setNegativeButton(getString(R.string.cancel), null)
+            .setPositiveButton(getString(R.string.save)) { _, _ ->
                 val on = remote.isChecked
                 com.chat.app.device.DeviceIdentity.save(this, name.text.toString(), on)
                 Thread { com.chat.app.device.DeviceIdentity.register(applicationContext) }.start()
-                if (on && !com.chat.app.device.DeviceIdentity.canOpenApps(this)) askForOverlay()
-                else Toast.makeText(this, "Guardado", Toast.LENGTH_SHORT).show()
+                loud.save()
+                askOverlayToo = on
+                com.chat.app.notif.CallRecordings.set(this, calls.isChecked)
+                if (calls.isChecked && !com.chat.app.notif.CallRecordings.allowed(this))
+                    callsPermission.launch(com.chat.app.notif.CallRecordings.permission)
+                else askForLoud()
             }
             .show()
     }
 
     private fun askForOverlay() {
         android.app.AlertDialog.Builder(this)
-            .setTitle("Abrir apps a distancia")
-            .setMessage("Para que " + getString(R.string.assistant_name) + " pueda abrir apps en este " +
-                "dispositivo, Android pide el permiso \"Mostrar sobre otras apps\". Sin él, la app " +
-                "aparece como una notificación para tocar.")
-            .setNegativeButton("Ahora no", null)
-            .setPositiveButton("Dar permiso") { _, _ ->
+            .setTitle(getString(R.string.overlay_title))
+            .setMessage(getString(R.string.overlay_help, getString(R.string.assistant_name)))
+            .setNegativeButton(getString(R.string.not_now), null)
+            .setPositiveButton(getString(R.string.allow)) { _, _ ->
                 runCatching {
                     startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                         Uri.parse("package:$packageName")))
@@ -1492,10 +1661,10 @@ class MainActivity : FragmentActivity() {
         )
         if (updateDownloadId == -1L) {
             Log.e("AlfredWeb", "update enqueue failed for $url")
-            Toast.makeText(this, "No se pudo iniciar la descarga", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.update_no_start), Toast.LENGTH_LONG).show()
             return
         }
-        Toast.makeText(this, "Descargando actualización…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, getString(R.string.update_downloading), Toast.LENGTH_SHORT).show()
     }
 
     // ---------------------------------------------------------------------
@@ -1564,7 +1733,7 @@ class MainActivity : FragmentActivity() {
         if (recorder != null) return // already recording
         if (!hasPermission(Manifest.permission.RECORD_AUDIO)) {
             permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-            nativeAudioError("Permiso de microfono requerido, intenta de nuevo.")
+            nativeAudioError(getString(R.string.mic_ask))
             return
         }
         try {
@@ -1587,7 +1756,8 @@ class MainActivity : FragmentActivity() {
             recorder = rec
         } catch (e: Exception) {
             releaseRecorder()
-            nativeAudioError(e.message ?: "no se pudo iniciar la grabacion")
+            Log.e("AlfredWeb", "recording did not start", e)
+            nativeAudioError(getString(R.string.rec_failed))
         }
     }
 
@@ -1606,14 +1776,15 @@ class MainActivity : FragmentActivity() {
         audioFile = null
         if (!ok || f == null || !f.exists() || f.length() == 0L) {
             f?.delete()
-            nativeAudioError("Grabacion demasiado corta.")
+            nativeAudioError(getString(R.string.rec_short))
             return
         }
         try {
             val b64 = Base64.encodeToString(f.readBytes(), Base64.NO_WRAP)
             webView.evaluateJavascript("window.onNativeAudio && window.onNativeAudio('$b64','audio/mp4')", null)
         } catch (e: Exception) {
-            nativeAudioError(e.message ?: "error leyendo el audio")
+            Log.e("AlfredWeb", "recording could not be read", e)
+            nativeAudioError(getString(R.string.rec_unread))
         } finally {
             f.delete()
         }

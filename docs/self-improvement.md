@@ -65,12 +65,47 @@ Every night at 2am (`improve-review.timer`, installed with the Programmer):
    takes it, as for any Programmer turn), or a prose answer: the review still
    goes out, code only, and says why. Until 2026-12-05 this step ran on the
    Programmer's local model, because no timer was allowed Go.
-4. **Filed, not started.** Each issue is a fix request (`start: false`), so
-   nothing runs in the Programmer at 2am. One message goes to the chat of the
-   login in `assistant.improve.review.to`, with the summary and each request's
-   card; pressing a card opens the Programmer with the fix written out, as for
-   a request made in the chat. No reader named: the report is written to
-   `{paths.state}/improve/reviews/<day>.md` and goes nowhere.
+4. **One request per cause, shown once it is a pattern** (`nightly.py`,
+   since 2026-12-24). Until then every finding was a request of its own: 81 in
+   a month, 44 of them open, none ever opened. Now a finding is evidence:
+   - one with the cause of an open request, or of one closed in the last 30
+     days, adds its night and its words to that request. A fixed one reopens if
+     the night is after the fix, and its nights start again; a won't-fix stays
+     closed, except to something severe;
+   - the person is shown a request once it was seen on **three different
+     nights**, or at once when it is severe (somebody could be harmed,
+     something private reached the wrong person, something hard to undo was done
+     unasked). Until then it is not in the chat or in their list of requests;
+   - an open one with nothing new in **14 days** closes itself as `stale`. It is
+     kept, and reopens with its history if the problem returns. One the person
+     opened is theirs to close.
+
+   On a night when something they are to be shown was seen again, one message
+   goes to the chat of the login in `assistant.improve.review.to`: the
+   summary and the whole list, most frequent first, five at most (a severe one
+   is never left out), each with its card. Pressing a card opens the
+   Programmer with the fix and every night it was seen written out. Nothing
+   runs until then. No reader named: the report is written to
+   `{paths.state}/improve/reviews/<day>.md` and goes nowhere; it is written
+   there every night in any case.
+
+   **How two findings are the same.** By the name of what failed -- the one
+   tool the title names, else the one the review put in `subject` (believed
+   only if its own turns used it) -- and the names must be equal. A title that
+   names several, or none, is about a turn and not a tool: "slow, and no
+   answer" is not `read_file`'s problem because that failed in it too. A model words the title anew every
+   night, but `read_file` stays `read_file`. With nothing to name, the titles
+   must share at least three words and half of all they have. This was chosen
+   over asking a model whether two are alike, which answers differently from
+   one night to the next and cannot be tested. The price is that two problems
+   of one tool share a request; each night keeps its own title in it, so that
+   can be seen.
+
+`./home-stack improve group` puts the open nightly requests that already
+exist together by the same rules: the oldest of a cause takes the others'
+nights, and they close as `duplicate`. It prints the plan and changes nothing;
+`--apply` carries it out through the portal, in one transaction. `--db <copy>`
+plans for a copy.
 
 ```yaml
 assistant:
@@ -242,7 +277,14 @@ one file per day to `{paths.state}/improve/inbox/` -- 0700, this user only.
   for a change to the assistant's own code or config -- without an
   `improve bench` run, before and after in the member's assistant container
   with the worktree's package first on the path, where no role fell more than
-  one case. The benchmark's cases come from this checkout, and only totals and
+  one case. A run in which no case got an answer, or a role that scored zero
+  before the change, counts as **the benchmark did not run**, with the reason
+  (the model call's own error, usually), and does not pass: #74 compared 0 of
+  13 with 0 of 13 for 45 minutes and was told no role got worse. What needs one
+  is decided by path (`checks.touches_behaviour`): the assistant's package and
+  config, less the parts of the package no turn loads -- the channels, the
+  code broker, the web pages, the updater (`NOT_BENCHED`). The portal, the
+  apps, the devices, the documents and the plugins never do. The benchmark's cases come from this checkout, and only totals and
   failing ids come back.
   **The rules** (`deploy/improve/RULES.md`, copied beside the map): what a
   proposal rests on, testing, approvals and data. The ones code can check are
@@ -250,8 +292,9 @@ one file per day to `{paths.state}/improve/inbox/` -- 0700, this user only.
   credential, a user-store login, e-mail or phone, or a key-shaped string --
   the publish gate's values, in every repository -- and a code change with no
   test; `improve publish` and `improve deploy` refuse unless the person asked
-  for it in the fix request's own conversation, after the last commit, in
-  words or as a yes to the Programmer asking about exactly that.
+  for it in the fix request's own conversation: after the last commit, in
+  words or as a yes to the Programmer asking about exactly that, or ahead of
+  it ("Approving ahead", below).
   The same leak check guards the other way a model commits: the code
   broker's `commit`, which the Programmer's `commit_changes` and Alfred's
   `commit` both go through for a project. The broker is not given the values:
@@ -300,6 +343,50 @@ standing benchmark within its measured noise, the prompt's token count, and the
 judge's verdict. Then a person approves, and the deploy follows `CLAUDE.md`'s
 rules: a clean checkout, no deploy running, no assistant mid-turn, no
 benchmark, one change per deploy, admin last.
+
+## Approving ahead
+
+On 2026-12-19 the person said "Deploy", then "Commit, publish and deploy
+automatically if it passes", then "Yes, publish and deploy" before a fix went
+out: only what was said after the commit counted. Now their own message that
+says to publish or deploy also stands for the request's **next** commit
+(`guard.ahead`), when all of this holds:
+
+- it was said less than **six hours** ago. A fix's suites and one benchmark,
+  before and after, took 45 minutes that day; twice that and a wait for the
+  card still fits, and a yes said in the evening does not ship something the
+  next morning;
+- it is one commit. A second one asks again;
+- the tests of that exact commit passed, and for a change to the assistant its
+  benchmark (`checks.unproven`). A change no suite covers asks again;
+- every file it changes was named, by path, in what the Programmer had written
+  in the conversation *before* they said it. Otherwise the refusal lists the
+  others, and the Programmer asks.
+
+"Deploy" includes publishing, since only what is published can be deployed;
+"publish" does not include deploying. "Wait", "not yet" and the like take it
+back. The only condition read as part of an approval is the one the code
+checks ("if it passes", "when it is done"); any other ("if Mora agrees",
+"tomorrow"), and any question, is not an approval.
+
+**Who said it.** The portal stamps a message `typed`, with its own clock, when
+it came from the person's signed-in page, and only then: their assistant
+reaches the same routes with a token of its own and gets no stamp, nor does
+the nightly review, a delivered report, or a request's opening message. Text
+in quotes, quoted lines and code is dropped before the words are read. Tapping
+an answer Alfred offered counts as sending those words: the button shows them.
+A publish asked for in the ordinary chat (`publish_fix`) carries the person's
+own last message from that chat, and counts only if that message asks for it
+-- and names the number, when it was the assistant that chose the request --
+for a fix already committed, never ahead.
+
+A message typed while the Programmer is working is filed when its turn comes,
+stamped with when it was said. Until 2026-12-24 it was filed nowhere, so an
+approval given during the work could not be found at all.
+
+What this does not cover: the Programmer's shell runs as the household's user
+and can reach Docker. The rules above stop a model that follows its tools, not
+one that rewrites the portal's files.
 
 Nothing here pushes. Commits are generic by construction, and publishing
 stays the person's (`CLAUDE.md`, "Publishing").

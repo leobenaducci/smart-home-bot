@@ -125,6 +125,20 @@ def _provider_for(config: Any, provider_name: str, model: str, effort: str | Non
     return _PROVIDERS[key]
 
 
+def provider_beside(current: Any, config: Any, provider_name: str | None, model: str,
+                    effort: str | None = None) -> Any:
+    """The provider *model* belongs to: *current* when it is that one already,
+    else its own client. No name means the config's default provider -- not
+    whatever *current* happens to be, which on a role's turn (notifications on
+    the house's own server, say) is another account that never heard of it."""
+    home = config.agents.defaults.provider
+    name = provider_name or home
+    on = getattr(current, "provider_name", None)
+    if current is not None and (on == name or on is None or name == "auto"):
+        return current
+    return _provider_for(config, name, model, effort)
+
+
 def resolve_runtime(loop: Any, *, powerful: bool = False, profile: str | None = None,
                     vision: bool = False, plan: bool = False, plan_step: bool = False,
                     config: Any = None, session_key: str | None = None) -> Any:

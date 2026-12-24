@@ -3,7 +3,7 @@
 
 Alfred's reminders arrived as a line of text: to say "done" you had to open
 the app, find the conversation and tell him. Three buttons now ride the push —
-Listo, Posponer, Descartar — and the work happens in that member's own nanobot,
+done, later, stop — and the work happens in that member's own nanobot,
 which owns the cron job behind the reminder.
 
 What this pins:
@@ -36,6 +36,8 @@ _tmp = tempfile.mkdtemp(prefix='homecore-reminder-')
 shutil.copytree(SRC, os.path.join(_tmp, 'local'),
                 ignore=shutil.ignore_patterns('backup_data', 'history', '__pycache__', 'certs'))
 os.chdir(os.path.join(_tmp, 'local'))
+if not os.path.isdir('i18n'):
+    shutil.copytree(os.path.join(SRC, '..', '..', '..', 'i18n'), 'i18n')
 USER = 'user1'
 with open('users.json', 'w', encoding='utf-8') as f:
     f.write('[{"username": "%s", "nanobot_id": 2}]' % USER)
@@ -63,7 +65,7 @@ A.app.config['TESTING'] = True
 print('a fired reminder carries three answers')
 actions = A._reminder_actions({'job': 'ab12cd', 'name': 'pastillas', 'recurring': True})
 labels = [a['label'] for a in actions]
-check('Listo, Posponer, Descartar', labels == ['Listo', 'Posponer', 'Descartar'], labels)
+check('done, later, stop', labels == ['Listo', 'Más tarde', 'No me avises más'], labels)
 check('each names the job it answers',
       all(json.loads(a['body'])['job'] == 'ab12cd' for a in actions), actions)
 check('and says which of the three it is',

@@ -21,8 +21,9 @@ what reserves the Studio's card: the socket at :11460 starts the model and
 reserves the card, and the model stops itself when idle. If the card is
 taken, the call times out and the review still goes out, code only.
 
-Nothing here fixes anything. Each issue becomes a fix request with a button
-to the Programmer; a person presses it or does not.
+Nothing here fixes anything. Each issue is evidence for a fix request with a
+button to the Programmer (nightly.py: one request per cause, shown once it has
+been seen on enough nights); a person presses it or does not.
 """
 from __future__ import annotations
 
@@ -37,10 +38,11 @@ from collections import Counter
 from pathlib import Path
 
 import measure as M
+import nightly as N
 
 # What one issue may say. The model is asked for these keys and anything else
 # is dropped, so a chatty answer cannot grow the report.
-ISSUE_KEYS = ("title", "episodes", "what_happened", "likely_cause", "where", "fix_idea", "severity")
+ISSUE_KEYS = ("title", "episodes", "what_happened", "likely_cause", "where", "fix_idea", "subject", "severity")
 SEVERITIES = ("high", "medium", "low")
 MAX_ISSUES = 6
 # Episodes the model sees. Worst first; a day with more than this has a
@@ -78,16 +80,22 @@ Group the turns into at most {max_issues} issues, most important first. An issue
 is one cause, not one turn: three slow light commands with the same detour are
 one issue. For each, say plainly what happened (from the evidence only), the
 likely cause, where a fix would go (a skill, a tool's description, a setting,
-the router, a service), and a one-line fix idea. When a turn has an error
+the router, a service), and a one-line fix idea. Name the tool or skill that
+failed in `subject`, exactly as the turn's tools or events write it, or leave
+it empty when the problem is not one tool's. When a turn has an error
 line, that is the cause as the failing side stated it: name it, do not guess
 around it. Do not invent facts the evidence does not show; say "unclear"
 instead.
+
+`severity` is "high" only when somebody could be harmed, something private
+reached the wrong person, or something was done that nobody asked for and is
+hard to undo: high wakes a person up, the rest waits to be seen again.
 
 Write every text field in {language}. Answer with ONE JSON object and nothing else:
 {{"summary": "<two sentences on the day>",
   "issues": [{{"title": "...", "episodes": ["<id>", ...], "what_happened": "...",
               "likely_cause": "...", "where": "...", "fix_idea": "...",
-              "severity": "high|medium|low"}}]}}
+              "subject": "...", "severity": "high|medium|low"}}]}}
 
 Counts:
 {counts}
@@ -254,7 +262,8 @@ def code_only(eps: list[dict]) -> dict:
                "what_happened": "; ".join(f"{(e.get('latency_ms') or 0) / 1000:.0f}s, "
                                           f"{len(e.get('tools') or [])} calls" for e in es[:5]),
                "likely_cause": "unclear (no model ran)", "where": "", "fix_idea": "",
-               "severity": "high" if sig in ("thumbs_down", "correction") else "medium"}
+               # A person's own thumb. A correction is a pattern's guess.
+               "subject": sig, "severity": "high" if sig == "thumbs_down" else "medium"}
               for sig, es in sorted(by.items(), key=lambda kv: -len(kv[1]))][:MAX_ISSUES]
     sig = Counter(s for e in flagged for s in e["signals"])
     return {"summary": f"{len(flagged)} turn(s) flagged"
@@ -353,32 +362,42 @@ def issue_context(day: str, it: dict) -> str:
                          + ", ".join(it["episodes"])] if it.get("episodes") else []))
 
 
-def deliver(day: str, today: str, rep: dict, login: str, post, report_path: Path) -> int:
-    """One fix request per issue, started by nobody, then one message with
-    the summary and each request's card. Returns how many were filed."""
-    filed, cards = 0, []
+def findings(day: str, rep: dict, eps: list[dict]) -> list[dict]:
+    """The report's issues as evidence. The tool one names is believed when
+    its own turns used it; a name from anywhere else is a guess."""
+    by_id = {e["id"]: e for e in eps}
+    out = []
     for it in rep.get("issues") or []:
-        try:
-            r = post("/improve/api/requests", {
-                "problem": f"{it['title']} ({day})", "context": issue_context(day, it),
-                "origin": f"nightly:{day}", "start": False})
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            print(f"  could not file \"{it['title']}\": {exc}")
-            r = {}
-        if r.get("ok"):
-            filed += 1
-        cards.append(r.get("card") or "")
-    lines = [f"**Review of {day}**", "", rep.get("summary") or ""]
-    if rep.get("note"):
-        lines += ["", f"_{rep['note']}._"]
-    for i, (it, card) in enumerate(zip(rep.get("issues") or [], cards), 1):
-        lines += ["", f"**{i}. {it['title']}** ({it['severity']})"]
-        if it.get("what_happened"):
-            lines.append(it["what_happened"])
-        if card:
-            lines.append(card)
-    lines += ["", f"`{report_path}`"]
-    conv = int(time.time() * 1000)
-    post("/chat/agent-event", {"type": "message", "text": "\n".join(lines),
-                               "chat_id": f"homeweb:{login}:{today}:{conv}"})
-    return filed
+        cited = [by_id[x] for x in it.get("episodes") or [] if x in by_id]
+        subject = it.get("subject") or ""
+        if rep.get("source") != "code" and N._norm(subject) not in N.names_in(cited):
+            subject = ""
+        out.append({"title": " ".join(it["title"].split()), "severity": it["severity"],
+                    "cause": N.cause_of(it["title"], subject), "detail": issue_context(day, it)})
+    return out
+
+
+def deliver(day: str, today: str, rep: dict, login: str, post, report_path: Path,
+            rows: list[dict], eps: list[dict], t, quiet: bool = False) -> dict:
+    """Put the night's findings on the requests in *rows* (nightly.py), close
+    the stale, and -- when something the person is to be shown was seen again
+    -- send one message with the whole list, most frequent first. Counts."""
+    touched = N.take(findings(day, rep, eps), rows, day)
+    stale = N.expire(rows, day)
+    new = [r for r in rows if r["id"] is None]
+    got = post("/improve/api/nightly", N.changes(rows, t))
+    if not got.get("ok"):
+        raise OSError(got.get("error") or "the portal did not store the night's findings")
+    for r, rid in zip(new, got["ids"]):
+        r["id"] = rid
+    out = {"new": len(new), "again": len(touched) - len(new), "stale": len(stale), "sent": False}
+    if any(N.due(r) for r in touched) or quiet:
+        lines = [f"**{t('improve.nightly_title', day=day)}**", "", rep.get("summary") or ""]
+        if rep.get("note"):
+            lines += ["", f"_{rep['note']}._"]
+        lines += ["", N.list_text(rows, got.get("cards") or {}, t), "", f"`{report_path}`"]
+        conv = int(time.time() * 1000)
+        post("/chat/agent-event", {"type": "message", "text": "\n".join(lines),
+                                   "chat_id": f"homeweb:{login}:{today}:{conv}"})
+        out["sent"] = True
+    return out

@@ -127,7 +127,7 @@ async def test_transcription_goes_to_the_house_not_a_hosted_service(monkeypatch,
 
     class FakeClient:
         def __init__(self, **kw):
-            pass
+            seen["wait"] = kw["timeout"]
 
         async def __aenter__(self):
             return self
@@ -143,4 +143,6 @@ async def test_transcription_goes_to_the_house_not_a_hosted_service(monkeypatch,
     import nanobot.household.whatsapp_bridge as wb
     monkeypatch.setattr(wb.httpx, "AsyncClient", FakeClient)
     assert await ch.transcribe_audio(clip) == "hola"
-    assert seen == {"url": "https://portal.example/chat/transcribe", "user": "999000111"}
+    assert seen == {"url": "https://portal.example/chat/transcribe", "user": "999000111", "wait": 125}
+    # Nine minutes: 2 minutes were not enough on a busy machine (2026-12-24).
+    assert 400 < wb.voice_wait_s(1_175_957) < 500 and wb.voice_wait_s(10**9) == 915

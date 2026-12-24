@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="{{ csrf_token }}">
-  <title>Alfred's usage — Home</title>
+  <title>Alfred — {{ site_name }}</title>
   <!-- The house faces, served by this app. See HomeCore/tools/fetch-fonts.sh
        for where they come from and why they are not fetched from the internet. -->
   <link rel="stylesheet" href="/static/vendor/fonts/house.css">
@@ -29,7 +29,7 @@
     header h1 { font-family:var(--display); font-size:1.15rem; font-weight:600; flex:1; }
     header a { color:var(--wall-fg); text-decoration:none; font-size:.85rem; opacity:.85; }
     main { max-width:1100px; margin:0 auto; padding:1.2rem; }
-    .back-link { display:inline-block; margin-bottom:1rem; color:var(--olive-deep);
+    .back-link { display:inline-block; margin-bottom:1rem; color:var(--olive-ink);
                  text-decoration:none; font-size:.85rem; }
     .sheet { background:var(--paper); border:1px solid var(--line); border-radius:var(--r-lg);
              box-shadow:var(--shadow); padding:1.1rem; margin-bottom:1.1rem; }
@@ -49,7 +49,7 @@
             padding:.75rem .85rem; }
     .tile .k { font-size:.72rem; color:var(--ink-soft); text-transform:uppercase;
                letter-spacing:.04em; }
-    .tile .v { font-family:var(--mono); font-size:1.35rem; color:var(--ink-deep); margin-top:.15rem; }
+    .tile .v { font-family:var(--mono); font-size:1.35rem; color:var(--ink); margin-top:.15rem; }
     .tile .sub { font-size:.72rem; color:var(--ink-soft); margin-top:.1rem; }
     /* A second figure inside a cell — «412 llamadas / 4,3 por turno» — so a row
        can say two things without the table growing another column. */
@@ -88,14 +88,14 @@
             letter-spacing:.05em; padding:.1rem .42rem; border-radius:var(--r-pill);
             vertical-align:.08em; margin-left:.35rem; font-weight:600; }
     .pill.local { background:var(--olive); color:var(--wall-fg); }
-    .pill.cloud { background:var(--honey-lt); color:var(--honey-deep); }
+    .pill.cloud { background:var(--honey-lt); color:var(--honey-ink); }
     .sheet.local { border-left:3px solid var(--olive); }
     .sheet.local > h2::after {
       content:"free · runs on the house's card"; float:right; font-family:var(--sans);
-      font-size:.68rem; font-weight:500; color:var(--olive-deep);
+      font-size:.68rem; font-weight:500; color:var(--olive-ink);
       text-transform:uppercase; letter-spacing:.04em; padding-top:.25rem;
     }
-    td.local-cost { color:var(--olive-deep); font-family:var(--mono); }
+    td.local-cost { color:var(--olive-ink); font-family:var(--mono); }
     .bar.local { background:var(--olive); }
     .bar.local.alt { background:var(--olive-deep); }
     /* The card. One chart per GPU and never a summed one -- see _gpu_series:
@@ -119,6 +119,7 @@
     .foot { font-size:.72rem; color:var(--ink-soft); margin-top:.4rem; }
     @media (max-width:640px) { th.opt, td.opt { display:none; } }
   </style>
+  {% include '_readable.html' %}
   <link rel="stylesheet" href="/theme.css">
 </head>
 <body>

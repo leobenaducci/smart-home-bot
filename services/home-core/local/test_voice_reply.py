@@ -154,6 +154,27 @@ check("200 with empty text, not a hang", r.status_code == 200 and r.get_json()['
 check("no audio for nothing", client.get(f'/chat/voice/reply/audio?id={rid}', headers=H1)
       .status_code == 404)
 
+print("\na long voice note is waited for")
+import io  # noqa: E402
+
+waited = []
+
+
+class _Words:
+    status_code = 200
+
+    def json(self):
+        return {'text': 'hola'}
+
+
+real_post, A.requests.post = A.requests.post, lambda url, timeout=None, **kw: waited.append(timeout) or _Words()
+for size in (30_000, 1_175_957):               # a few seconds, and nine minutes
+    r = client.post('/chat/transcribe', headers=H1,
+                    data={'file': (io.BytesIO(b'x' * size), 'wa.ogg')}, content_type='multipart/form-data')
+    check(f"  {size} bytes become words", r.status_code == 200 and r.get_json().get('text') == 'hola', r.data[:200])
+A.requests.post = real_post
+check("a short one as before, a long one for longer", waited[0] == 110 and 400 < waited[1] < 500, waited)
+
 shutil.rmtree(tmp, ignore_errors=True)
 print()
 if failures:

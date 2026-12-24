@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const html = fs.readFileSync(path.join(__dirname, 'templates', 'chat.html'), 'utf8');
+const html = require('./chat_source.js').html();
 let script = html.split('<script>')[2].split('</script>')[0];
 script = script.replace(/\{\{[\s\S]*?\}\}/g, '["user1","user2","user3","user4","user5","familia"]')
                .replace(/\{%[\s\S]*?%\}/g, '');

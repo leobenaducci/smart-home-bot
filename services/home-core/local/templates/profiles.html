@@ -1,5 +1,5 @@
 {% extends "_config_base.html" %}
-{% block title %}Directorio familiar{% endblock %}
+{% block title %}{{ t('nav.directory') }}{% endblock %}
 {% block icon %}👪{% endblock %}
 
 {% block styles %}
@@ -24,36 +24,62 @@
 
 {% block content %}
     <datalist id="dato-sugerencias">
-      <option value="Colegio"><option value="Curso"><option value="Trabajo">
-      <option value="Dirección"><option value="Teléfono"><option value="Correo">
-      <option value="Alergias"><option value="Talla de ropa"><option value="Talla de zapatos">
-      <option value="Médico"><option value="Deporte"><option value="Instrumento">
-      <option value="Comida favorita"><option value="Mascota"><option value="Documento">
+      {% for k in ['school', 'grade', 'work', 'address', 'phone', 'mail', 'allergies', 'clothes', 'shoes', 'doctor', 'sport', 'instrument', 'food', 'pet', 'id'] %}<option value="{{ t('people.hint.' + k) }}">{% endfor %}
     </datalist>
     <div class="sheet">
-      <h2>Las personas de la casa</h2>
-      <p class="note">Lo que cada Alfred de la casa sabe sobre cada uno. Se guarda al
-        salir de cada campo.</p>
-      <p class="note">El parentesco se escribe una vez y se lee desde los dos lados: si
-        Alex es padre de Robin, la ficha de Robin dice «hija de Alex» sin que nadie lo
-        escriba ahí. Por eso ésos aparecen con borde punteado y sin botón: se quitan
-        desde la ficha donde se escribieron.</p>
+      <h2>{{ t('people.title') }}</h2>
+      <p class="note">{{ t('people.intro') }}</p>
+      <p class="note">{{ t('people.intro_rel') }}</p>
       <div id="people"></div>
     </div>
 {% endblock %}
 
 {% block aside %}
       <div class="sheet rail">
-        <h2>Lo que leen <span class="what">FAMILY.md</span></h2>
-        <p class="note">El archivo que cada Alfred carga. Esto es lo que van a leer, no
-          un resumen de ello.</p>
+        <h2>{{ t('people.reads') }} <span class="what">FAMILY.md</span></h2>
+        <p class="note">{{ t('people.reads_help') }}</p>
         <pre id="familymd">…</pre>
       </div>
 {% endblock %}
 
 {% block scripts %}
 <script>
-    const GENDERS = [['', '—'], ['m', 'Masculino'], ['f', 'Femenino'], ['x', 'Sin especificar']];
+    const T = {
+      stored: {{ t('people.stored') | tojson }},
+      derived: {{ t('people.derived') | tojson }},
+      remove: {{ t('people.remove') | tojson }},
+      no_rel: {{ t('people.no_rel') | tojson }},
+      name: {{ t('people.name') | tojson }},
+      full: {{ t('people.full') | tojson }},
+      birth: {{ t('people.birth') | tojson }},
+      tz: {{ t('people.tz') | tojson }},
+      role: {{ t('people.role') | tojson }},
+      role_ph: {{ t('people.role_ph') | tojson }},
+      gender: {{ t('people.gender') | tojson }},
+      rels: {{ t('people.rels') | tojson }},
+      nobody: {{ t('people.nobody') | tojson }},
+      add: {{ t('people.add') | tojson }},
+      facts: {{ t('people.facts') | tojson }},
+      facts_help: {{ t('people.facts_help') | tojson }},
+      no_facts: {{ t('people.no_facts') | tojson }},
+      fact_label: {{ t('people.fact_label') | tojson }},
+      fact_label_ph: {{ t('people.fact_label_ph') | tojson }},
+      fact_value: {{ t('people.fact_value') | tojson }},
+      fact_value_ph: {{ t('people.fact_value_ph') | tojson }},
+      notes: {{ t('people.notes') | tojson }},
+      no_notes: {{ t('people.no_notes') | tojson }},
+      note_ph: {{ t('people.note_ph') | tojson }},
+      saved: {{ t('people.saved') | tojson }},
+      rel_added: {{ t('people.rel_added') | tojson }},
+      rel_removed: {{ t('people.rel_removed') | tojson }},
+      fact_missing: {{ t('people.fact_missing') | tojson }},
+      fact_saved: {{ t('people.fact_saved') | tojson }},
+      fact_removed: {{ t('people.fact_removed') | tojson }},
+      note_empty: {{ t('people.note_empty') | tojson }},
+      note_saved: {{ t('people.note_saved') | tojson }},
+      note_removed: {{ t('people.note_removed') | tojson }},
+    };
+    const GENDERS = [['', '—'], ['m', {{ t('people.gender_m')|tojson }}], ['f', {{ t('people.gender_f')|tojson }}], ['x', {{ t('people.gender_x')|tojson }}]];
 
     function field(person, name, label, value, placeholder) {
       return `<div><label for="f-${person}-${name}">${label}</label>
@@ -64,26 +90,26 @@
     function renderPerson(p) {
       const rels = p.relations.map(r => `
         <span class="chip ${r.stored ? '' : 'derived'}" title="${r.stored
-            ? 'Guardado en esta ficha' : 'Se lee desde la ficha de ' + esc(r.other)}">
+            ? T.stored : esc(T.derived.replace('{name}', r.other))}">
           ${esc(r.label)} ${esc(r.other)}
           ${r.stored ? `<button data-del-rel="${esc(p.person)}" data-kind="${esc(r.kind)}"
-                                 data-other="${esc(r.other)}" title="Quitar">×</button>` : ''}
+                                 data-other="${esc(r.other)}" title="${T.remove}" aria-label="${T.remove}">×</button>` : ''}
         </span>`).join('');
 
       return `<details class="group" ${p.person === 'user1' ? 'open' : ''}>
         <summary>
           <h3>${esc(p.display_name)}</h3>
-          <span class="meta">${esc(p.parentesco || 'sin parentesco cargado')}</span>
+          <span class="meta">${esc(p.parentesco || T.no_rel)}</span>
         </summary>
         <div class="body">
           <div class="fields">
-            ${field(p.person, 'display_name', 'Nombre', p.display_name)}
-            ${field(p.person, 'full_name', 'Nombre completo', p.full_name)}
-            ${field(p.person, 'relationship', 'Rol en la casa', p.relationship, 'Papá, Hija…')}
-            ${field(p.person, 'birthdate', 'Cumpleaños', p.birthdate, '1984-03-22')}
-            ${field(p.person, 'timezone', 'Zona horaria', p.timezone, 'Etc/UTC')}
+            ${field(p.person, 'display_name', T.name, p.display_name)}
+            ${field(p.person, 'full_name', T.full, p.full_name)}
+            ${field(p.person, 'relationship', T.role, p.relationship, T.role_ph)}
+            ${field(p.person, 'birthdate', T.birth, p.birthdate, '1984-03-22')}
+            ${field(p.person, 'timezone', T.tz, p.timezone, 'Etc/UTC')}
             <div>
-              <label for="g-${p.person}">Género (para «padre» o «madre»)</label>
+              <label for="g-${p.person}">${T.gender}</label>
               <select id="g-${p.person}" data-person="${p.person}" data-field="gender">
                 ${GENDERS.map(([v, l]) =>
                   `<option value="${v}" ${p.gender === v ? 'selected' : ''}>${l}</option>`).join('')}
@@ -92,8 +118,8 @@
           </div>
 
           <div class="block">
-            <h4>Parentesco</h4>
-            <div class="chips">${rels || '<span class="empty">Todavía nadie.</span>'}</div>
+            <h4>${T.rels}</h4>
+            <div class="chips">${rels || '<span class="empty">' + T.nobody + '</span>'}</div>
             <div class="row">
               <select data-rel-kind="${p.person}">
                 ${KINDS.map(k => `<option value="${esc(k.kind)}">${esc(k.label)}</option>`).join('')}
@@ -102,38 +128,37 @@
                 ${KNOWN.filter(k => k.person !== p.person).map(k =>
                   `<option value="${esc(k.person)}">${esc(k.display)}</option>`).join('')}
               </select>
-              <button class="secondary small" data-add-rel="${p.person}">Agregar</button>
+              <button class="secondary small" data-add-rel="${p.person}">${T.add}</button>
             </div>
           </div>
 
           <div class="block">
-            <h4>Datos</h4>
-            <p class="note">Cualquier cosa que sirva para reconocer o ayudar a esta
-              persona. La etiqueta la escribes tú — las sugerencias son sólo eso.</p>
+            <h4>${T.facts}</h4>
+            <p class="note">${T.facts_help}</p>
             <div class="chips">${(p.facts || []).map(f => `
               <span class="chip">${esc(f.label)}: ${esc(f.value)}
-                <button data-del-fact="${esc(p.person)}" data-key="${esc(f.label)}" title="Quitar">×</button>
-              </span>`).join('') || '<span class="empty">Ninguno.</span>'}</div>
+                <button data-del-fact="${esc(p.person)}" data-key="${esc(f.label)}" title="${T.remove}" aria-label="${T.remove}">×</button>
+              </span>`).join('') || '<span class="empty">' + T.no_facts + '</span>'}</div>
             <div class="row">
-              <div><label for="fl-${p.person}">Qué dato</label>
+              <div><label for="fl-${p.person}">${T.fact_label}</label>
                 <input type="text" id="fl-${p.person}" data-fact-label="${p.person}"
-                       list="dato-sugerencias" placeholder="Colegio, alergias, talla…"></div>
-              <div><label for="fv-${p.person}">Cuál es</label>
+                       list="dato-sugerencias" placeholder="${T.fact_label_ph}"></div>
+              <div><label for="fv-${p.person}">${T.fact_value}</label>
                 <input type="text" id="fv-${p.person}" data-fact-value="${p.person}"
-                       placeholder="Saint George"></div>
-              <button class="secondary small" data-add-fact="${p.person}">Agregar</button>
+                       placeholder="${T.fact_value_ph}"></div>
+              <button class="secondary small" data-add-fact="${p.person}">${T.add}</button>
             </div>
           </div>
 
           <div class="block">
-            <h4>Notas</h4>
+            <h4>${T.notes}</h4>
             <div class="chips">${(p.notes || []).map(n => `
               <span class="chip">${esc(n.note)}
-                <button data-del-note="${esc(p.person)}" data-id="${n.id}" title="Quitar">×</button>
-              </span>`).join('') || '<span class="empty">Ninguna.</span>'}</div>
+                <button data-del-note="${esc(p.person)}" data-id="${n.id}" title="${T.remove}" aria-label="${T.remove}">×</button>
+              </span>`).join('') || '<span class="empty">' + T.no_notes + '</span>'}</div>
             <div class="row">
-              <input type="text" data-note="${p.person}" placeholder="Le tiene miedo a los truenos">
-              <button class="secondary small" data-add-note="${p.person}">Agregar</button>
+              <input type="text" data-note="${p.person}" placeholder="${T.note_ph}" aria-label="${T.notes}">
+              <button class="secondary small" data-add-note="${p.person}">${T.add}</button>
             </div>
           </div>
         </div>
@@ -158,7 +183,7 @@
       try {
         const { markdown } = await api('/family/api/admin/preview');
         document.getElementById('familymd').textContent = markdown;
-      } catch (e) { document.getElementById('familymd').textContent = e.message; }
+      } catch (e) { document.getElementById('familymd').textContent = sayError(e); }
     }
 
     /* Saved when the field is left rather than behind a button: this is a form
@@ -184,10 +209,10 @@
       if (!el) return;
       try {
         await saveProfile(el.dataset.person);
-        toast('Guardado');
+        toast(T.saved);
         if (el.dataset.field === 'gender' || el.dataset.field === 'display_name') await load();
         else refreshPreview();
-      } catch (err) { toast(err.message, true); }
+      } catch (err) { toast(sayError(err), true); }
     });
 
     document.addEventListener('click', async e => {
@@ -202,41 +227,41 @@
               other: document.querySelector(`[data-rel-other="${person}"]`).value,
             }),
           });
-          await load(); toast('Parentesco agregado');
+          await load(); toast(T.rel_added);
         } else if (t.dataset.delRel) {
           await api(`/family/api/admin/${encodeURIComponent(t.dataset.delRel)}/relations`, {
             method: 'DELETE', headers: H,
             body: JSON.stringify({ kind: t.dataset.kind, other: t.dataset.other }),
           });
-          await load(); toast('Parentesco quitado');
+          await load(); toast(T.rel_removed);
         } else if (t.dataset.addFact) {
           const person = t.dataset.addFact;
           const label = document.querySelector(`[data-fact-label="${person}"]`).value.trim();
           const value = document.querySelector(`[data-fact-value="${person}"]`).value.trim();
-          if (!label || !value) return toast('Falta la etiqueta o el valor', true);
+          if (!label || !value) return toast(T.fact_missing, true);
           await api('/family/api/set-fact', { method: 'POST', headers: H,
             body: JSON.stringify({ person, label, value }) });
-          await load(); toast('Dato guardado');
+          await load(); toast(T.fact_saved);
         } else if (t.dataset.delFact) {
           await api('/family/api/remove-fact', { method: 'POST', headers: H,
             body: JSON.stringify({ person: t.dataset.delFact, label: t.dataset.key }) });
-          await load(); toast('Dato quitado');
+          await load(); toast(T.fact_removed);
         } else if (t.dataset.addNote) {
           const person = t.dataset.addNote;
           const input = document.querySelector(`[data-note="${person}"]`);
-          if (!input.value.trim()) return toast('La nota está vacía', true);
+          if (!input.value.trim()) return toast(T.note_empty, true);
           await api('/family/api/add-note', { method: 'POST', headers: H,
             body: JSON.stringify({ person, note: input.value.trim() }) });
-          await load(); toast('Nota agregada');
+          await load(); toast(T.note_saved);
         } else if (t.dataset.delNote) {
           await api('/family/api/remove-note', { method: 'POST', headers: H,
             body: JSON.stringify({ person: t.dataset.delNote, id: Number(t.dataset.id) }) });
-          await load(); toast('Nota quitada');
+          await load(); toast(T.note_removed);
         }
-      } catch (err) { toast(err.message, true); }
+      } catch (err) { toast(sayError(err), true); }
     });
 
-    load().catch(err => toast(err.message, true));
+    load().catch(err => toast(sayError(err), true));
 
 </script>
 {% endblock %}

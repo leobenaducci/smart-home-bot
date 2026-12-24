@@ -869,11 +869,12 @@ pre.out, .joblog {
     </div>
 
     {% set page = request.endpoint %}
-    {# Voice takes a letter rather than a digit: 1-9 and 0 are already
+    {# Voice and Health take a letter rather than a digit: 1-9 and 0 are already
        spoken for, and a page worth reaching by keyboard is worth a key
        that is not. #}
     {% set nav_rows = [
       ('overview',     '1', t('admin.nav.overview')),
+      ('health_page',  'H', t('admin.nav.health')),
       ('services',     '2', t('admin.nav.services')),
       ('site',         '3', t('admin.nav.site')),
       ('members',      '4', t('admin.nav.members')),

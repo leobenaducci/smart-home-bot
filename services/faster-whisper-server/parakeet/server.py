@@ -18,6 +18,7 @@ import os
 import subprocess
 import tempfile
 import threading
+from collections import deque
 import time
 
 import numpy as np
@@ -36,11 +37,33 @@ THREADS = int(os.environ.get("PARAKEET_THREADS") or max(1, min(8, (os.cpu_count(
 # timestamps and keeps one long recording from being a single huge input.
 # A voice command is a few seconds and is transcribed whole.
 WHOLE_UP_TO_S = float(os.environ.get("PARAKEET_WHOLE_UP_TO_S", "20"))
-# Two lanes. A long recording (a WhatsApp note, a Studio subtitle piece) takes
-# the long lane, one at a time; a room's command takes the short lane, which a
-# long one never holds -- so a kitchen waiting on a light never queues behind a
+class Turns:
+    """One at a time, in the order they asked. A Semaphore wakes whoever is
+    quickest, which is the one that just let go."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._waiting = deque()
+
+    def __enter__(self):
+        me = object()
+        with self._cond:
+            self._waiting.append(me)
+            self._cond.wait_for(lambda: self._waiting[0] is me)
+
+    def __exit__(self, *_):
+        with self._cond:
+            self._waiting.popleft()
+            self._cond.notify_all()
+
+
+# Two lanes. A long recording (a WhatsApp note, a Studio subtitle piece, a phone
+# call) takes the long lane, and only for a stretch of a minute or so at a time:
+# an hour's call takes ten minutes here, and a voice note that arrives meanwhile
+# is given up on after two. A room's command takes the short lane, which a long
+# one never holds -- so a kitchen waiting on a light never queues behind a
 # minute of somebody's voice note.
-_long = threading.Semaphore(1)
+_long = Turns()
 _short = threading.Semaphore(int(os.environ.get("PARAKEET_CONCURRENCY", "2")))
 RATE = 16000
 # Less than this is a tap on the button, not speech: answered empty, as whisper
@@ -98,8 +121,14 @@ def run(audio: np.ndarray) -> list[dict]:
     seconds = len(audio) / RATE
     if seconds <= WHOLE_UP_TO_S:
         return sentences(timed_model.recognize(audio, sample_rate=RATE), seconds)
-    return [{"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip()}
-            for s in vad_model.recognize(audio, sample_rate=RATE) if s.text.strip()]
+    out, stretches = [], vad_model.recognize(audio, sample_rate=RATE)
+    while True:
+        with _long:
+            s = next(stretches, None)     # the library works a few sentences ahead
+        if s is None:
+            return out
+        if s.text.strip():
+            out.append({"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip()})
 
 
 def sentences(result, seconds: float) -> list[dict]:
@@ -155,8 +184,11 @@ def transcribe(
 ):
     # A plain def: FastAPI runs it in its thread pool, so /health stays live.
     audio = decode(file.file.read())
-    with (_long if len(audio) / RATE > WHOLE_UP_TO_S else _short):
-        segments = run(audio)
+    if len(audio) / RATE > WHOLE_UP_TO_S:
+        segments = run(audio)             # takes its turns itself
+    else:
+        with _short:
+            segments = run(audio)
     return {"language": (language or "").split("-")[0].lower(),
             "text": " ".join(s["text"] for s in segments),
             "segments": segments}

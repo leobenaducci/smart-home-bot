@@ -267,8 +267,11 @@ class Out:
     def ok(self, msg: str) -> None:
         print(self._c("32", f"    ok  {msg}"))
 
+    muted = False       # while reading a config that is not this household's
+
     def warn(self, msg: str) -> None:
-        print(self._c("33", f"    warn {msg}"))
+        if not self.muted:
+            print(self._c("33", f"    warn {msg}"))
 
     def fail(self, msg: str) -> None:
         # Flushed so the two streams interleave in the order things happened.
@@ -2277,9 +2280,9 @@ def write_omp_serve(target, cfg: dict, cfgroot: str, root: str, members: list,
     common.update(unit_src.read_bytes())
     target.run("systemctl --user daemon-reload", check=False)
 
-    persona_src = ROOT / "deploy/host/opencode/agents/alfred-programmer.md"
-    persona = build_omp_persona(apply_household_language(
-        persona_src.read_text(encoding="utf-8"), cfg))
+    persona_src = (ROOT / "deploy/host/opencode/agents" / PROGRAMMER_AGENT).read_text(encoding="utf-8")
+    coders = programmer_coders(cfg)
+    search = house_search_url(cfg)
     password = derive_omp_password(shared)
     cloud_model = omp_cloud_model(cfg)
     anthropic_key = (secrets.get("ANTHROPIC_API_KEY") or "").strip()
@@ -2294,10 +2297,11 @@ def write_omp_serve(target, cfg: dict, cfgroot: str, root: str, members: list,
         digest = common.copy()
         files = {
             "models.yml": build_omp_models(fallback),
-            "config.yml": build_omp_settings(fallback),
+            "config.yml": build_omp_settings(fallback, search),
             "mcp.json": build_omp_mcp(member, env.get(
                 f"ALFRED_MCP_TOKEN_{member_env_suffix(member)}", ""), gen.port_for(cfg, member)),
-            "persona.md": persona,
+            "persona.md": build_omp_persona(apply_household_language(
+                programmer_persona(persona_src, member in coders), cfg)),
             "guard.json": build_omp_guard(workspace=workspace,
                                           improve=f"{state}/improve" if state else "",
                                           member=member, home=home),
@@ -2312,6 +2316,7 @@ def write_omp_serve(target, cfg: dict, cfgroot: str, root: str, members: list,
                f"ANTHROPIC_API_KEY={anthropic_key}\n" if cloud_model and anthropic_key else "") +
             f"OMP_THINKING={fallback.get('omp_thinking') or 'off'}\n"
             + (f"OMP_CLOUD_THINKING={omp_cloud_thinking(cfg)}\n" if omp_cloud_thinking(cfg) else "") +
+            f"OMP_TOOLS={OMP_TOOLS}{',web_search' if search else ''}\n"
             f"OMP_SERVE_CWD={workspace}/{member}\n"
             f"OMP_PERSONA={agent}/persona.md\n"
             f"OMP_GUARD={hs}/omp/guard.ts\n"
@@ -2578,8 +2583,8 @@ def check_fallback_model(cfg: dict) -> None:
     name at all.
 
     So what is left here is a warning, and it points the opposite way from the
-    old rule: a fallback that shares its provider with every role cannot
-    survive that provider going down.
+    old rule: a role whose hosted rescues are all on its own provider's account
+    has none when that account runs out of credit or the provider goes down.
     """
     models = ((cfg.get("assistant") or {}).get("models") or {})
     # One name, or an ordered list of them. A list is the shape that survives a
@@ -2595,6 +2600,39 @@ def check_fallback_model(cfg: dict) -> None:
         return
     for value in entries:
         _check_one_fallback(value, entries, models)
+    for account, roles in rescues_on_own_account(models, entries).items():
+        local = any(is_local_provider(split_model(v)[1]) for v in entries)
+        out.warn(
+            f"{', '.join(roles)}: every hosted rescue in assistant.models.fallback "
+            f"is on {PROVIDER_LABEL.get(account, account)}, the account "
+            f"{'these roles' if len(roles) > 1 else 'this role'} already "
+            f"{'run' if len(roles) > 1 else 'runs'} on. When it runs out of credit or "
+            f"goes down, "
+            + ("only the model on this machine is left."
+               if local else "nothing answers.")
+            + " Name a rescue on another provider.")
+
+
+# How a warning names an account: as `assistant.models` writes it, or in words
+# for OpenCode Zen, which it writes with no prefix.
+PROVIDER_LABEL = {provider: prefix for prefix, provider in MODEL_PROVIDERS.items()}
+PROVIDER_LABEL["custom"] = "OpenCode Zen"
+
+
+def rescues_on_own_account(models: dict, entries: list) -> dict[str, list[str]]:
+    """{provider: roles} for the hosted roles whose hosted rescues all sit on
+    the provider the role itself runs on. Only roles that take the chain: not
+    vision or the image slots, nor the titler and Paperless, nor private."""
+    rescues = {p for p in (split_model(v)[1] for v in entries) if not is_local_provider(p)}
+    found: dict[str, list[str]] = {}
+    for role, value in sorted(models.items()):
+        if (role in ("fallback", "vision", "private", *DIRECT_ROLES)
+                or role.startswith("image_") or not str(value or "").strip()):
+            continue
+        account = split_model(str(value))[1]
+        if not is_local_provider(account) and rescues == {account}:
+            found.setdefault(account, []).append(role)
+    return found
 
 
 def _check_one_fallback(value: str, entries: list, models: dict) -> None:
@@ -2616,7 +2654,6 @@ def _check_one_fallback(value: str, entries: list, models: dict) -> None:
              if role not in ("fallback", "vision", "titles", "documents")
              and not role.startswith("image_")
              and str(v or "").strip()}
-    serving = {p for _, p in roles.values()}
     same = [role for role, (n, p) in roles.items() if (n, p) == (name, provider)]
     # A fallback some roles already name still rescues the rest. Since
     # 2026-09-10 the house's everyday model IS the local one, and the same
@@ -2631,17 +2668,6 @@ def _check_one_fallback(value: str, entries: list, models: dict) -> None:
             f"every role in assistant.models.\n    A fallback that is the "
             f"model it rescues is a second attempt at what just failed. "
             f"Choose a model no other role names."
-        )
-    # Only when the *whole chain* is stuck on one provider. Warning per entry
-    # would fire once per candidate on a chain that is fine, and a warning that
-    # repeats is one people learn to scroll past.
-    chain_providers = {split_model(v)[1] for v in entries}
-    if serving and serving == {provider} and chain_providers == {provider} \
-            and value == entries[0]:
-        out.warn(
-            f"every fallback runs on {provider} and so does every role, so a "
-            f"provider outage takes the rescue with it. Naming one on another "
-            f"provider is what survives that."
         )
 
 
@@ -3073,6 +3099,9 @@ def derive(cfg: dict, secrets: dict) -> dict:
         "omp_servers": ",".join(f"{m}={u}" for m, u in sorted(omp_servers(cfg).items())),
         # Set when the Programmer's cloud turns run on omp too (see omp_cloud_model).
         "programmer_cloud_omp_model": omp_cloud_model(cfg) if omp_servers(cfg) else "",
+        # Who writes code themselves; the portal words the Programmer's
+        # instructions and its buttons for them (members[].codes).
+        "programmer_coders": ",".join(programmer_coders(cfg)),
         "programmer_omp_only": "1" if programmer_omp_only(cfg) else "",
         # The bare name of `assistant.models.vision`, for consumers that talk
         # to Ollama directly rather than through nanobot. `split_model` strips
@@ -4815,97 +4844,123 @@ def tile_icon(value) -> str:
     return text if text and not text.isascii() else "\N{ELECTRIC PLUG}"
 
 
-# The Programmer's shell rules, shared by both harnesses: OpenCode reads them as
-# its `permission.bash` block, omp's guard extension (deploy/host/omp/guard.ts)
-# from guard.json. Last match wins, `*` matches anything, the whole command
-# line is matched. The reasons for each entry are at its use in
-# build_opencode_config.
-PROGRAMMER_BASH_RULES = {
-    "*": "allow",
-    # Writes a commit.
-    "*git commit*": "deny",
-    "*git revert*": "deny",
-    "*git am*": "deny",
-    # Moves a ref, or the work under it.
-    "*git merge*": "deny",
-    "*git rebase*": "deny",
-    "*git cherry-pick*": "deny",
-    "*git checkout*": "deny",
-    "*git switch*": "deny",
-    "*git branch*": "deny",
-    "*git reset*": "deny",
-    "*git tag*": "deny",
-    "*git update-ref*": "deny",
-    "*git symbolic-ref*": "deny",
-    "*git bisect*": "deny",
-    "*git filter-branch*": "deny",
-    "*git worktree*": "deny",
-    "*git submodule*": "deny",
-    # Loses uncommitted work, or hides it. `stash` is here for the
-    # second reason: stash, merge, pop is how a dirty tree gets
-    # past the broker's refusal to merge one.
-    "*git restore*": "deny",
-    "*git clean*": "deny",
-    "*git stash*": "deny",
-    "*git rm *": "deny",
-    "*git mv *": "deny",
-    # Talks to a remote, or decides which one.
-    "*git push*": "deny",
-    "*git pull*": "deny",
-    "*git fetch*": "deny",
-    "*git remote*": "deny",
-    # The verb patterns above match a literal `git <verb>`, so a
-    # word between the two slips past every one of them. Measured,
-    # after the patterns above were widened and believed to cover
-    # it: `git -C . merge master` ran, and answered "Already up to
-    # date." These forms are how you point git at another tree, and
-    # the agent works in the checkout it was given, so refusing the
-    # whole shape costs it nothing it needs.
-    "*git -C*": "deny",
-    "*git --git-dir*": "deny",
-    "*git --work-tree*": "deny",
-    "*git --exec-path*": "deny",
-    "*GIT_DIR=*": "deny",
-    "*GIT_WORK_TREE=*": "deny",
-    # The benchmark's answer key, by any route to it -- `cat`, `git
-    # show HEAD:…`, a grep. A fixer that can read the cases can fix
-    # to the test (docs/self-improvement.md); `improve start` leaves
-    # the file out of the worktree, and this refuses the rest.
-    "*bench/cases.json*": "deny",
+# The Programmer's shell rules, one source for both harnesses. omp's guard
+# extension (deploy/host/omp/guard.ts) gets them as they are, in guard.json: it
+# reads a command the way the shell does, so it can let `git -C dir log` pass
+# and stop `git -C dir merge`. OpenCode only has globs over the command line,
+# where last match wins, and `opencode_bash_rules` renders those from the same
+# lists: coarser, and always on the refusing side.
+PROGRAMMER_SHELL = {
+    # Git that only reads, whatever comes before or after the verb. A verb not
+    # here is refused, which is also what an alias gets. `branch`, `tag`,
+    # `remote`, `stash`, `worktree`, `config` and `fetch` have writing forms;
+    # the guard tells them apart by their arguments. `add`, `apply`, `init` and
+    # `clone` touch only files in the checkout.
+    "git_read": [
+        "log", "diff", "show", "status", "rev-parse", "rev-list", "merge-base", "merge-tree",
+        "ls-files", "ls-tree", "ls-remote", "cat-file", "blame", "annotate", "grep", "shortlog",
+        "describe", "name-rev", "for-each-ref", "show-ref", "show-branch", "diff-tree",
+        "diff-index", "diff-files", "range-diff", "cherry", "count-objects", "check-ignore",
+        "check-attr", "check-ref-format", "var", "version", "help", "whatchanged", "reflog",
+        "fsck", "archive", "bundle", "format-patch", "hash-object", "patch-id", "stripspace",
+        "add", "apply", "init", "clone", "lfs", "branch", "tag", "remote", "stash", "worktree",
+        "submodule", "notes", "symbolic-ref", "config", "fetch"],
+    "git_deny": [
+        # Writes a commit.
+        "commit", "revert", "am",
+        # Moves a ref, or the work under it.
+        "merge", "rebase", "cherry-pick", "checkout", "switch", "branch", "reset", "tag",
+        "update-ref", "symbolic-ref", "bisect", "filter-branch", "worktree", "submodule",
+        # Loses uncommitted work, or hides it. `stash` is here for the second
+        # reason: stash, merge, pop is how a dirty tree gets past the broker's
+        # refusal to merge one.
+        "restore", "clean", "stash", "rm", "mv",
+        # Sends to a remote, or decides which one. `fetch` only reads one.
+        "push", "pull", "remote"],
+    # What the family is using runs in containers and user units, and a restart
+    # there is the lights or the chat going away (2026-12-24: all of these were
+    # allowed). Reading stays: `ps`, `logs`, `docker exec X cat /app/...`.
+    "docker_read": ["ps", "logs", "images", "stats", "top", "version", "info", "port", "diff",
+                    "history", "search", "events", "ls", "list"],
+    "compose_read": ["ps", "logs", "ls", "images", "version", "top", "port"],
+    "docker_deny": ["stop", "start", "restart", "kill", "rm", "rmi", "down", "up", "pause",
+                    "unpause", "update", "rename", "prune", "recreate", "push", "pull", "tag",
+                    "load", "import", "commit", "swarm"],
+    "systemctl_read": ["status", "is-active", "is-enabled", "is-failed", "is-system-running",
+                       "show", "cat", "help", "get-default", "list-units", "list-unit-files",
+                       "list-timers", "list-sockets", "list-dependencies", "list-jobs", "list-paths"],
+    "systemctl_deny": ["start", "stop", "restart", "try-restart", "reload",
+                       "reload-or-restart", "kill", "enable", "disable", "reenable", "mask", "unmask",
+                       "edit", "revert", "set-property", "reset-failed", "daemon-reload", "daemon-reexec",
+                       "isolate", "link", "set-environment", "unset-environment", "import-environment",
+                       "poweroff", "reboot", "halt", "suspend", "hibernate"],
+    "home_stack_read": ["list", "check", "plan", "models", "help"],
+    "home_stack_deny": ["deploy", "install", "backup", "gpu", "ollama", "llamacpp", "card", "improve"],
+    # Another account, another namespace, or the machine itself.
+    "never": ["sudo", "su", "doas", "pkexec", "runuser", "systemd-run", "nsenter", "chroot",
+              "unshare", "machinectl", "loginctl", "busctl", "at", "batch", "reboot", "shutdown",
+              "poweroff", "halt"],
+    # The benchmark's answer key, by any route to it -- `cat`, `git show HEAD:…`,
+    # a grep. A fixer that can read the cases can fix to the test
+    # (docs/self-improvement.md); `improve start` leaves the file out of the
+    # worktree, and this refuses the rest.
+    "hidden": ["bench/cases.json"],
     # Installing into the account the shell runs as, past the distribution's
     # own refusal. Measured 2026-11-28: a local-model turn without pytest in
     # its checkout ran `pip install --break-system-packages pytest`, which put
     # it in the person's ~/.local. A project's own venv (`uv sync`,
     # `.venv/bin/pip`) needs no such flag.
-    "*--break-system-packages*": "deny",
-    # Last match wins, so the read-only spellings come back after
-    # the blanket refusals above. `git branch` and `git tag` with
-    # no arguments *list*; refusing them refuses the plainest
-    # answer to "what is on this checkout", which the paragraph
-    # above promises is the agent's own. Exact strings, not globs:
-    # an argument that could mutate must not slip in behind one.
-    "git branch": "allow",
-    "git branch -a": "allow",
-    "git branch -v": "allow",
-    "git branch -vv": "allow",
-    "git branch --all": "allow",
-    "git branch --list": "allow",
-    "git branch --show-current": "allow",
-    "git tag": "allow",
-    "git tag -l": "allow",
-    "git tag --list": "allow",
-    "git remote -v": "allow",
+    "flags": ["--break-system-packages"],
 }
+
+
+def opencode_bash_rules(shell: dict) -> dict:
+    """PROGRAMMER_SHELL as OpenCode's `permission.bash`: globs, last match wins."""
+    rules = {"*": "allow"}
+    # `rm` and `mv` end at a space: `*git rm*` is also `git rmdir-something`.
+    rules.update({f"*git {v}{' ' if v in ('rm', 'mv') else ''}*": "deny" for v in shell["git_deny"]})
+    # A refspec moves a local branch.
+    rules["*git fetch*:*"] = "deny"
+    # The verb patterns match a literal `git <verb>`, so a word between the two
+    # slips past every one of them. Measured: `git -C . merge master` ran, and
+    # answered "Already up to date." These forms are how you point git at
+    # another tree, and a glob cannot see which verb follows.
+    for form in ("git -C", "git -c", "git --git-dir", "git --work-tree", "git --exec-path",
+                 "GIT_DIR=", "GIT_WORK_TREE="):
+        rules[f"*{form}*"] = "deny"
+    for v in shell["docker_deny"]:
+        rules[f"*docker {v}*"] = rules[f"*docker* compose* {v}*"] = "deny"
+        rules[f"*docker-compose* {v}*"] = "deny"
+    rules.update({f"*systemctl*{v}*": "deny" for v in shell["systemctl_deny"]})
+    rules.update({f"*home-stack {v}*": "deny" for v in shell["home_stack_deny"]})
+    rules["*deploy/deploy.py*"] = "deny"
+    # `at` and `su` are inside too many words for a glob.
+    rules.update({f"*{v} *": "deny" for v in shell["never"] if len(v) > 2})
+    rules.update({f"*{x}*": "deny" for x in shell["hidden"] + shell["flags"]})
+    # The read-only spellings come back after the refusals above. `git branch`
+    # and `git tag` with no arguments *list*; refusing them refuses the plainest
+    # answer to "what is on this checkout". Exact strings, not globs: an
+    # argument that could mutate must not slip in behind one.
+    rules.update({x: "allow" for x in (
+        "git branch", "git branch -a", "git branch -v", "git branch -vv", "git branch --all",
+        "git branch --list", "git branch --show-current", "git tag", "git tag -l", "git tag --list",
+        "git remote -v")})
+    return rules
+
+
+PROGRAMMER_BASH_RULES = opencode_bash_rules(PROGRAMMER_SHELL)
 
 
 # Where the Programmer's shell may name a path although it is outside the
 # workspace: the system's own binaries and libraries, and the devices a command
 # line redirects to. OpenCode lets these through as well; without them `make
 # 2>/dev/null` and `/usr/bin/env python3` are refused, and a refusal nobody can
-# act on is one the model works around.
+# act on is one the model works around. A process's state under /proc and the
+# serial ports a board shows up on (/dev/ttyUSB*, /dev/ttyACM*) are the guard's
+# own to tell apart.
 OMP_GUARD_SYSTEM = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt", "/etc/alternatives",
                     "/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/zero",
-                    "/dev/urandom", "/proc/self", "/proc/cpuinfo", "/proc/meminfo"]
+                    "/dev/urandom", "/etc/os-release"]
 
 
 def omp_servers(cfg: dict) -> dict[str, str]:
@@ -4954,10 +5009,32 @@ def build_omp_models(fallback: dict) -> str:
     return json.dumps(conf, indent=2) + "\n"     # JSON is YAML
 
 
-def build_omp_settings(fallback: dict) -> str:
+def house_search_url(cfg: dict) -> str:
+    """The house's own SearXNG as the host sees it, or '' while home-search is off."""
+    if not (((cfg.get("services") or {}).get("home-search") or {}).get("enabled")):
+        return ""
+    return interpolate("http://{hosts.compute.address}:{services.home-search.port}", cfg)
+
+
+# omp's tools. `task` (its sub-agents) is left out on purpose: nothing counts
+# what the Programmer spends yet, so theirs would escape the spend limits
+# (docs/opencode-programmer.md).
+OMP_TOOLS = "read,bash,edit,write,grep,glob,todo,lsp"
+
+
+def build_omp_settings(fallback: dict, search: str = "") -> str:
     """config.yml: compaction where the household runs it (160k of a 256k
     window), MCP tools as tools rather than behind a discovery tool, and
-    nothing that reaches out on its own."""
+    nothing that reaches out on its own.
+
+    *search* is the house's SearXNG. omp's own chain is eleven services, most
+    of them other people's, so it is replaced by that one with no fallback; and
+    `webKeyless` off keeps opening a page from going through a reader service.
+
+    omp-serve also passes this file as `--config`, which wins over a project's
+    own `.omp/config.yml`: omp starts in the project's folder, and what a
+    repository carries (MCP servers, language servers, extensions) is a command
+    omp would run without the guard seeing it."""
     conf = {
         "compaction": {"enabled": True, "thresholdTokens": fallback["omp_compact_at"]},
         "tools": {"xdev": False},
@@ -4965,6 +5042,16 @@ def build_omp_settings(fallback: dict) -> str:
         "startup": {"checkUpdate": False},
         "dev": {"autoqa": False},
         "marketplace": {"autoUpdate": "off"},
+        "extensions": [],
+        "mcp": {"enableProjectConfig": False},
+        "lsp": {"projectConfig": False, "localBinaries": False, "shared": False},
+        "providers": {"webKeyless": False},
+        "web_search": {"enabled": bool(search)},
+        # A photo for the local model, which cannot see, would otherwise be
+        # described by whatever model can: the hosted one.
+        "images": {"describeForTextModels": False},
+        **({"searxng": {"endpoint": search}, "modelRoles": {"web": "web/searxng"},
+            "retry": {"fallbackChains": {"web": []}}} if search else {}),
         "setupVersion": 2,
     }
     return json.dumps(conf, indent=2) + "\n"
@@ -4978,18 +5065,78 @@ def build_omp_mcp(member: str, token: str, port: int) -> str:
         "headers": {"X-Alfred-User": member, "X-Alfred-Token": token}}}}, indent=2) + "\n"
 
 
+PROGRAMMER_AGENT = "alfred-programmer.md"
+
+
+def programmer_coders(cfg: dict) -> list[str]:
+    """The members who write code themselves (`members[].codes`): member ids."""
+    return [m["id"] for m in cfg.get("members") or [] if isinstance(m, dict) and m.get("codes") and m.get("id")]
+
+
+def programmer_persona(agent_md: str, codes: bool) -> str:
+    """The Programmer's instructions for one member. For somebody who writes
+    code, the sections of alfred-programmer.codes.md take the place of the ones
+    with the same heading; the rest -- git, security, deploys -- is one text."""
+    if not codes:
+        return agent_md
+    variant = (ROOT / "deploy/host/opencode/alfred-programmer.codes.md").read_text(encoding="utf-8")
+    renamed = {"Never narrate your own work": "What you show"}
+    split = lambda text: re.split(r"^(?=## )", text, flags=re.M)
+    title = lambda part: part[3:].split("\n", 1)[0].strip()
+    new = {title(p): p for p in split(variant) if p.startswith("## ")}
+    out, used = [], set()
+    for part in split(agent_md):
+        name = renamed.get(title(part), title(part)) if part.startswith("## ") else ""
+        used.add(name)
+        out.append(new[name].rstrip() + "\n\n" if name in new else part)
+    if set(new) - used:
+        raise DeployError(f"alfred-programmer.codes.md replaces sections alfred-programmer.md does not have: "
+                          f"{', '.join(sorted(set(new) - used))}")
+    return "".join(out)
+
+
+def alfred_mcp_usage() -> list[str]:
+    """`create_branch <project> <name> [--base …]`, one line a household tool,
+    read from the MCP server's own source so it is never behind it."""
+    import ast
+    tree = ast.parse((ROOT / "services/alfred-mcp/alfred_mcp/server.py").read_text(encoding="utf-8"))
+    lines = []
+    for f in tree.body:
+        if not isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                or not any(ast.unparse(d).startswith("mcp.tool") for d in f.decorator_list):
+            continue
+        names = [a.arg for a in f.args.args if a.arg != "ctx"]
+        need = len(names) - len(f.args.defaults)
+        lines.append(" ".join([f.name] + [f"<{n}>" for n in names[:need]]
+                              + [f"[--{n} …]" for n in names[need:]]))
+    return lines
+
+
 def build_omp_persona(agent_md: str) -> str:
     """The Programmer's prompt for omp: OpenCode's agent file without its front
-    matter. One prompt for both harnesses."""
-    return re.sub(r"\A---\n.*?\n---\n+", "", agent_md, flags=re.S)
+    matter, plus how omp spells the household's tools. OpenCode offers them as
+    tools; omp puts them behind a shell command, and a turn that was not told
+    so spent two of its three minutes looking for them (2026-12-24)."""
+    body = re.sub(r"\A---\n.*?\n---\n+", "", agent_md, flags=re.S)
+    return body.rstrip() + "\n\n" + (
+        "## The household's tools are shell commands here\n\n"
+        "`list_projects`, `create_branch`, `commit_changes` and the rest of the household's tools\n"
+        "named above are run in `bash` as `mcp-alfred <tool>`. These are all of them; do not look\n"
+        "for them or ask for their `--help` first:\n\n```\n"
+        + "\n".join(f"mcp-alfred {line}" for line in alfred_mcp_usage())
+        + "\n```\n\nQuote an argument with spaces. For a long text, "
+        "pass everything as JSON on stdin: `mcp-alfred <tool> -j - <<'EOF'`.\n"
+        "You start inside the conversation's project when it is checked out: begin with the\n"
+        "files the request is about, not with `list_projects`.\n")
 
 
 def build_omp_guard(workspace: str, improve: str, member: str, home: str) -> str:
     """guard.json for omp's guard extension (deploy/host/omp/guard.ts).
 
     The same fence OpenCode is given in build_opencode_config, in the shape the
-    guard reads: the shell rules entry for entry, and the directories its
-    `external_directory` block allows. One list, two harnesses.
+    guard reads: PROGRAMMER_SHELL, which OpenCode's globs are rendered from, and
+    the directories its `external_directory` block allows. One source, two
+    harnesses. *member* is how the guard knows another member's container.
     """
     allow = []
     if workspace:
@@ -4997,8 +5144,8 @@ def build_omp_guard(workspace: str, improve: str, member: str, home: str) -> str
     if improve:
         allow.append(improve.rstrip("/"))
     allow.append("/tmp")
-    return json.dumps({"bash": dict(PROGRAMMER_BASH_RULES), "allow": allow,
-                       "system": OMP_GUARD_SYSTEM, "home": home}, indent=2) + "\n"
+    return json.dumps({"shell": PROGRAMMER_SHELL, "allow": allow, "system": OMP_GUARD_SYSTEM,
+                       "home": home, "member": member}, indent=2) + "\n"
 
 
 def build_opencode_config(member: str, token: str, port: int,
@@ -5655,6 +5802,41 @@ def apply_site_timezone(config_json: str, cfg: dict) -> str:
     return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
 
 
+# nanobot's model fields and the field naming each one's provider.
+MODEL_PROVIDER_FIELDS = {
+    "modelPowerful": "providerPowerful", "subagentModel": "subagentProvider",
+    "planModel": "planProvider", "planStepModel": "planStepProvider",
+    "heartbeatModel": "heartbeatProvider", "classifierModel": "classifierProvider",
+    "visionModel": "visionProvider"}
+
+
+def name_shipped_providers(defaults: dict) -> None:
+    """Give every model the shipped file names without a provider the one that
+    file runs on, before `assistant.models` moves the default.
+
+    nanobot reads a missing provider as "the default one". That is right in the
+    file as shipped and wrong the moment `everyday` goes to another provider:
+    each name the site config does not set then follows it to an account that
+    may not serve it. One place, for the roles, the professions and the rescue.
+    """
+    home = defaults.get("provider")
+    if not home:
+        return
+    for field, provider_field in MODEL_PROVIDER_FIELDS.items():
+        if defaults.get(field) and not defaults.get(provider_field):
+            defaults[provider_field] = home
+    for role, model in (defaults.get("modelProfiles") or {}).items():
+        if model and not role.startswith("_"):
+            by_role = defaults.setdefault("providerProfiles", {})
+            by_role[role] = by_role.get(role) or home
+    raw = defaults.get("modelFallback")
+    if raw:
+        named = [{"model": e, "provider": home} if isinstance(e, str)
+                 else {"provider": home, **e}
+                 for e in (raw if isinstance(raw, list) else [raw]) if e]
+        defaults["modelFallback"] = named if isinstance(raw, list) else named[0]
+
+
 def apply_model_choices(config_json: str, cfg: dict) -> str:
     """Write `assistant.models` into a nanobot config, returning the new text.
 
@@ -5695,6 +5877,7 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
 
     doc = json.loads(config_json)
     defaults = doc.setdefault("agents", {}).setdefault("defaults", {})
+    name_shipped_providers(defaults)
     # A provider block for every local instance the file does not already
     # carry. `ollama` and `ollama_vision` are in the shipped files, read from
     # the environment; any other instance is added here with its address
@@ -5852,10 +6035,6 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
         existing.update(per_profile)
         defaults["reasoningEffortProfiles"] = existing
 
-    # No provider key of its own, and that is the design rather than an
-    # omission: the swap happens inside whichever provider instance the failing
-    # route already built, so a fallback naming a second provider could not be
-    # honoured. check_fallback_model refuses one before we get here.
     # A chain, not a name: the household's choice first, then the internal list.
     # One fallback shares its fate with the model it rescues -- see
     # OUTAGE_FALLBACKS for the outage that proved it.
@@ -5875,9 +6054,7 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
     # that cleared the setting has said something -- and the list is only known
     # to be reachable *because* that check proved the configured fallback is a
     # hosted model on this gateway. Appending these to a house whose roles run
-    # on `ollama:` would put three OpenCode Zen names in front of a local base
-    # URL: three guaranteed failures on the end of every exhausted ladder, which
-    # is the exact shape that check exists to refuse.
+    # on `ollama:` would send its turns to a hosted gateway nobody chose.
     if "fallback" in models:
         _raw = models["fallback"]
         _wanted = [str(v).strip()
@@ -5903,18 +6080,13 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
         # to api.together.xyz.
         _first_zen = next((v for v in _wanted
                            if split_model(v)[1] == "custom"), None)
-        # A bare name means "the provider this route already runs on", and
-        # that is a different provider per route: `model` may be on together
-        # while `subagentModel` is still on OpenCode Zen. Written bare, one
-        # fallback name therefore addresses two different endpoints, and it can
-        # only exist on one of them -- so the sub-agent's rescue was a together
-        # model name posted at OpenCode Zen, a 404 on top of the outage it was
-        # rescuing. Comparing against `everyday` hid that, because everyday is
-        # the one route that happens to agree.
-        #
-        # So the provider is attached unless the whole thing is OpenCode Zen,
-        # where bare is what it has always meant and where the OUTAGE_FALLBACKS
-        # extras -- names only that gateway routes -- are appended.
+        # Every entry carries its provider, OpenCode Zen's included. nanobot
+        # gives a bare name the *default* provider, so "bare means Zen" held
+        # only while `everyday` was on Zen: once it moved to Anthropic, the Zen
+        # rescues (and the extras below) were all posted to the Anthropic
+        # account they were there to outlive, and the night it ran out of
+        # credit (2026-12-24) no hosted rescue answered. Nothing below may
+        # write a bare name again.
         chain, seen = [], set()
         for entry in _wanted:
             ename, eprov = split_model(entry)
@@ -5922,13 +6094,13 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
             extras = (OUTAGE_FALLBACKS
                       if eprov == "custom" and entry == _first_zen else ())
             for candidate in ((ename, *extras) if ename else ()):
-                if not candidate or candidate in seen:
+                # One name on two hosts is two rescues.
+                if not candidate or (candidate, eprov) in seen:
                     continue
                 if candidate != ename and candidate in in_use:
                     continue
-                seen.add(candidate)
-                chain.append(candidate if eprov == "custom"
-                             else {"model": candidate, "provider": eprov})
+                seen.add((candidate, eprov))
+                chain.append({"model": candidate, "provider": eprov})
         # A cross-provider entry is routed to that provider's own client, which
         # this config file has to declare or there is no client to build. The
         # rescue path walks past what it cannot build rather than raising --
@@ -5944,7 +6116,11 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
         if programmer_local_roles(cfg):
             declared.add(PROGRAMMER_LOCAL_PROVIDER)
         for entry in chain:
-            if isinstance(entry, dict) and entry["provider"] not in declared:
+            # A fragment with no provider section is not a config to judge, and
+            # Zen is what such a one has always meant.
+            if entry["provider"] == "custom" and "providers" not in doc:
+                continue
+            if entry["provider"] not in declared:
                 raise DeployError(
                     f"assistant.models.fallback runs on {entry['provider']}, "
                     f"which this assistant's config does not declare.\n"
@@ -5955,8 +6131,7 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
                     f"one of: {', '.join(sorted(declared)) or 'nothing'}."
                 )
         if chain:
-            # One entry stays a plain string: the schema takes either, and a
-            # house that named one model should see one model in its config.
+            # One entry stays one entry: the schema takes either shape.
             defaults["modelFallback"] = chain[0] if len(chain) == 1 else chain
         else:
             defaults.pop("modelFallback", None)
@@ -7756,7 +7931,12 @@ def example_config() -> dict:
         cfg = load_yaml(ROOT / "config" / "home-stack.example.yml")
         apply_service_renames(cfg)
         apply_config_defaults(cfg)
-        _EXAMPLE_CONFIG = derive(cfg, {})
+        # What it would be warned about is the example's, and reads like ours.
+        out.muted = True
+        try:
+            _EXAMPLE_CONFIG = derive(cfg, {})
+        finally:
+            out.muted = False
     return _EXAMPLE_CONFIG
 
 
@@ -8025,6 +8205,14 @@ def unit_image_tags(unit: dict) -> list[str]:
 # apart from "unset", which a restore answers by removing the tag: a transient
 # error must never turn into deleting a tag that existed.
 UNKNOWN_IMAGE = "?"
+
+
+def failed_test_output(text: str) -> str:
+    """What a red suite is reported with: its failing lines, then its end. The
+    end alone is often a page of checks that passed after the one that did not."""
+    failing = [line[:400] for line in text.splitlines()
+               if re.search(r"\bFAIL(ED)?\b|^E  |AssertionError|Traceback", line)][:20]
+    return "\n".join(failing + ["...", text[-800:]])
 
 
 def image_ids(target, tags: list[str], remote_dir: str) -> dict[str, str | None]:
@@ -8581,8 +8769,10 @@ def deploy_service(name: str, spec: dict, cfg: dict, secrets: dict,
                     tmp.unlink(missing_ok=True)
 
                 for src in agents:
-                    body = apply_household_language(
-                        src.read_text(encoding="utf-8"), cfg)
+                    body = src.read_text(encoding="utf-8")
+                    if src.name == PROGRAMMER_AGENT:
+                        body = programmer_persona(body, member in programmer_coders(cfg))
+                    body = apply_household_language(body, cfg)
                     # opencode's own per-agent model selection. The line is
                     # dropped rather than left empty when no model is named:
                     # `model:` with nothing after it is a parse error, and an
@@ -8994,7 +9184,7 @@ def deploy_service(name: str, spec: dict, cfg: dict, secrets: dict,
                     raise DeployError(
                         f"tests failed before deploy; the running service was not "
                         f"touched and its image tags were put back\n"
-                        f"    {(result.stdout or '')[-800:]}"
+                        f"    {failed_test_output(result.stdout or '')}"
                     )
                 out.ok("tests passed")
         except BaseException:
