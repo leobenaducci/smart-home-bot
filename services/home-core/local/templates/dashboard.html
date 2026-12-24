@@ -59,15 +59,15 @@
     .tile .icon { font-size:1.5rem; line-height:1.2; }
     .tile .txt { min-width:0; }
     .tile .name { font-family:var(--display); font-weight:600; font-size:.98rem;
-                  color:var(--ink-deep); }
+                  color:var(--ink); }
     .tile .desc { font-size:.76rem; color:var(--ink-soft); margin-top:.15rem;
                   overflow-wrap:anywhere; }
     /* Extensions are marked, and deliberately not hidden away in small type:
        when one of these breaks it is nobody's job here to fix it, and the wall
        should say so before somebody files it against the stack. */
-    .tile .tag { display:inline-block; margin-top:.35rem; font-size:.66rem;
+    .tile .tag { display:inline-block; margin-top:.35rem; font-size:.75rem;
                  font-family:var(--mono); text-transform:uppercase;
-                 letter-spacing:.05em; color:var(--honey-deep);
+                 letter-spacing:.05em; color:var(--honey-word);
                  border:1px solid var(--honey-lt); border-radius:var(--r-pill);
                  padding:.05rem .45rem; }
     .empty { color:var(--ink-soft); font-size:.85rem; padding:.6rem 0 1rem; }
@@ -76,6 +76,7 @@
     .away { margin-top:2rem; font-size:.76rem; color:var(--ink-soft);
             border-top:1px solid var(--line); padding-top:.8rem; }
   </style>
+  {% include '_readable.html' %}
   <link rel="stylesheet" href="/theme.css">
   <script>
     /* Pick up a theme Alfred set while this page was open. See /theme/version. */
@@ -126,7 +127,7 @@
     <span>🏠</span>
     <h1>{{ t('portal.greeting', name=user) }}</h1>
     {% if locales|length > 1 %}
-      <select onchange="location.search = '?lang=' + this.value" aria-label="Language">
+      <select onchange="location.search = '?lang=' + this.value" aria-label="{{ t('common.language') }}">
         {% for l in locales %}
           <option value="{{ l.code }}" {% if l.code == locale %}selected{% endif %}>{{ l.name }}</option>
         {% endfor %}
@@ -163,6 +164,8 @@
     {% if not total %}<p class="empty">{{ t('portal.no_services') }}</p>{% endif %}
     {% if not at_home %}<p class="away">{{ t('portal.away_note') }}</p>{% endif %}
   </main>
-
+  {% include '_say_error.html' %}
+  {% include '_outbox.html' %}
+  <script>Outbox.mount();</script>
 </body>
 </html>

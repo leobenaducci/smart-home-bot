@@ -92,11 +92,11 @@ class QuickAddActivity : Activity() {
             isClickable = true      // a tap on the sheet is not a tap outside it
         }
         sheet.addView(TextView(this).apply {
-            text = "Nuevo recordatorio o evento"; textSize = 17f; setTextColor(ink)
+            text = getString(R.string.quick_title); textSize = 17f; setTextColor(ink)
             setTypeface(typeface, Typeface.BOLD)
         })
         input = EditText(this).apply {
-            hint = "Qué y cuándo (ej.: dentista el viernes a las 16:00)"
+            hint = getString(R.string.quick_hint)
             textSize = 16f; setTextColor(ink); setHintTextColor(muted)
             minLines = 2; maxLines = 5
             background = round(if (dark) 0xFF151514.toInt() else Color.WHITE, 14, line)
@@ -112,7 +112,7 @@ class QuickAddActivity : Activity() {
             addView(TextView(context).apply {
                 text = "✕"; textSize = 13f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xAA000000.toInt()) }
-                contentDescription = "Quitar la foto"
+                contentDescription = getString(R.string.photo_remove)
                 setOnClickListener { setImage(null, null) }
             }, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.TOP or Gravity.END))
         }
@@ -124,12 +124,12 @@ class QuickAddActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
 
         actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        actions.addView(chip("🎤 Dictar") { dictate() })
-        actions.addView(chip("🖼 Foto") { pickImage() }, LinearLayout.LayoutParams(
+        actions.addView(chip(getString(R.string.dictate)) { dictate() })
+        actions.addView(chip(getString(R.string.photo)) { pickImage() }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
         actions.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         actions.addView(TextView(this).apply {
-            text = "Enviar"; textSize = 15f; setTextColor(plaster); setTypeface(typeface, Typeface.BOLD)
+            text = getString(R.string.send); textSize = 15f; setTextColor(plaster); setTypeface(typeface, Typeface.BOLD)
             background = round(wall, 20)
             setPadding(dp(18), dp(10), dp(18), dp(10))
             setOnClickListener { send() }
@@ -138,7 +138,7 @@ class QuickAddActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) })
 
         done = TextView(this).apply {
-            text = "Listo"; textSize = 15f; setTextColor(plaster); setTypeface(typeface, Typeface.BOLD)
+            text = getString(R.string.done); textSize = 15f; setTextColor(plaster); setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER; background = round(wall, 20); visibility = View.GONE
             setPadding(dp(18), dp(10), dp(18), dp(10))
             setOnClickListener { finish() }
@@ -203,17 +203,17 @@ class QuickAddActivity : Activity() {
         try {
             val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException()
             if (bytes.size > MAX_AUDIO_BYTES) {
-                main.post { Toast.makeText(this, "Ese audio es demasiado largo", Toast.LENGTH_LONG).show() }
+                main.post { Toast.makeText(this, getString(R.string.audio_long), Toast.LENGTH_LONG).show() }
                 return
             }
             val mime = type.ifBlank { "audio/ogg" }.substringBefore(';')
             val url = "data:$mime;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
             main.post {
                 audio = url
-                say("🎙 Audio adjunto: Alfred lo va a escuchar.")
+                say(getString(R.string.audio_added, getString(R.string.assistant_name)))
             }
         } catch (e: Exception) {
-            main.post { Toast.makeText(this, "No pude leer ese audio", Toast.LENGTH_SHORT).show() }
+            main.post { Toast.makeText(this, getString(R.string.audio_unread), Toast.LENGTH_SHORT).show() }
         }
     }
 
@@ -230,11 +230,11 @@ class QuickAddActivity : Activity() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Qué y cuándo")
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, getString(R.string.what_when))
         try {
             startActivityForResult(intent, REQ_SPEECH)
         } catch (e: Exception) {
-            Toast.makeText(this, "Este teléfono no tiene dictado", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.no_dictation), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -243,7 +243,7 @@ class QuickAddActivity : Activity() {
         try {
             startActivityForResult(Intent.createChooser(intent, "Elegir una foto"), REQ_IMAGE)
         } catch (e: Exception) {
-            Toast.makeText(this, "No hay dónde elegir una foto", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.no_gallery), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -284,11 +284,11 @@ class QuickAddActivity : Activity() {
             main.post {
                 if (first) setImage(url, fit) else {
                     moreImages.add(url)
-                    say("🖼 ${moreImages.size + 1} capturas adjuntas")
+                    say(getString(R.string.photos_added, moreImages.size + 1))
                 }
             }
         } catch (e: Exception) {
-            main.post { Toast.makeText(this, "No pude leer esa foto", Toast.LENGTH_SHORT).show() }
+            main.post { Toast.makeText(this, getString(R.string.photo_unread), Toast.LENGTH_SHORT).show() }
         }
     }
 
@@ -311,13 +311,13 @@ class QuickAddActivity : Activity() {
         val img = image
         val voice = audio
         if (text.isEmpty() && img == null && voice == null) {
-            Toast.makeText(this, "Escribe, dicta o adjunta una foto", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.quick_empty), Toast.LENGTH_SHORT).show()
             return
         }
         sending = true
         input.isEnabled = false
         actions.visibility = View.GONE
-        say("Alfred lo está anotando…")
+        say(getString(R.string.quick_noting, getString(R.string.assistant_name)))
         Thread {
             val body = JSONObject().put("text", text)
             if (img != null) body.put("image", img)
@@ -326,7 +326,7 @@ class QuickAddActivity : Activity() {
             val started = FamilyApi.post("/chat/api/quick-add", body)
             val id = started?.optString("reply_id").orEmpty()
             if (id.isEmpty()) {
-                main.post { failed("No pude llegar a Alfred. Abre la app y revisa que tengas la sesión iniciada.") }
+                main.post { failed(getString(R.string.quick_failed, getString(R.string.assistant_name))) }
                 return@Thread
             }
             var reply: String? = null
@@ -339,7 +339,7 @@ class QuickAddActivity : Activity() {
             AlfredWidget.refresh(applicationContext)
             main.post {
                 sending = false
-                say(reply?.ifBlank { null } ?: "Alfred sigue con eso; su respuesta va a quedar en el chat.")
+                say(reply?.ifBlank { null } ?: getString(R.string.quick_later, getString(R.string.assistant_name)))
                 done.visibility = View.VISIBLE
             }
         }.start()

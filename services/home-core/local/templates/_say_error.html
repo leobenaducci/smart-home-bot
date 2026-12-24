@@ -1,0 +1,33 @@
+{# Why something did not work, in words a person can act on.
+
+   One copy for every page, because "Error 500", "Failed to fetch" and
+   "undefined is not an object" were what each of them printed on its own.
+
+   httpError(response, data)  an Error to throw: the server's own sentence when
+                              it sent one, otherwise what that status means here
+   sayError(error)            the sentence to show for whatever was caught. A
+                              browser reports a dead connection as a TypeError in
+                              English; so is a bug in the page, and neither text
+                              is for the family. #}
+<script>
+(function () {
+  var T = { offline: {{ t('common.err_offline') | tojson }}, server: {{ t('common.err_server') | tojson }},
+            signedOut: {{ t('common.err_signed_out') | tojson }}, denied: {{ t('common.err_not_allowed') | tojson }},
+            tooBig: {{ t('common.err_too_big') | tojson }}, failed: {{ t('common.err_failed') | tojson }},
+            away: {{ t('common.err_away') | tojson }} };
+  window.httpError = function (r, data) {
+    var said = data && typeof data.error === 'string' && data.error;
+    // Two texts other programs compare, so they are translated here and not there.
+    if (/^(Available only at home|No disponible fuera de la casa)/.test(said || '')) return new Error(T.away);
+    var s = (r && r.status) || 0;
+    return new Error(said || (s === 401 ? T.signedOut : s === 403 ? T.denied : s === 413 ? T.tooBig
+                              : s >= 500 ? T.server : T.failed));
+  };
+  window.sayError = function (e) {
+    if (!e || !e.message) return T.failed;
+    if (navigator.onLine === false || /failed to fetch|networkerror|load failed/i.test(e.message)) return T.offline;
+    if (e.name !== 'Error') { console.error(e); return T.failed; }
+    return e.message;
+  };
+})();
+</script>

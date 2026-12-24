@@ -153,7 +153,9 @@ def map_model_fallback(data: dict[str, Any]) -> dict[str, Any]:
     Upstream insists a *string* fallback names a model preset. Ours is a bare
     model name meaning "the same provider as the role", so each entry becomes
     an inline ``{model, provider}`` candidate on the default provider. An entry
-    that already names a provider keeps it. An explicit ``fallbackModels`` wins.
+    that already names a provider keeps it, and the deployer writes one on every
+    entry: a rescue meant for another account must not follow the default one.
+    An explicit ``fallbackModels`` wins.
     """
     raw = data.get("modelFallback", data.get("model_fallback"))
     if raw is None or "fallbackModels" in data or "fallback_models" in data:

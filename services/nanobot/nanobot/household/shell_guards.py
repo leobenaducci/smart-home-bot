@@ -84,6 +84,7 @@ _SKILL_OWNED_SIGNALS: tuple[tuple[str, str], ...] = (
     ("/chat/notifications", "notifications"),
     ("/chat/calendar", "calendar"),
     ("/chat/whatsapp", "whatsapp"),
+    ("/chat/calls", "calls"),
     ("/chat/dm", "family-message"),
     ("/chat/ask-family", "family-message"),
     ("/menu/api", "menu"),

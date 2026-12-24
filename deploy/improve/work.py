@@ -305,9 +305,13 @@ def commit(d: Path, repos: list[dict], rid: str, name: str, message: str,
     user = _git(repo["path"], "config", "user.name", check=False) or "Alfred"
     if not email:
         raise WorkError(f"{name} has no user.email to commit as")
+    digest = checks.diff_digest(path)
     _git(path, "add", "-A")
     _git(path, "-c", f"user.name={user}", "-c", f"user.email={email}", "commit", "-q",
          "-m", f"{message}\n\nFix request #{rid}, made in the Programmer.")
+    # Which test and benchmark runs were of this commit (checks.unproven).
+    checks._save(d, rid, name, "commit", {"commit": _git(path, "rev-parse", "HEAD"),
+                                          "digest": digest})
     return _git(path, "log", "-1", "--format=%h %s") + "\n" + _git(path, "show", "--stat",
                                                                     "--format=", "HEAD")
 

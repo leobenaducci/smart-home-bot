@@ -118,6 +118,7 @@ class Fake:
 
 
 emitted = []
+real_emit = A._turn_emit
 A._turn_emit = lambda t, ev: emitted.append(ev)
 A._studio_card = lambda: {}
 
@@ -177,6 +178,22 @@ check("its thinking is a note beside the steps, not the answer",
       steps("note"))
 check("the person is told the local model is answering",
       any("hint" in e for e in emitted), emitted[:3])
+
+check("a conversation about no project names none", "project" not in sent[0]["json"], sent)
+about = A._turn_new(LOGIN, "homeweb:999000111:2026-09-02:dev", "2026-09-02", None, "programmer", project="engine")
+t, _, fake = run([{"type": "tool", "id": "c1", "name": "edit",
+                   "args": {"input": "@@:open src/a.cpp\n@@:find\nx\n@@:rep\ny\n@@:open src/b.cpp\n@@:find\nx\n@@:rep\ny"}},
+                  {"type": "tool", "id": "c2", "name": "lsp",
+                   "args": {"action": "references", "file": "src/a.cpp", "line": 3, "symbol": "draw"}},
+                  {"type": "tool", "id": "c3", "name": "web_search", "args": {"query": "vulkan shadow bias"}},
+                  {"type": "end", "status": "completed"}], turn=about)
+check("one about a project works in its folder", fake.to("/v1/turn")[0]["json"].get("project") == "engine")
+check("omp's own edit format, the language server and a search say what they are on",
+      [s.get("detail") for s in steps("tool")]
+      == ["src/a.cpp, src/b.cpp", "references draw src/a.cpp", "vulkan shadow bias"], steps("tool"))
+about["project"] = A.IMPROVE_PROJECT
+t, _, fake = run(GOOD, turn=about)
+check("Alfred himself is not a checkout", "project" not in fake.to("/v1/turn")[0]["json"])
 
 print("\na refusal from the guard is a failed step the model can read")
 t, (err, retry), fake = run([
@@ -356,6 +373,217 @@ check("without omp-only, opencode's readiness is still asked (it may take the tu
 A._opencode_ready, A._turn_attempt_opencode = _saved_ready, _saved_attempt_oc
 A.PROGRAMMER_OMP_ONLY = False
 A.PROGRAMMER_CLOUD_OMP_MODEL = ""
+
+print("\na follow-up is told what is new, and its own answer is not")
+A._turn_emit = lambda t, ev: emitted.append(ev)
+FDAY, FCONV = "2026-09-03", 1788400000000
+
+
+def said(role, text, **extra):
+    A.time.sleep(0.01)
+    A.append_user_history(LOGIN, {"role": role, "text": text, "ts": int(A.time.time() * 1000), "conv": FCONV,
+                                  **extra}, FDAY, "programmer")
+    A.time.sleep(0.01)
+
+
+def ask(text, frames=GOOD, before_filing=lambda: None):
+    """One turn from the message to the filed reply; what omp was sent."""
+    said("user", text)
+    t = A._turn_new(LOGIN, f"homeweb:{LOGIN}:{FDAY}:dev:{FCONV}", FDAY, FCONV, "programmer")
+    t["backend"] = "opencode"
+    A._omp_health.clear()
+    A.requests = Fake(frames)
+    A._turn_attempt_opencode(t, A._compose_turn_content(LOGIN, text, [], [], "programmer", conv=FCONV))
+    before_filing()
+    A._turn_deliver(t)
+    A.time.sleep(0.01)
+    return A.requests.to("/v1/turn")[0]["json"]["text"]
+
+
+first = ask("make the shadows softer")
+check("the first message has nothing to hand over", "[Handover]" not in first, first[:200])
+second = ask("and the reflections?")
+check("the next one does not open with its own answer as somebody else's work",
+      "[Handover]" not in second and "Delivered in this" not in second and "Fixed it" not in second, second[-400:])
+third = ask("fine, commit it", before_filing=lambda: (said("user", "a queued one"),
+                                                      said("bot", "The icon is ready.", ev="ev-dlg")))
+fourth = ask("a queued one")
+check("what another Alfred delivered while it worked is news, and nothing else is",
+      "The icon is ready." in fourth and "[Handover]" not in fourth and "Fixed it" not in fourth
+      and fourth.count("a queued one") == 1, fourth[:900])
+A._opencode_seen_forget(f"{LOGIN}:{FCONV}:omp")
+check("an engine whose turn was stopped as stuck is still handed the whole conversation",
+      "[Handover]" in (again := ask("try again")) and "Fixed it" in again and "softer" in again, again[-800:])
+A.PROGRAMMER_CLOUD_OMP_MODEL, A.OPENCODE_LOCAL_FIRST = "anthropic/claude-haiku-5-5", False
+check("and so is the other engine, the first time it takes the conversation",
+      "[Handover]" in (other_engine := ask("now you")) and "try again" in other_engine, other_engine[-800:])
+A.PROGRAMMER_CLOUD_OMP_MODEL, A.OPENCODE_LOCAL_FIRST = "", True
+
+print("\none persona: the harness's own")
+old = A._persona_default("programmer")
+A.init_persona_db()
+A._persona_override_set(LOGIN, "programmer", "Metric units.")
+composed = A._compose_turn_content(LOGIN, "hi", [], [], "programmer", conv=FCONV)
+bare = A._without_persona(composed, "programmer")
+check("the assistant's persona is in the message, for when nanobot answers", old and old in composed)
+check("and leaves it on omp, with the person's own settings and the button rules kept",
+      old not in bare and "read_file" not in bare and "Metric units." in bare and ":::ask" in bare
+      and bare.startswith("[[[") and bare.endswith("hi"), bare[:300])
+pics = A._without_persona([{"type": "text", "text": composed}, {"type": "image_url", "image_url": {"url": "x"}}],
+                          "programmer")
+check("with a photo beside it too", old not in pics[0]["text"] and pics[1]["type"] == "image_url", pics[1:])
+A._persona_override_set(LOGIN, "programmer", "")
+
+print("\nphotos, and something said while it works")
+PNG = {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGk="}}
+with_photo = [{"type": "text", "text": "what is wrong here?"}, PNG]
+def turned(content):
+    t = A._turn_new(LOGIN, f"homeweb:{LOGIN}:{FDAY}:dev:{FCONV}", FDAY, FCONV, "programmer")
+    t["backend"] = "opencode"
+    A._omp_health.clear()
+    A.requests = Fake(GOOD)
+    out = A._turn_attempt_opencode(t, content)
+    return t, out, A.requests.to("/v1/turn")[0]["json"]
+t, out, sent = turned(with_photo)
+check("the local model cannot see: it is told there is a photo, in text",
+      out == (None, False) and isinstance(sent["text"], str) and "attached 1 photo" in sent["text"]
+      and "images" not in sent and "base64" not in sent["text"], sent)
+A.PROGRAMMER_CLOUD_OMP_MODEL, A.OPENCODE_LOCAL_FIRST = "anthropic/claude-haiku-5-5", False
+t, out, sent = turned(with_photo)
+check("the cloud model is given the photo itself",
+      sent.get("images") == [{"mimeType": "image/png", "data": "aGk="}] and sent["text"].endswith("what is wrong here?"),
+      sent)
+
+client = A.app.test_client()
+with client.session_transaction() as s:
+    s["user"], s["csrf_token"] = LOGIN, "tok"
+def queue(content, ok=True, **extra):
+    fake = Fake()
+    real_post = fake.post
+    fake.post = lambda url, **kw: (real_post(url, **kw), FakeResp(payload={"ok": ok}))[1]
+    A.requests = fake
+    r = client.post("/chat/queue", headers={"X-CSRF-Token": "tok"},
+                    json={"content": content, "date": FDAY, "conv": FCONV, "space": "programmer", **extra})
+    return r.get_json(), [kw["json"] for kw in fake.to("/v1/steer")]
+for other in A._turns.values():
+    other["done"] = other is not t
+real_day, real_conv_day = A._writing_day, A._conversation_day
+A._writing_day = lambda d=None: FDAY
+A._conversation_day = lambda *a, **k: FDAY
+out, sent = queue("use tabs", images=["data:image/png;base64,aGk="])
+check("said while it works, it reaches the running turn and not the queue",
+      out.get("steered") and out["queued"] == [] and sent and sent[0]["text"] == "use tabs"
+      and sent[0]["key"] == t["oc_key"] and sent[0]["images"], (out, sent))
+check("  and it is stamped as said by the person: an approval may come this way", out["steered"].get("typed", 0) > 10 ** 12, out)
+check("and is in the conversation",
+      any(m["role"] == "user" and m["text"] == "use tabs" for m in A.load_user_history(LOGIN, FDAY, "programmer")))
+out, sent = queue("and spaces", ok=False)
+check("a turn that is just over: it waits in the queue as before",
+      not out.get("steered") and len(out["queued"]) == 1 and sent, (out, sent))
+out, sent = queue("third")
+check("what comes behind something waiting does not jump it", not sent and len(out["queued"]) == 2, (out, sent))
+A._queues.clear()
+t["harness"] = "opencode"
+out, sent = queue("on the other harness")
+check("nor is a turn on opencode steered", not sent and len(out["queued"]) == 1, (out, sent))
+A._queues.clear()
+A._writing_day, A._conversation_day = real_day, real_conv_day
+A.PROGRAMMER_CLOUD_OMP_MODEL, A.OPENCODE_LOCAL_FIRST = "", True
+
+print("\nwhat a turn did stays with its answer")
+LONG = "\n".join(f"[{n}/400] Building CXX object shadow_{n}.o" for n in range(400)) + "\nerror: no member 'bias'"
+WORKED = [
+    {"type": "tool", "id": "w0", "name": "todo", "args": {"op": "init", "list": []}},
+    {"type": "result", "id": "w0", "name": "todo", "error": False, "output": "Remaining items (2)", "todo": [
+        {"content": "Soften the shadows", "status": "completed"}, {"content": "Old idea", "status": "abandoned"},
+        {"content": "Build", "status": "in_progress"}]},
+    {"type": "thinking", "delta": "The bias is "}, {"type": "thinking", "delta": "too big."},
+    {"type": "tool", "id": "w1", "name": "edit", "args": {"input": "@@:open src/a.cpp\n@@:find\nx"}},
+    {"type": "result", "id": "w1", "name": "edit", "error": False, "output": "[src/a.cpp]\n1:int f(){",
+     "edits": [{"path": "engine/src/a.cpp", "op": "update", "diff": "-1|int f(){return 1;}\n+1|int f(){\n+2|}\n 2|int g();"}]},
+    {"type": "tool", "id": "w2", "name": "write", "args": {"path": "b.h", "content": "#pragma once\nint f();\n"}},
+    {"type": "result", "id": "w2", "name": "write", "error": False, "output": "Successfully wrote 22 bytes",
+     "edits": [{"path": "engine/b.h", "op": "write"}]},
+    {"type": "tool", "id": "w3", "name": "bash", "args": {"command": "cd /w/engine && cmake --build build"}},
+    {"type": "progress", "id": "w3", "output": "[1/400] Building"},
+    {"type": "progress", "id": "w3", "output": "[1/400] Building\n[2/400] Building"},
+    {"type": "result", "id": "w3", "name": "bash", "error": True, "output": LONG},
+    {"type": "text", "delta": "The shadows are softer."},
+    {"type": "end", "status": "completed"},
+]
+A._turn_emit = real_emit
+
+
+def worked(frames, stopped=False):
+    t = A._turn_new(LOGIN, f"homeweb:{LOGIN}:{FDAY}:dev:{FCONV}", FDAY, FCONV, "programmer")
+    t["backend"] = "opencode"
+    A._omp_health.clear()
+    A.requests = Fake(frames)
+    A._turn_attempt_opencode(t, "soften them")
+    t["cancelled"] = stopped
+    A._turn_deliver(t)
+    return t, A.load_user_history(LOGIN, FDAY, "programmer")[-1]
+
+
+t, filed = worked(WORKED)
+seen = [e["step"] for e in t["events"] if "step" in e]
+plans = [s for s in seen if s["type"] == "plan"]
+check("its to-do list is the plan card, live and in the history",
+      plans and plans[-1]["steps"] == ["Soften the shadows", "Build"] and plans[-1]["done"] == {"1": ""}
+      and plans[-1]["running"] == 2 and filed.get("plan") == plans[-1]
+      and not any(s.get("name") == "todo" for s in seen), plans)
+live = [s for s in seen if s["type"] == "progress"]
+check("a command's output arrives while it runs, and only the newest look is replayed",
+      live and [bool(s.get("output")) for s in live].count(True) == 1, live)
+res = {s["id"]: s for s in seen if s["type"] == "result"}
+check("an edit carries its diff, and how much it changed",
+      res["w1"]["edits"][0]["diff"].startswith("-1|int f()") and res["w1"]["summary"] == "+2 −1", res["w1"])
+check("a file written whole shows what was written",
+      res["w2"]["edits"][0]["diff"] == "+1|#pragma once\n+2|int f();", res["w2"])
+check("a long response says there is more, without sending it", res["w3"]["more"] is True
+      and "full" not in res["w3"] and len(res["w3"]["output"]) < 1600 and "no member" in res["w3"]["output"], res["w3"])
+work = filed.get("work") or {}
+check("the reply is filed with a summary: steps and changed files, no contents",
+      work.get("steps") == 3 and work.get("harness") == "omp" and work.get("files") == [
+          {"path": "engine/src/a.cpp", "add": 2, "del": 1, "op": "update"},
+          {"path": "engine/b.h", "add": 2, "del": 0, "op": "write"}], work)
+check("and the page is told the same as the turn ends", {"work": work} in t["events"])
+A._turns.clear()                                     # as after a restart
+got = client.get(f"/chat/work/{work.get('id')}").get_json()["steps"]
+check("every step can be opened later, notes in one piece",
+      [s["type"] for s in got] == ["note", "tool", "result", "tool", "result", "tool", "result"]
+      and got[0]["text"] == "The bias is too big." and got[-1]["output"] == LONG
+      and got[5]["command"].endswith("cmake --build build"), got)
+one = client.get(f"/chat/work/{work.get('id')}?step=w3").get_json()["steps"]
+check("or one of them", [s["type"] for s in one] == ["tool", "result"], one)
+with client.session_transaction() as s:
+    s["user"] = "999000222"
+check("nobody else's", client.get(f"/chat/work/{work.get('id')}").status_code == 404)
+with client.session_transaction() as s:
+    s["user"] = LOGIN
+check("nor a path", client.get("/chat/work/..%2f..%2fusers").status_code == 404)
+check("the conversation's days are what they were",
+      "work" not in A._history_day_stems(LOGIN, space="programmer"))
+
+t, filed = worked([f for f in WORKED if f["type"] != "text"], stopped=True)
+check("a turn stopped before it said anything still shows what it changed",
+      filed.get("interrupted") and filed["text"] == A.t_for(LOGIN, "chat.work.stopped")
+      and (filed.get("work") or {}).get("id") == t["id"] and len(filed["work"]["files"]) == 2, filed)
+A.WORK_MAX, was = 500, A.WORK_MAX
+t, filed = worked(WORKED[:-2] + [{"type": "text", "delta": "Softer again, with less kept."}, WORKED[-1]])
+got = client.get(f"/chat/work/{filed['work']['id']}").get_json()["steps"]
+check("past the limit a step keeps its line and loses its text",
+      got[-1]["id"] == "w3" and "output" not in got[-1] and got[-1]["summary"], got[-1])
+A.WORK_MAX = was
+A.WORK_KEEP, was = 1, A.WORK_KEEP
+A.time.sleep(0.02)
+t, filed = worked(WORKED[:-2] + [{"type": "text", "delta": "And once more."}, WORKED[-1]])
+check("and the oldest turns' records go first", os.listdir(A._work_dir(LOGIN)) == [f"{filed['work']['id']}.json"],
+      os.listdir(A._work_dir(LOGIN)))
+A.WORK_KEEP = was
+page = open(os.path.join(dst, "templates", "chat.html"), encoding="utf-8").read()
+check("the page draws it from the history and at the end of a turn",
+      page.count("workBubble(work)") == 3 and page.count("filesCard(work)") == 3, page.count("workBubble(work)"))
 
 shutil.rmtree(tmp, ignore_errors=True)
 print()

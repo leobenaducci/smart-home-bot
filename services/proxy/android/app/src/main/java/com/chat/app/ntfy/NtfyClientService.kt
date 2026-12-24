@@ -98,6 +98,9 @@ class NtfyClientService : Service() {
         private const val FIND_STOP_TAG = "phone_find_stop"
         // One command for one device (volume, open an app, ring): DeviceCommands.
         private const val DEVICE_CMD_TAG = "device_cmd"
+        // On a notification that is shown: it asks something ("did you do this
+        // chore?") and stays on screen until it is answered.
+        private const val KEEP_MARK = "confirm"
         // The family chat (HomeCore /family-chat). family_msg: alert until
         // seen; family_stop: it was seen or snoozed on one of this person's
         // devices; family_sms: a message this phone sent has not reached a
@@ -120,17 +123,17 @@ class NtfyClientService : Service() {
             runCatching { nm.deleteNotificationChannel("ntfy_service") }
             nm.createNotificationChannel(
                 NotificationChannel(
-                    CHANNEL_SERVICE, context.getString(R.string.assistant_name) + " notifications service", NotificationManager.IMPORTANCE_MIN,
+                    CHANNEL_SERVICE, context.getString(R.string.ch_service, context.getString(R.string.assistant_name)), NotificationManager.IMPORTANCE_MIN,
                 )
             )
             nm.createNotificationChannel(
                 NotificationChannel(
-                    CHANNEL_MESSAGES, context.getString(R.string.assistant_name) + " messages", NotificationManager.IMPORTANCE_HIGH,
+                    CHANNEL_MESSAGES, context.getString(R.string.ch_messages, context.getString(R.string.assistant_name)), NotificationManager.IMPORTANCE_HIGH,
                 )
             )
             nm.createNotificationChannel(
                 NotificationChannel(
-                    CHANNEL_UPDATES, context.getString(R.string.assistant_name) + " app updates", NotificationManager.IMPORTANCE_HIGH,
+                    CHANNEL_UPDATES, context.getString(R.string.ch_updates, context.getString(R.string.assistant_name)), NotificationManager.IMPORTANCE_HIGH,
                 )
             )
             PhoneRinger.ensureChannel(context)
@@ -169,6 +172,9 @@ class NtfyClientService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        AppLog.catchCrashes(this)
+        com.chat.app.casa.CasaText.load(this)      // a restart without the app open still speaks the language
+        com.chat.app.notif.CallRecordings.watch(this)
         ensureChannels(this)
         startForeground(NOTIF_ID_SERVICE, buildServiceNotification(null))
         httpClient = OkHttpClient.Builder().pingInterval(30, TimeUnit.SECONDS).build()
@@ -219,6 +225,8 @@ class NtfyClientService : Service() {
                 webSocket?.cancel()
                 hasSocket = false
                 handler.post { if (!stopping) fetchConfigAndConnect() }
+                // Home again, perhaps: calls recorded outside have waited for it.
+                handler.post { com.chat.app.notif.CallRecordings.watch(applicationContext) }
             }
         }
         networkCallback = callback
@@ -538,7 +546,9 @@ class NtfyClientService : Service() {
         // with a chat_link() (optionally carrying ?prefill=/?welcome=/?date=/
         // ?panel=), so the tap opens the actual conversation the notification is
         // about instead of a blank new chat.
-        postAlertNotification(title, body, json.optJSONArray("actions"), json.optString("click"))
+        postAlertNotification(title, body, json.optJSONArray("actions"), json.optString("click"),
+            com.chat.app.ring.LoudAlert.wanted(applicationContext, tags, json.optInt("priority", 3)),
+            keep = KEEP_MARK in tags)
     }
 
     // ---------------------------------------------------------------------
@@ -574,8 +584,8 @@ class NtfyClientService : Service() {
         )
         val notif = NotificationCompat.Builder(this, CHANNEL_UPDATES)
             .setSmallIcon(R.drawable.ic_stat_ntfy)
-            .setContentTitle("Actualización lista")
-            .setContentText("Toca para instalar")
+            .setContentTitle(getString(R.string.update_ready))
+            .setContentText(getString(R.string.update_tap))
             .setAutoCancel(true)
             .setContentIntent(pending)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -591,19 +601,25 @@ class NtfyClientService : Service() {
         body: String,
         actions: JSONArray? = null,
         click: String = "",
+        loud: Boolean = false,
+        keep: Boolean = false,
     ) {
+        // One per chore: a repeat replaces the last one, cancelled first so it
+        // is heard again (the builder alerts once per notification).
+        val id = if (keep) click.hashCode() else System.currentTimeMillis().toInt()
+        if (keep) runCatching { NotificationManagerCompat.from(this).cancel(id) }
         // Building lives in AlertNotification so NotifyActionReceiver can put
         // this exact notification back after a button press — see it for why.
         AlertNotification.post(
-            this, System.currentTimeMillis().toInt(),
-            title, body, click, actions?.toString(),
+            this, id,
+            title, body, click, actions?.toString(), loud = loud, keep = keep,
         )
     }
 
     private fun buildServiceNotification(topics: List<String>?): Notification =
         NotificationCompat.Builder(this, CHANNEL_SERVICE)
-            .setContentTitle(getString(R.string.assistant_name) + " notifications active")
-            .setContentText(topics?.joinToString(", ") ?: "Connecting…")
+            .setContentTitle(getString(R.string.service_on, getString(R.string.assistant_name)))
+            .setContentText(topics?.joinToString(", ") ?: getString(R.string.connecting))
             .setSmallIcon(R.drawable.ic_stat_ntfy)
             .setOngoing(true)
             .setShowWhen(false)

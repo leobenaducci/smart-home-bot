@@ -351,6 +351,12 @@ class _Ok:
     stderr = ""
 
 
+class _Fail:
+    returncode = 1
+    stdout = "FAILED test_x - NameError: name 'turn_on' is not defined"
+    stderr = ""
+
+
 def tested_commit(d, repos_, rid, name, message):
     """What the Programmer does: the test that shows the fix, its test run (a
     stand-in runner here), then commit."""
@@ -516,9 +522,10 @@ import guard as G  # noqa: E402
 import time as _time  # noqa: E402
 
 
-def say(state_root, rid, *msgs):
+def say(state_root, rid, *msgs, at=None):
     """A fix request's conversation, as the portal files it: (role, text) pairs,
-    now, in order, under a request row for 999000111."""
+    in order from *at* (now), under a request row for 999000111. A third item
+    is more of the message; what the person sends carries the portal's `typed`."""
     dbp = state_root / "home-core" / "data"
     dbp.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(dbp / "improve.db")
@@ -531,9 +538,10 @@ def say(state_root, rid, *msgs):
     hdir.mkdir(parents=True, exist_ok=True)
     f = hdir / "2026-09-29.json"
     old = json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
-    now = int(_time.time() * 1000) + 1000
-    for i, (role, text) in enumerate(msgs):
-        old.append({"role": role, "text": text, "ts": now + i, "conv": 1790000000000 + int(rid)})
+    now = at or int(_time.time() * 1000) + 1000
+    for i, (role, text, *more) in enumerate(msgs):
+        old.append({"role": role, "text": text, "ts": now + i, "conv": 1790000000000 + int(rid),
+                    **({"typed": now + i} if role == "user" else {}), **(more[0] if more else {})})
     f.write_text(json.dumps(old), encoding="utf-8")
 
 
@@ -566,6 +574,36 @@ check("and a yes after it is",
 say(tmp, "14", ("user", "Fix request #14, asked of Alfred:\n\n> la luz\n\nPublish and deploy only when I say so."))
 check("nor is the opening of one Alfred filed",
       not G.approved(tmp, "999000111", 1790000000014, 0, "publish"))
+for _t in ("Deploy", "Commit, publish and deploy automatically if it passes", "Yes, publish and deploy",
+           "Si pasan las pruebas, publicá y desplegá", "Rename the button, then publish and deploy"):
+    check(f"asks for both: {_t}", G.verdict(_t) == {"publish": True, "deploy": True}, G.verdict(_t))
+for _t in ("can you publish it?", "publish if Mora agrees", "publish if it passes and Mora agrees",
+           "publish, once Mora says yes", "publish tomorrow", "publish unless it fails", "the deploy failed",
+           "I saw it publish", "> publish and deploy", 'it says "publish and deploy"', "```\npublish\n```",
+           "don't publish yet", "No publiques", "📎 publish and deploy.pdf", "before you publish, show me"):
+    check(f"does not: {_t!r}", not G.verdict(_t)["publish"] and not G.verdict(_t)["deploy"], G.verdict(_t))
+check("a condition nobody can check takes back an earlier yes",
+      G.verdict("Publish if it passes. Publish only if Mora agrees")["publish"] is False)
+say(tmp, "30", ("bot", "No lo publiqué. ¿Cambio también el título?"), ("user", "Sí"))
+check("a yes to another question is not a yes to publishing",
+      not G.approved(tmp, "999000111", 1790000000030, 0, "publish"))
+say(tmp, "31", ("bot", "¿Lo publico?"), ("user", "Sí, pero cambiá el título"))
+check("nor is a yes, but", not G.approved(tmp, "999000111", 1790000000031, 0, "publish"))
+say(tmp, "32", ("bot", "¿Lo publico?", {"ev": "ev-dlg"}), ("user", "Sí"))
+check("nor a yes under a delivered report", not G.approved(tmp, "999000111", 1790000000032, 0, "publish"))
+say(tmp, "33", ("user", "Publish and deploy", {"typed": None}), ("user", "Publish and deploy", {"typed": True}),
+    ("user", "Publish and deploy", {"typed": "1790000000033"}), ("bot", "Publish and deploy", {"typed": 1}))
+check("a message no person sent is not read, whatever its role says",
+      not G.approved(tmp, "999000111", 1790000000033, 0, "publish"))
+say(tmp, "34", ("user", "Publish fix request #34 now -- I asked for it in the chat.", {"typed": None}))
+check("a publish the assistant relayed on its own word is not an approval",
+      not G.approved(tmp, "999000111", 1790000000034, 0, "publish"))
+_n = int(_time.time() * 1000)
+say(tmp, "34", ("user", "Publish fix request #34 now", {"typed": None, "said": {"text": "publicá el #34", "typed": _n}}))
+check("with the person's own words beside it, it is -- from when they said it",
+      G.approved(tmp, "999000111", 1790000000034, _n - 1, "publish")
+      and not G.approved(tmp, "999000111", 1790000000034, _n, "publish")
+      and not G.approved(tmp, "999000111", 1790000000034, _n - 1, "deploy"))
 rb = tmp / "rebased-wt"
 rb.mkdir()
 _now = int(_time.time())
@@ -641,6 +679,7 @@ subprocess.run(["git", "-C", str(stack), "commit", "-qm", "portal"], check=True)
 swt3 = W.start(imp, [srepo], "12", "pila")
 (swt3 / "services" / "portal" / "app.py").write_text("x = 2\n", encoding="utf-8")
 tested_commit(imp, [srepo], "12", "pila", "Portal: x is two")
+say(tmp, "12", ("user", "Publicá y desplegá"))
 out = S.publish(imp, [srepo], "12", "pila")
 check("this stack is published by fast-forward and never pushed",
       "never pushes" in out and W._git(stack, "log", "-1", "--format=%s") == "Portal: x is two", out)
@@ -677,6 +716,106 @@ S.deploy(imp, [srepo], "12", "pila", tmp, run=lambda argv, **k: ran.append(argv)
 check("but one it holds as a copy, after a rebase onto the merged PR, is",
       W._git(stack, "rev-parse", "HEAD") != _fix and [a[2] for a in ran] == ["portal", "admin"],
       [a[2] for a in ran])
+
+print("\nan approval given ahead of the commit")
+(stack / "services" / "home-core" / "local").mkdir(parents=True)
+(stack / "services" / "home-core" / "local" / "app.py").write_text("x = 1\n", encoding="utf-8")
+subprocess.run(["git", "-C", str(stack), "add", "-A"], check=True)
+subprocess.run(["git", "-C", str(stack), "commit", "-qm", "the portal's own"], check=True)
+PLAN = "The cause is x. I would change services/home-core/local/app.py and add test_fix_{0}.py. Apply it?"
+
+
+def ahead_case(rid, *msgs, ago=60, plan=PLAN, files=("services/home-core/local/app.py",), commits=1):
+    """Request *rid* on the stack: *msgs* said *ago* seconds before its commit."""
+    w = W.start(imp, [srepo], rid, "pila")
+    say(tmp, rid, ("bot", plan.format(rid)), *msgs, at=int((_time.time() - ago) * 1000))
+    for n in range(commits):
+        for f in files:
+            (w / f).parent.mkdir(parents=True, exist_ok=True)
+            (w / f).write_text(f"x = {rid}{n}\n", encoding="utf-8")
+        (w / "services" / "home-core" / "local" / f"test_fix_{rid}.py").write_text(f"n = {n}\n", encoding="utf-8")
+        K.run_tests(imp, [srepo], rid, "pila", run=lambda *a, **k: _Ok())
+        W.commit(imp, [srepo], rid, "pila", f"Portal: x is {rid} {n}")
+    return w
+
+
+def refused(rid, what="publish"):
+    """Why *what* is refused for *rid*, or "" when it is approved."""
+    try:
+        S._approve(imp, srepo, rid, tmp, what)
+        return ""
+    except W.WorkError as exc:
+        return str(exc)
+
+
+YES_AHEAD = ("user", "Commit, publish and deploy automatically if it passes")
+ahead_case("50", YES_AHEAD)
+check("it covers the next commit, for both", not refused("50") and not refused("50", "deploy"), refused("50"))
+check("and the commit says so, so nobody is asked again",
+      S.asked_ahead(imp, [srepo], "50", "pila", tmp) == ["publish", "deploy"])
+ahead_case("51", ("user", "publish it if it passes"))
+check("publish ahead is not deploy ahead", not refused("51") and refused("51", "deploy"))
+ahead_case("52", YES_AHEAD, commits=2)
+check("one commit, not two", "next commit alone" in refused("52"), refused("52"))
+ahead_case("53", YES_AHEAD, files=("services/home-core/local/app.py", "services/otro/y.py"))
+check("a file no plan named: asked again, and which",
+      "services/otro/y.py" in refused("53") and "home-core" not in refused("53"), refused("53"))
+ahead_case("54", YES_AHEAD, ("bot", "I will also change services/otro/y.py"),
+           files=("services/home-core/local/app.py", "services/otro/y.py"))
+check("naming it after they said yes does not help", "services/otro/y.py" in refused("54"), refused("54"))
+ahead_case("55", YES_AHEAD, ago=G.AHEAD_H * 3600 + 60)
+check("it runs out", "hours ago" in refused("55"), refused("55"))
+ahead_case("56", YES_AHEAD, ("user", "wait, show me first"))
+check("it can be taken back", refused("56"))
+ahead_case("57", YES_AHEAD, ("user", "how is it going?"))
+check("a question in between does not take it back", not refused("57"), refused("57"))
+ahead_case("58", ("bot", "Shall I publish and deploy it once it passes?"), ("user", "Yes"))
+check("ahead of a commit, a bare yes is not enough: it has to be said", refused("58"))
+ahead_case("59", ("user", "Publish and deploy", {"typed": None}), ("bot", "Publish and deploy if it passes"),
+           ("user", "> Publish and deploy if it passes"),
+           ("user", "relay", {"typed": None, "said": {"text": "publish and deploy", "typed": 1}}))
+check("nor a message without the stamp, the model's own, a quote or a relay", refused("59"))
+ahead_case("60", ("user", "Fix request #60, asked of Alfred:\n\n> x\n\nPublish and deploy if it passes"))
+check("nor the request's own opening, sent from its card", refused("60"))
+ahead_case("61", YES_AHEAD, plan="I would change local/app.py, and test_fix_61.py")
+(stack / "services" / "otro" / "local").mkdir()
+(stack / "services" / "otro" / "local" / "app.py").write_text("a = 1\n", encoding="utf-8")
+subprocess.run(["git", "-C", str(stack), "add", "-A"], check=True)
+subprocess.run(["git", "-C", str(stack), "commit", "-qm", "a second local/app.py"], check=True)
+check("the end of a path names a file when only one ends so", not refused("61"), refused("61"))
+ahead_case("62", YES_AHEAD, plan="I would change local/app.py, and test_fix_62.py")
+check("and none when two do", "services/home-core/local/app.py" in refused("62"), refused("62"))
+_w = ahead_case("63", YES_AHEAD)
+(_w / "services" / "home-core" / "local" / "app.py").write_text("x = 'not committed'\n", encoding="utf-8")
+K.run_tests(imp, [srepo], "63", "pila", run=lambda *a, **k: _Ok())
+check("tests run on something else since are not the commit's", "no test run of this commit" in refused("63"),
+      refused("63"))
+subprocess.run(["git", "-C", str(_w), "checkout", "-q", "."], check=True)
+K.run_tests(imp, [srepo], "63", "pila", run=lambda *a, **k: _Fail())
+check("nor are failing ones", "tests fail" in refused("63"), refused("63"))
+K.run_tests(imp, [srepo], "63", "pila", run=lambda *a, **k: _Ok())
+check("run again on the commit itself, they are", not refused("63"), refused("63"))
+_b = {"kind": "stack", "name": "pila"}
+_bf = ["services/nanobot/nanobot/agent/runner.py"]
+_head = W._git(_w, "rev-parse", "HEAD")
+check("a change to the assistant needs its benchmark as well",
+      any("no benchmark run" in x for x in K.unproven(imp, _b, "63", _head, _bf)))
+_run = lambda n: {"summary": {"tools": {"passed": n, "total": 7}}, "failing": [], "answered": 7}
+_rec = {"head": _head, "digest": K.CLEAN, "roles": "tools", "ok": True}
+K._save(imp, "63", "pila", "bench", {**_rec, "runs": {"before": [_run(7)], "after": [_run(4)]}})
+check("one that passed", "its benchmark got worse" in K.unproven(imp, _b, "63", _head, _bf))
+K._save(imp, "63", "pila", "bench", {**_rec, "runs": {"before": [_run(0)], "after": [_run(0)]}})
+check("and that ran", any("did not run" in x for x in K.unproven(imp, _b, "63", _head, _bf)))
+K._save(imp, "63", "pila", "bench", {**_rec, "runs": {"before": [_run(7)], "after": [_run(7)]}})
+check("with that, it is proven", K.unproven(imp, _b, "63", _head, _bf) == [], K.unproven(imp, _b, "63", _head, _bf))
+ahead_case("64", ("user", "gracias"))
+shutil.rmtree(W.worktree(imp, "64", "pila"))
+subprocess.run(["git", "-C", str(stack), "merge", "-q", "--ff-only", "improve/64"], check=True)
+try:
+    S.deploy(imp, [srepo], "64", "pila", tmp, run=lambda *a, **k: _R(), busy=lambda: False)
+    check("deleting the worktree does not skip the question", False)
+except W.WorkError as exc:
+    check("deleting the worktree does not skip the question", "not asked to deploy" in str(exc), str(exc))
 
 print("\nthe fix requests, as the portal filed them")
 import sqlite3 as _sq  # noqa: E402
@@ -774,12 +913,6 @@ except W.WorkError as exc:
     check("a change nobody tested is not committed", "no test run for this exact change" in str(exc))
 
 
-class _Fail:
-    returncode = 1
-    stdout = "FAILED test_x - NameError: name 'turn_on' is not defined"
-    stderr = ""
-
-
 (k_wt / "test_skill.py").write_text("def test_x(): pass\n", encoding="utf-8")
 rec = K.run_tests(imp, [lrepo], "13", "luces2", run=lambda *a, **k: _Fail())
 check("a failing suite is found beside what changed, and recorded", rec["suites"] and not rec["ok"], rec)
@@ -816,6 +949,47 @@ runs = {"before": [{"summary": {"tools": {"passed": 6, "total": 7}}, "failing": 
 check("a role two cases worse is worse", K.compare(runs, "tools")["worse"] == ["tools"])
 runs["after"][0]["summary"]["tools"]["passed"] = 5
 check("one case is the noise the models make", K.compare(runs, "tools")["ok"])
+runs["before"][0]["summary"]["tools"]["passed"] = runs["after"][0]["summary"]["tools"]["passed"] = 0
+_zero = K.compare(runs, "tools")
+check("0 before and 0 after is a benchmark that did not run, not one that held",
+      not _zero["ok"] and not _zero["ran"] and "tools scored 0 of 7 before" in _zero["why"], _zero)
+check("  one role at zero is enough", not K.compare(
+    {k: [{"summary": {"tools": {"passed": 7, "total": 7}, "everyday": {"passed": n, "total": 6}}}]
+     for k, n in (("before", 0), ("after", 6))}, "tools,everyday")["ok"])
+check("and so is a role no case of which ran", "no plan case ran" in K.compare(
+    {k: [{"summary": {"tools": {"passed": 7, "total": 7}}}] for k in ("before", "after")}, "tools,plan")["why"])
+_dead = K._answers([{"id": "t1", "passed": False, "reply": "Error 401", "failures": ["the model call failed: 401 no key"]},
+                    {"id": "t2", "passed": False, "reply": "", "failures": ["timed out after 90s"]},
+                    {"id": "t3", "passed": False, "reply": "", "failures": ["the model call failed: 401 no key"]}])
+check("a run with no answers says why, in the failing side's words",
+      _dead == {"answered": 0, "why": "the model call failed: 401 no key"}, _dead)
+_held = {"summary": {"tools": {"passed": 7, "total": 7}}, "answered": 7}
+_v = K.compare({"before": [_held], "after": [{"summary": {"tools": {"passed": 0, "total": 7}}, **_dead}]}, "tools")
+check("  after the change too: that is no worse score, it is no score",
+      not _v["ran"] and "after the change (the model call failed" in _v["why"] and not _v["ok"], _v)
+check("a wrong answer is an answer, and what it lacked is the answer key's",
+      K._answers([{"id": "t1", "passed": False, "reply": "hola", "failures": ["reply lacks 'secreto'"]}])
+      == {"answered": 1, "why": ""})
+check("a change the benchmark never runs needs none", not any(K.touches_behaviour("stack", [f]) for f in (
+    "services/home-core/local/app.py", "docs/x.md", "i18n/en.json", "services/home-devices/app.py",
+    "services/nanobot/tests/household/test_x.py", "services/nanobot/nanobot/household/whatsapp_bridge.py",
+    "services/nanobot/nanobot/channels/homeweb_relay.py", "services/nanobot/nanobot/code_broker/leaks.py")))
+check("  beside one it does, it does", K.touches_behaviour("stack", [
+    "services/home-core/local/app.py", "services/nanobot/nanobot/household/loop.py"]))
+_mods = subprocess.run([sys.executable, "-c", "import sys, nanobot.household.loop, nanobot.household.hooks, "
+                        "nanobot.agent.runner, nanobot.providers.factory, nanobot.agent.tools.mcp\n"
+                        "for n, m in list(sys.modules.items()):\n"
+                        "    if n.startswith('nanobot') and vars(m).get('__file__'): print(vars(m)['__file__'])"],
+                       capture_output=True, text=True,
+                       cwd=str(HERE.parent / "services" / "nanobot"),
+                       env={**os.environ, "PYTHONPATH": str(HERE.parent / "services" / "nanobot"),
+                            "PYTHONDONTWRITEBYTECODE": "1"})
+if _mods.returncode:
+    print("  SKIP: the assistant does not import here: " + _mods.stderr.strip()[-200:])
+else:
+    _in = [str(Path(m).relative_to(HERE.parent)) for m in _mods.stdout.split() if not m.endswith("__init__.py")]
+    _out = [m for m in _in if not K.touches_behaviour("stack", [m])]
+    check("nothing the assistant's loop loads is on the list of what needs none", len(_in) > 50 and not _out, _out)
 calls = []
 
 
@@ -823,7 +997,7 @@ class _Doc:
     returncode = 0
     stderr = ""
     stdout = json.dumps({"summary": {"everyday": {"passed": 5, "total": 6}}, "cases": [
-        {"id": "e1", "passed": True}, {"id": "e2", "passed": False}]})
+        {"id": "e1", "passed": True}, {"id": "e2", "passed": False, "reply": "no sé"}]})
 
 
 def fake_docker(argv, **kw):
@@ -848,6 +1022,25 @@ check("before runs the container's own code, after the worktree's, first on the 
 check("and what comes back is totals and failing ids, not the cases",
       rec["table"]["everyday"] == {"before": 5, "after": 5, "total": 6} and rec["ok"]
       and rec["runs"]["after"][0]["failing"] == ["e2"] and "prompt" not in json.dumps(rec), rec)
+calls.clear()
+_Doc.stdout, _good_doc = json.dumps({"summary": {"everyday": {"passed": 0, "total": 6}}, "cases": [
+    {"id": "e1", "passed": False, "failures": ["the model call failed: 404 no such model"]}]}), _Doc.stdout
+rec = K.run_bench(imp, [srepo], "14", "pila", "nanobot-prueba", "nanogpt:m", "everyday", 2,
+                  run=fake_docker, busy=lambda: False)
+check("a baseline that answers nothing stops there, and is recorded as not run",
+      not rec["ran"] and not rec["ok"] and "404 no such model" in rec["why"]
+      and len([c for c in calls if "model_bench.py" in " ".join(c)]) == 1, rec)
+K.run_tests(imp, [srepo], "14", "pila", run=lambda *a, **k: _Ok())
+check("  and the commit is refused for it, with the reason",
+      any("did not run" in x and "404" in x for x in K.gate(imp, srepo, "14", bwt)), K.gate(imp, srepo, "14", bwt))
+_Doc.stdout = _good_doc
+K.run_bench(imp, [srepo], "14", "pila", "nanobot-prueba", "nanogpt:m", "everyday", 1,
+            run=fake_docker, busy=lambda: False)
+try:
+    K.run_bench(imp, [srepo], "12", "pila", "c", "m", "everyday", 1, run=fake_docker, busy=lambda: False)
+    check("a portal change is told it needs no benchmark", False)
+except W.WorkError as exc:
+    check("a portal change is told it needs no benchmark", "needs no benchmark" in str(exc), str(exc))
 try:
     K.run_bench(imp, [srepo], "14", "pila", "c", "m", "everyday; rm -rf /", 1, run=fake_docker,
                 busy=lambda: False)
@@ -1161,19 +1354,161 @@ check("  polled until it is done, and its answer held to the shape",
 _md = RV.markdown("2026-11-30", RV.review(_eps, state, model=lambda p: _good))
 check("nobody named, nobody sent to", RV.recipient({}) == ""
       and RV.recipient({"assistant": {"improve": {"review": {"to": "999000111"}}}}) == "999000111")
+check("the review names the tool that failed, and says what high is for",
+      '"subject": "..."' in _p and "somebody could be harmed" in _p)
+
+print("\none request per cause, shown once it is a pattern")
+import nightly as N  # noqa: E402
+_t = cli._translator("en")
+
+
+def night(day, *titles, severity="medium", eps=(), rows=None):
+    """One night's findings through the real code, on *rows*."""
+    rep = {"summary": "s", "source": "model", "issues": [
+        {"title": x, "severity": severity, "episodes": [e["id"] for e in eps], "subject": ""} for x in titles]}
+    got = N.take(RV.findings(day, rep, list(eps)), rows, day)
+    for n, r in enumerate(rows, 1):
+        r["id"] = r["id"] or n
+    N.expire(rows, day)
+    return got
+
+
+R_ = []
+night("2026-12-01", "`read_file` fails before the weather", rows=R_)
+night("2026-12-01", "The greeting mixes tú and usted in one sentence", rows=R_)
+check("a new cause is kept and not shown", len(R_) == 2 and N.ranked(R_) == [])
+night("2026-12-02", "The greeting passes a skill call to read_file as a path", rows=R_)
+check("the same tool failing is the same request, however it is worded",
+      len(R_) == 2 and N.nights(R_[0]) == ["2026-12-01", "2026-12-02"], R_)
+night("2026-12-02", "read_file again, twice in one night", rows=R_)
+check("twice in a night is one night", len(N.nights(R_[0])) == 2 and not N.due(R_[0]))
+night("2026-12-04", "Another read_file error", rows=R_)
+check("on the third it is shown", [r["title"] for r in N.ranked(R_)] == ["`read_file` fails before the weather"])
+night("2026-12-04", "Alfred told Juana's school where Mora was", severity="high", rows=R_)
+check("a severe one is shown at once, after the more frequent",
+      [len(N.nights(r)) for r in N.ranked(R_)] == [3, 1], R_)
+night("2026-12-05", "The greeting mixes tú and usted in the sentence", rows=R_)
+check("with no tool to name, the title's own words decide", len(R_) == 3 and len(N.nights(R_[1])) == 2, R_)
+night("2026-12-05", "The greeting names the wrong weekday", rows=R_)
+check("  and a loose resemblance is not enough", len(R_) == 4)
+_ep = [{"id": "e1", "tools": ["exec", "skill:lights"], "events": {"tool_error:web_fetch": 1}},
+       {"id": "e2", "tools": ["exec"], "events": {"tool_error:web_fetch": 2, "tool_error:exec": 1}}]
+check("a title that names no tool goes by the one the review named", N.cause_of("A page was blocked", "web_fetch") == "web_fetch")
+check("  not by exec, which everything runs through", N.cause_of("It failed", "exec") == "")
+check("  nor by one of several: that is about the turn",
+      N.cause_of("Tasks and WhatsApp mixed up with exec, read_file and a plan", "read_file") == "")
+_f = lambda subject: RV.findings("2026-12-05", {"source": "model", "issues": [
+    {"title": "The lamp", "severity": "low", "episodes": ["e1"], "subject": subject}]},
+    [dict(_ep[0], events={})])[0]["cause"]
+check("the tool the review names is believed when its turns used it", _f("lights") == "lights" and _f("weather") == "")
+
+night("2026-12-15", rows=R_)
+check("nothing new for 14 days is not yet stale", R_[1]["status"] == "open")
+night("2026-12-20", rows=R_)
+check("after that it closes itself, kept", [r["status"] for r in R_] == ["stale"] * 4 and N.ranked(R_) == [], R_)
+night("2026-12-21", "read_file is back", rows=R_)
+check("and reopens when the problem returns, with its history",
+      R_[0]["status"] == "open" and len(N.nights(R_[0])) == 4 and N.due(R_[0]) and len(R_) == 4, R_[0])
+_c = N.changes(R_, _t)
+check("why is written for the person", any("Seen again on 2026-12-21" in u.get("note", "") for u in _c["update"])
+      and any("Not seen again in 14 days" in u.get("note", "") for u in _c["update"]), _c)
+
+
+def one(status, closed="2026-12-10", **kw):
+    return {"id": 9, "status": status, "nightly": True, "title": "read_file", "conv": 0, "closed_day": closed,
+            "note": "", "cause": "read_file", "evidence": [{"day": "2026-12-01", "title": "x", "severity": "high"}], **kw}
+
+
+R_ = [one("fixed")]
+night("2026-12-09", "read_file, the night before the fix", rows=R_)
+check("evidence from before a fix does not reopen it", R_[0]["status"] == "fixed" and len(R_[0]["evidence"]) == 2)
+night("2026-12-12", "read_file after the fix", rows=R_)
+check("after it, it does, and its nights start again", R_[0]["status"] == "open" and N.nights(R_[0]) == ["2026-12-12"]
+      and not N.due(R_[0]), R_)
+R_ = [one("fixed", closed="2026-10-01")]
+night("2026-12-12", "read_file", rows=R_)
+check("one closed long ago is another problem", len(R_) == 2)
+R_ = [one("wontfix")]
+night("2026-12-12", "read_file", rows=R_)
+check("a no stays a no", len(R_) == 1 and R_[0]["status"] == "wontfix")
+night("2026-12-12", "read_file sent a private file to a stranger", severity="high", rows=R_)
+check("  but not to something severe", len(R_) == 2 and N.due(R_[1]), R_)
+R_ = [one("duplicate"), one("open", closed="", id=10, title="other", cause="other")]
+night("2026-12-12", "read_file", rows=R_)
+check("a duplicate takes nothing: its original does", len(R_) == 3)
+R_ = [one("investigating", closed="", nightly=False, title="Fix the lights, read_file said something", cause="")]
+night("2026-12-12", "read_file", rows=R_)
+check("a request a person made is not swallowed by a tool it mentions", len(R_) == 2 and R_[1]["cause"] == "read_file")
+
+_rows = [one("open", closed="", id=n, title=f"cause {n}", cause=f"c{n}", evidence=[
+    {"day": f"2026-12-{d:02}", "title": "x", "severity": "high" if n == 1 else ""} for d in range(1, 2 if n == 1 else n + 2)])
+    for n in range(1, 10)]
+_l = N.list_text(_rows, {"9": ":::goto\nrequest: 9\n:::"}, _t)
+check("the list is short, most frequent first, says how many more, and never leaves out a severe one",
+      _l.index("cause 9") < _l.index("cause 8") < _l.index("cause 6") < _l.index("cause 1")
+      and "cause 5" not in _l and "**5. cause 1**" in _l and "And 4 more" in _l and "request: 9" in _l, _l)
+
+print("\nthe night, sent")
 _posts = []
 def _post(path, body):
     _posts.append((path, body))
-    return {"ok": True, "card": ":::goto\nrequest: 7\n:::"} if path.startswith("/improve") else {"ok": True}
-_rep = RV.review(_eps, state, model=lambda p: _good)
-_n = RV.deliver("2026-11-29", "2026-11-30", _rep, "999000111", _post, Path("/x/2026-11-29.md"))
-_reqs = [b for p_, b in _posts if p_ == "/improve/api/requests"]
+    return ({"ok": True, "ids": list(range(70, 70 + len(body["file"]))), "cards": {"7": ":::goto\nrequest: 7\n:::"}}
+            if path == "/improve/api/nightly" else {"ok": True})
+_rep = {"summary": "One slow light.", "issues": [
+    {"title": "read_file fails", "episodes": ["a1"], "what_happened": "x", "severity": "medium", "subject": ""}]}
+_say = lambda rows, **kw: RV.deliver("2026-11-29", "2026-11-30", _rep, "999000111", _post,
+                                     Path("/x/2026-11-29.md"), rows, _eps, _t, **kw)
+_out = _say([])
+check("a first sighting is filed and nobody is told", _out == {"new": 1, "again": 0, "stale": 0, "sent": False}
+      and [p_ for p_, _ in _posts] == ["/improve/api/nightly"]
+      and _posts[0][1]["file"][0]["shown"] is False and "a1" in _posts[0][1]["file"][0]["evidence"][0]["detail"], _posts)
+_posts.clear()
+_out = _say([one("open", closed="", id=7, evidence=[{"day": d, "title": "x", "severity": ""}
+                                                    for d in ("2026-11-20", "2026-11-25")])])
 _msg = [b for p_, b in _posts if p_ == "/chat/agent-event"]
-check("each issue is a fix request that starts nothing", _n == len(_rep["issues"]) == len(_reqs)
-      and all(b["start"] is False and b["origin"] == "nightly:2026-11-29" for b in _reqs), _reqs[:1])
-check("then one message, in a conversation of its own today, with each card",
-      len(_msg) == 1 and _msg[0]["chat_id"].startswith("homeweb:999000111:2026-11-30:")
-      and _msg[0]["text"].count(":::goto") == len(_reqs), _msg)
+check("the third night sends one message, in a conversation of its own today, with its card",
+      _out["sent"] and len(_msg) == 1 and _msg[0]["chat_id"].startswith("homeweb:999000111:2026-11-30:")
+      and "Seen on 3 nights" in _msg[0]["text"] and _msg[0]["text"].count(":::goto") == 1, _posts)
+_posts.clear()
+check("a quiet night still closes what is stale",
+      RV.deliver("2026-12-20", "2026-12-21", {"summary": "", "issues": []}, "999000111", _post, Path("/x"),
+                 [one("open", closed="")], [], _t)["stale"] == 1 and _posts[0][1]["update"][0]["status"] == "stale")
+
+print("\nthe requests from before, grouped the same way")
+_gdb = tmp / "copia.db"
+_c = sqlite3.connect(_gdb)
+_c.execute("CREATE TABLE improve_requests (id INTEGER PRIMARY KEY, username TEXT, created_at INTEGER, problem TEXT, "
+           "context TEXT, status TEXT, day TEXT, conv INTEGER, origin TEXT, note TEXT)")      # the old shape
+for _i, _d, _p1, _st, _cv, _who in (
+        (1, "2026-12-01", "The greeting mixes tú and usted", "open", 0, LOGIN),
+        (2, "2026-12-15", "read_file fails for Tomi", "open", 0, LOGIN),
+        (3, "2026-12-16", "`read_file` gets a skill call as a path", "open", 0, LOGIN),
+        (4, "2026-12-18", "The summary: read_file error", "open", 0, LOGIN),
+        (5, "2026-12-18", "web_fetch refused an inside address", "open", 0, LOGIN),
+        (6, "2026-12-21", "web_fetch could not open a page", "open", 0, LOGIN),
+        (7, "2026-12-19", "read_file, which Mora opened", "investigating", 1790000000007, LOGIN),
+        (8, "2026-12-19", "read_file, somebody else's", "open", 0, "999000222"),
+        (9, "2026-12-14", "read_file, fixed", "fixed", 0, LOGIN)):
+    _c.execute("INSERT INTO improve_requests VALUES (?,?,0,?,?,?,'',?,?,'')", (
+        _i, _who, f"{_p1} ({_d})", f"From the nightly review.\nTurns (ids in the improve inbox, {_d}.jsonl): abc",
+        _st, _cv, f"nightly:{_d}"))
+_c.commit(); _c.close()
+_before = _gdb.read_bytes()
+_plan = cli.group(N.load(_gdb, LOGIN), "2026-12-22", _t)
+check("the plan: one request per cause, by the name in the title",
+      "#2 takes #3, #4" in _plan and "#5 takes #6" in _plan and "#1 closes as stale" in _plan, _plan)
+check("  leaving alone what somebody opened, closed, or owns", not any(f"#{n}" in _plan for n in (7, 8, 9)), _plan)
+check("  and what the person would be shown", "is shown 1:" in _plan and "#2  3 night(s)" in _plan, _plan)
+check("  and it changes nothing", "nothing changed" in _plan and _gdb.read_bytes() == _before)
+_posts.clear()
+cli.group(N.load(_gdb, LOGIN), "2026-12-22", _t, _post)
+_u = {u["id"]: u for u in _posts[0][1]["update"]}
+check("--apply sends the portal just that", _u[3]["status"] == _u[4]["status"] == _u[6]["status"] == "duplicate"
+      and _u[3]["note"] == "Same cause as #2." and _u[1]["status"] == "stale" and "status" not in _u[2]
+      and [e["day"] for e in _u[2]["evidence"]] == ["2026-12-16", "2026-12-18"] and _u[2]["shown"]
+      and not _u[5]["shown"] and not _posts[0][1]["file"], _u)
+check("and never into a database named by hand",
+      cli.cmd_group(type("A", (), {"login": LOGIN, "db": "x", "apply": True})()) == 2)
 check("the prompt asks for the house's language", "in Spanish" in RV.build_prompt(_eps, "", "es"))
 check("the report names each issue and its turns", "## 1. Light commands take six rounds" in _md
       and "Turns: a1" in _md, _md)

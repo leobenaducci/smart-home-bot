@@ -162,6 +162,13 @@ class LoopAdapter:
         watch = private.ErrorWatch()
         kwargs.pop("hooks", None)
         token = private.PRIVATE_TURN.set(True)
+        # What the request's chat_id said this was: by here a private turn's key
+        # and chat_id are its own, so neither can say it is a reader's.
+        scope = str(kwargs.pop("scope", None) or "")
+        reader = private.READER_TURN.set(scope in private.READER_SCOPES)
+        from nanobot.agent.tools.registry import ToolRegistry
+
+        tools = ToolRegistry() if scope in private.REPLY_SCOPES else private.tools(self._loop.tools)
         try:
             runtime = private.runtime(self._loop)  # raises PrivateUnavailable
             hooks: list[Any] = [watch]
@@ -170,7 +177,7 @@ class LoopAdapter:
             result = await self._loop.process_direct(
                 content=content,
                 runtime=runtime,
-                tools=private.tools(self._loop.tools),
+                tools=tools,
                 hooks=hooks,
                 on_progress=on_progress,
                 _run_extra_hooks_for_ephemeral=True,
@@ -180,6 +187,7 @@ class LoopAdapter:
             )
         finally:
             private.PRIVATE_TURN.reset(token)
+            private.READER_TURN.reset(reader)
             # Pictures sent with the turn are not kept past it.
             private.discard_media(kwargs.get("media"))
         if watch.failed:

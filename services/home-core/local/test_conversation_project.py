@@ -152,8 +152,9 @@ check("it offers no publish or merge",
 
 print("\nthe page: grouped by project, no switching, + New per project")
 src = open(os.path.join(SRC, "templates", "chat.html"), encoding="utf-8").read()
-check("persistMsg sends the project",
-      re.search(r"project: role === 'user' \? activeProject\(\) : null", src) is not None)
+check("a message carries its project, and the server files it with it",
+      "if (proj) body.project = proj;" in src
+      and "entry[key] = item[key]" in open(os.path.join(SRC, "app.py"), encoding="utf-8").read())
 check("painting a conversation restores its project",
       re.search(r"function markFixConversation[\s\S]*?applyConversationProject\(msgs\);\n  \}",
                 src) is not None)
@@ -163,6 +164,9 @@ check("there is no project selector to switch with",
       'id="project-sel"' not in src and "projectSel" not in src
       and "project_switch_confirm" not in src)
 check("the header names the conversation's project", 'id="project-label"' in src)
+check("a project shows its last conversation and archives the rest, folded and still there",
+      "if (list.length) items.appendChild(sessionItem(list[0]));" in src and "list.slice(1)" in src
+      and "addConversations(items, slug, groups[slug]);" in src and "addConversations(box.lastChild, '', loose);" in src)
 check("the sidebar groups by project", "function paintProjectGroups" in src
       and "if (HAS_PROJECTS) { paintProjectGroups(sessions); return; }" in src)
 check("each project heading starts its own conversations", "startNewChat(slug);" in src)
@@ -177,7 +181,7 @@ check("the heading of the conversation on screen opens by itself",
 check("the space-wide + New is hidden where conversations have projects",
       '<button id="new-chat-btn"{% if has_projects %} hidden{% endif %}>' in src)
 check("a conversation with no project cannot be started",
-      "if (needsProject()) {" in src)
+      "if (needsProject() && (" in src)
 check("nothing remembers a project for the next conversation",
       "getItem('programador-project')" not in src)
 CATALOGUE = next(p for p in (os.path.join(SRC, "i18n", "en.json"),

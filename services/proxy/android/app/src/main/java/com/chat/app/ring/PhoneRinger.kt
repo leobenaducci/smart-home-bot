@@ -53,10 +53,9 @@ object PhoneRinger {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         val ch = NotificationChannel(
-            CHANNEL_RING, "Encontrar mi teléfono", NotificationManager.IMPORTANCE_HIGH,
+            CHANNEL_RING, ctx.getString(R.string.find_phone), NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "When " + ctx.getString(R.string.assistant_name) +
-                    " rings this phone so you can find it"
+            description = ctx.getString(R.string.find_channel, ctx.getString(R.string.assistant_name))
             setSound(null, null)          // PhoneRinger owns the audio, not the channel
             enableVibration(false)        // ...and the vibration
             setBypassDnd(true)            // honoured only if the user allows it
@@ -178,7 +177,7 @@ object PhoneRinger {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val who = if (by.isNotBlank()) "$by está buscando este teléfono" else "Buscando este teléfono"
+        val who = if (by.isNotBlank()) ctx.getString(R.string.find_by, by) else ctx.getString(R.string.find_some)
         val n = NotificationCompat.Builder(ctx, CHANNEL_RING)
             .setSmallIcon(R.drawable.ic_stat_ntfy)
             .setContentTitle("📣 " + ctx.getString(R.string.assistant_name))
@@ -189,12 +188,12 @@ object PhoneRinger {
             .setAutoCancel(false)
             .setContentIntent(open)
             .setFullScreenIntent(open, true)   // wakes the screen so it's findable in the dark
-            .addAction(0, "Detener", stopIntent)
+            .addAction(0, ctx.getString(R.string.stop), stopIntent)
             .build()
         runCatching { NotificationManagerCompat.from(ctx).notify(NOTIF_ID_RING, n) }
     }
 
-    /** "Detener" on the ring notification. Fully qualified calls on purpose —
+    /** "Stop" on the ring notification. Fully qualified calls on purpose —
      *  a nested class shouldn't lean on the enclosing object's scope. */
     class StopReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {

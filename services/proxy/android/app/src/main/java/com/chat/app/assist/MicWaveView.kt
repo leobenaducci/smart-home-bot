@@ -8,6 +8,7 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.view.View
+import com.chat.app.R
 import kotlin.math.max
 import kotlin.math.sin
 import kotlin.random.Random
@@ -167,12 +168,12 @@ class MicWaveView(context: Context) : View(context) {
         if (hasPartial) drawPartial(c, cx, w, h * 0.80f, p!!)
 
         val label = when (state) {
-            State.LISTENING -> "Escuchando"
-            State.THINKING -> "Un momento…"
-            State.SENDING -> "Enviando…"
-            State.DENIED -> "Toca para permitir el micrófono"
-            State.WAITING -> "Alfred está pensando…"
-            State.SPEAKING -> "Alfred"
+            State.LISTENING -> context.getString(R.string.listening)
+            State.THINKING -> context.getString(R.string.moment)
+            State.SENDING -> context.getString(R.string.sending)
+            State.DENIED -> context.getString(R.string.mic_tap)
+            State.WAITING -> context.getString(R.string.thinking, context.getString(R.string.assistant_name))
+            State.SPEAKING -> context.getString(R.string.assistant_name)
         }
         c.drawText(label, cx, if (hasPartial) h * 0.94f else h * 0.86f, textPaint)
     }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the chat keeps on the phone until it is sent, and the last conversation
+     (HomeCore's _outbox.html), stay on the phone: not in Google's backup. -->
+<full-backup-content>
+    <exclude domain="root" path="app_webview/Default/IndexedDB" />
+    <exclude domain="root" path="app_webview/Default/Local Storage" />
+</full-backup-content>

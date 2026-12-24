@@ -121,14 +121,14 @@ async def test_a_turn_is_reported_with_model_tools_route_and_stop_reason(tmp_pat
     provider.chat_with_retry = provider.chat_stream_with_retry = provider.chat = chat
     loop = HouseholdAgentLoop(bus=MessageBus(), provider=provider, workspace=tmp_path,
                               model="cheap", context_window_tokens=128_000)
-    await loop.process_direct("hello", session_key="email:tomi@example.org",
-                              channel="email", chat_id="tomi@example.org")
+    await loop.process_direct("hello", session_key="telegram:tomi",
+                              channel="telegram", chat_id="tomi")
     import asyncio
 
     await asyncio.sleep(0)
     assert posts, "one usage row per turn"
     row = posts[-1]
-    assert row["session_key"] == "email:tomi@example.org" and row["model"] == "cheap"
+    assert row["session_key"] == "telegram:tomi" and row["model"] == "cheap"
     assert row["provider"] == "custom" and row["stop_reason"] and "turn" in row
 
 

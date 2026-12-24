@@ -25,9 +25,35 @@ object CasaText {
         "devices.casa_loading" to "Loading the house…",
         "devices.casa_updated" to "Updated {time}",
         "devices.casa_away" to "The devices answer only at home or over the VPN.",
+        "devices.casa_page_away" to "This opens only at home or over the VPN. It comes back by itself when you are connected.",
+        "devices.loud_title" to "Heard on silent, until you answer:",
+        "devices.loud_urgent" to "Urgent alerts",
+        "devices.loud_reminders" to "Reminders and chores",
+        "devices.loud_family" to "Family: calls, and messages unanswered after 5 minutes",
+        "devices.loud_pick" to "Add from my contacts",
+        "devices.loud_type" to "Add a number",
+        "devices.loud_groups" to "WhatsApp groups, separated by commas",
+        "devices.loud_bad_number" to "That is not a valid number",
+        "devices.loud_no_number" to "(no number)",
+        "devices.loud_remove" to "Remove",
+        "devices.loud_name" to "Name",
+        "devices.loud_number" to "Number",
+        "devices.loud_cancel" to "Cancel",
+        "devices.loud_add" to "Add",
+        "devices.loud_channel" to "Heard on silent",
+        "devices.loud_channel_help" to "What you chose to hear while the phone is silenced",
+        "devices.loud_silence" to "Silence",
+        "devices.loud_calling" to "Is calling you",
+        "devices.loud_wrote" to "Wrote a few minutes ago and you have not answered",
+        "devices.calls_switch" to "Turn my recorded calls into text",
+        "devices.calls_help" to "The Phone app records them. They are sent only at home or over the VPN, and the sound is deleted there once it is text.",
+        "devices.calls_denied" to "Without access to audio your calls cannot be turned into text, so this is off again.",
+        "devices.loud_access" to "Turn on notification access for {name}",
         "devices.casa_signed_out" to "Open Alfred and sign in first; this screen uses the same session.",
         "devices.casa_open_alfred" to "Open Alfred",
         "devices.casa_offline" to "No connection to the house. Showing what was last seen.",
+        "devices.casa_map_failed" to "The map did not load.",
+        "devices.casa_retry" to "Try again",
         "devices.casa_failed" to "{name} did not answer",
         "devices.casa_brightness" to "Brightness",
         "devices.casa_white" to "White",
@@ -48,6 +74,7 @@ object CasaText {
 
     /** What was fetched last time, so the screen speaks the language at once. */
     fun load(ctx: Context) {
+        if (cat.isNotEmpty()) return
         val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("catalogue", null) ?: return
         cat = parse(raw)
     }

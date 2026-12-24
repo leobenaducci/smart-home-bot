@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="{{ csrf_token }}">
-  <title>Devices — Home</title>
+  <title>{{ t('signed_devices.title') }} — {{ site_name }}</title>
   <!-- The house faces, served by this app. See
        HomeCore/tools/fetch-fonts.sh for where they come from and why they
        are not fetched from the internet. -->
@@ -80,10 +80,10 @@
 
     .back-link {
       display: inline-flex; align-items: center; gap: 6px;
-      color: var(--olive); text-decoration: none; font-size: .88rem; font-weight: 650;
+      color: var(--olive-ink); text-decoration: none; font-size: .88rem; font-weight: 650;
       margin-bottom: 22px;
     }
-    .back-link:hover { color: var(--honey); }
+    .back-link:hover { color: var(--honey-word); }
 
     .intro { font-size: .88rem; color: var(--ink-soft); margin-bottom: 20px; line-height: 1.5; }
 
@@ -97,16 +97,16 @@
     .device-info { flex: 1; min-width: 0; }
     .device-label { font-size: .92rem; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 8px; }
     .device-current-badge {
-      font-size: .64rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em;
-      background: rgba(87,99,63,.14); color: var(--olive); padding: 2px 8px; border-radius: 999px;
+      font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em;
+      background: rgba(87,99,63,.14); color: var(--olive-ink); padding: 2px 8px; border-radius: 999px;
     }
     .device-meta { font-size: .76rem; color: var(--ink-soft); margin-top: 3px; font-family: var(--mono); }
     .device-revoke {
       padding: 7px 15px; border: 1px solid var(--line); border-radius: 999px;
-      background: var(--paper-2, #fff); color: var(--clay); font-size: .8rem; font-weight: 700;
+      background: var(--paper-2, #fff); color: var(--clay-ink); font-size: .8rem; font-weight: 700;
       cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s;
     }
-    .device-revoke:hover { background: var(--clay); border-color: var(--clay); color: #fff; }
+    .device-revoke:hover { background: var(--clay); border-color: var(--clay); color: var(--danger-fg); }
     .device-revoke:disabled { opacity: .5; cursor: not-allowed; }
 
     .empty { font-size: .88rem; color: var(--ink-soft); padding: 20px 0; }
@@ -142,6 +142,7 @@
   <!-- This member's colours, after the house style so it wins by
        order. Empty when nobody is logged in or nobody has a theme,
        which leaves The House exactly as it is. -->
+  {% include '_readable.html' %}
   <link rel="stylesheet" href="/theme.css">
   <script>
     /* Pick up a theme Alfred set while this page was open. See /theme/version. */
@@ -198,18 +199,15 @@
         <rect x="90" y="82" width="22" height="20" rx="3" fill="#7E8A61"/>
       </svg>
     </span>
-    <h1>Trusted devices</h1>
-    <a href="/">{{ user }} &#x2192; Back</a>
+    <h1>{{ t('signed_devices.title') }}</h1>
+    <a href="/">{{ user }} &#x2192; {{ t('common.back') }}</a>
   </header>
 
   <main>
-    <a href="/" class="back-link">&#8592; Main panel</a>
+    <a href="/" class="back-link">&#8592; {{ t('files.to_home') }}</a>
 
     <p class="intro">
-      These devices can sign in without a password because you ticked
-      "Trust this device" when you signed in, and they are still on the local
-      network. If you lost a device or no longer use it, revoke it here — it
-      does not affect the others and it does not mean changing your password.
+      {{ t('signed_devices.intro') }}
     </p>
 
     {% if devices %}
@@ -219,25 +217,25 @@
         <div class="device-info">
           <div class="device-label">
             {{ d.label }}
-            {% if d.is_current %}<span class="device-current-badge">This device</span>{% endif %}
+            {% if d.is_current %}<span class="device-current-badge">{{ t('signed_devices.this') }}</span>{% endif %}
           </div>
           <div class="device-meta">
-            Agregado: {{ d.created_at }} · Últ. actividad: {{ d.last_seen }}
+            {{ t('signed_devices.meta', added=d.created_at, seen=d.last_seen) }}
             {% if d.last_ip %} · {{ d.last_ip }}{% endif %}
           </div>
         </div>
-        <button class="device-revoke" onclick="revokeDevice({{ d.id }}, this)">Revocar</button>
+        <button class="device-revoke" onclick="revokeDevice({{ d.id }}, this)">{{ t('signed_devices.remove') }}</button>
       </div>
       {% endfor %}
     {% else %}
-      <p class="empty">No trusted devices yet.</p>
+      <p class="empty">{{ t('signed_devices.none') }}</p>
     {% endif %}
   </main>
 
   <script>
     var CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]').content;
     async function revokeDevice(id, btn) {
-      if (!confirm('Revoke this device? It will have to enter its password again.')) return;
+      if (!confirm({{ t('signed_devices.remove_q')|tojson }})) return;
       btn.disabled = true; btn.textContent = '…';
       try {
         var r = await fetch('/account/devices/revoke', {
@@ -246,8 +244,8 @@
           body: JSON.stringify({ id: id }),
         });
         if (r.ok) { btn.closest('.device-card').remove(); }
-        else { btn.disabled = false; btn.textContent = 'Revocar'; }
-      } catch (e) { btn.disabled = false; btn.textContent = 'Revocar'; }
+        else { btn.disabled = false; btn.textContent = {{ t('signed_devices.remove')|tojson }}; }
+      } catch (e) { btn.disabled = false; btn.textContent = {{ t('signed_devices.remove')|tojson }}; }
     }
   </script>
 </body>

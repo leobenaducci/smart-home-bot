@@ -41,6 +41,9 @@ dst = os.path.join(tmp, "local")
 shutil.copytree(SRC, dst, ignore=shutil.ignore_patterns(
     "__pycache__", "backup_data", "history", "certs"))
 os.makedirs(os.path.join(dst, "backup_data"), exist_ok=True)
+# The catalogue, as the deployer stages it: beside app.py.
+if not os.path.isdir(os.path.join(dst, "i18n")):
+    shutil.copytree(os.path.join(SRC, "..", "..", "..", "i18n"), os.path.join(dst, "i18n"))
 os.chdir(dst)
 os.environ.update(SECRET_KEY="t" * 32, PROXY_SHARED_SECRET="p" * 32,
                   DEBUG_API_KEY="d" * 32,
@@ -611,6 +614,91 @@ ov = client.get('/stats/api/spend', headers=_h(USER1)).get_json()
 check("the admins see everybody's month, the house included",
       {p['user'] for p in ov['people']} >= {USER4, 'house'}, ov)
 check("and nobody else does", client.get('/stats/api/spend', headers=_h(USER4)).status_code == 403)
+
+# --- A model provider that stopped answering (2026-12-24) ----------------------
+print("\na provider out of credit, or down: told once, and once when it is back")
+member = {'X-Proxy-Secret': hashlib.sha256(f"{'p' * 32}:{USER4}".encode()).hexdigest(),
+          'X-Proxy-User': USER4}
+clock = [int(time.time())]
+real_time, A.time.time = A.time.time, lambda: clock[0]
+
+
+def report(provider, state, after=0, headers=member):
+    """What the admins get pushed for this report, *after* seconds later."""
+    clock[0] += after
+    del pushed[:]
+    r = A.app.test_client().post('/chat/provider-status', headers=headers,
+                                 json={'provider': provider, 'state': state})
+    assert r.status_code == 200, r.status_code
+    return [p[3].get('title') for p in pushed]
+
+
+first = report('anthropic', 'credit')
+check("an empty account is told to each admin at once",
+      len(first) == ADMINS and 'Anthropic' in first[0] and {p[0] for p in pushed} == {'admins'}, first)
+check("  in words from the catalogue", 'outage.' not in str(pushed) and '{' not in pushed[0][2], pushed)
+check("  not again from another assistant, nor on later failures",
+      not report('anthropic', 'credit', headers=house) and not report('anthropic', 'credit', 900)
+      and not report('anthropic', 'down', 60) and not report('anthropic', 'credit', 5 * 3600))
+check("  an answer that began before it does not call it over", not report('anthropic', 'ok', 5))
+check("one push when it is back", len(report('anthropic', 'ok', 600)) == ADMINS)
+check("  and only one", not report('anthropic', 'ok', 60))
+check("  an account that flaps is not told each time", not report('anthropic', 'credit', 60))
+check("  but is, once it lasts", len(report('anthropic', 'credit', 1800)) == ADMINS)
+
+check("a provider that fails for a moment is nobody's news",
+      not report('custom', 'down') and not report('custom', 'down', 120)
+      and not report('custom', 'ok', 30) and not report('custom', 'down', 300))
+check("down for some minutes is, once", len(report('custom', 'down', 300)) == ADMINS
+      and not report('custom', 'down', 300))
+check("  and that it is the credit after all is news too",
+      len(report('custom', 'credit', 60)) == ADMINS and not report('custom', 'down', 60))
+check("two failures hours apart are not an outage",
+      not report('nanogpt', 'down') and not report('nanogpt', 'down', 3 * 3600))
+
+print("\nwhat the admin page's watcher finds is told to the admins, by it alone")
+watcher = {'X-Service-Token': hashlib.sha256(('p' * 32 + ':svc:admin').encode()).hexdigest()}
+
+
+def health(headers=watcher, **body):
+    del pushed[:]
+    r = A.app.test_client().post('/chat/house-health', headers=headers, json=body)
+    return r.status_code, [p[3].get('title') for p in pushed]
+
+
+cam = {'what': 'admin.health.camera.what', 'family': 'admin.health.camera.family', 'params': {'name': 'Patio'}}
+code, titles = health(problems=[cam])
+check("a problem is one push to each admin, named in its title",
+      code == 200 and len(titles) == ADMINS and 'Patio' in titles[0], (code, titles))
+check("  in words from the catalogue", 'admin.health.' not in str(pushed) and '{' not in pushed[0][2], pushed)
+code, titles = health(problems=[cam], over=True)
+check("  and one when it is over, still saying what", len(titles) == ADMINS and 'Patio' in pushed[0][2], pushed)
+code, titles = health(problems=[cam] * 5)
+check("many at once are one push", len(titles) == ADMINS and '5' in titles[0], titles)
+check("only the watcher's own texts can be sent",
+      health(problems=[{**cam, 'what': 'spend.hard_title'}]) == (400, []) and health(problems='x') == (400, [])
+      and health() == (400, []))
+check("and only by the watcher", health(problems=[cam], headers=house) == (403, [])
+      and health(problems=[cam], headers=member) == (403, []))
+report('anthropic', 'credit', 7200)
+out = A.app.test_client().get('/chat/house-health', headers=watcher).get_json()['providers']
+check("it reads which providers are out, and since when",
+      {'provider': 'anthropic', 'name': 'Anthropic', 'state': 'credit'}.items() <= next(
+          p for p in out if p['provider'] == 'anthropic').items() and all(p['since'] for p in out), out)
+clock_was, A.time.time = A.time.time, (lambda now=A.time.time(): now + 2 * 86400)
+out = A.app.test_client().get('/chat/house-health', headers=watcher).get_json()['providers']
+A.time.time = clock_was
+check("  one nobody has tried for a day is not still out", out == [], out)
+report('anthropic', 'ok', 600)
+out = A.app.test_client().get('/chat/house-health', headers=watcher).get_json()['providers']
+check("  and not one that is back", 'anthropic' not in {p['provider'] for p in out}, out)
+A.time.time = real_time
+for who, headers in (("a stranger", {}), ("a browser session", _h(USER4)),
+                     ("another service", {'X-Service-Token': hashlib.sha256(
+                         ('p' * 32 + ':svc:voice-gateway').encode()).hexdigest()})):
+    r = A.app.test_client().post('/chat/provider-status', headers=headers,
+                                 json={'provider': 'anthropic', 'state': 'credit'})
+    check(f"{who} cannot report one", r.status_code == 403, r.status_code)
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("\n%d checks failed" % len(failures) if failures else "\nall checks passed")

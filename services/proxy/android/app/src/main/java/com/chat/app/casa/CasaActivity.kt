@@ -8,14 +8,21 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.http.SslError
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -28,6 +35,7 @@ import com.chat.app.MainActivity
 import com.chat.app.R
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -57,6 +65,10 @@ class CasaActivity : Activity() {
     private val busy = mutableSetOf<String>()
     private var visible = false
     private var signedOut = false
+    /** Whether the house answered the last time it was asked, and how many times in a row it has not. */
+    private var reached = true
+    private var missed = 0
+    private val network by lazy { NetworkWatch(this) { missed = 1; load(force = false) } }
 
     private var dark = false
     private var bg = 0; private var card = 0; private var ink = 0; private var muted = 0
@@ -73,6 +85,7 @@ class CasaActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.chat.app.AppLog.catchCrashes(this)
         dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         wall = getColor(R.color.wall)
@@ -88,7 +101,7 @@ class CasaActivity : Activity() {
         window.navigationBarColor = bg
         window.decorView.setBackgroundColor(bg)
         CasaText.load(this)
-        title = "Casa"
+        title = getString(R.string.house)
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(bg) }
         status = TextView(this).apply { textSize = 13f; setTextColor(plaster); alpha = 0.8f }
@@ -105,7 +118,7 @@ class CasaActivity : Activity() {
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(context).apply {
-                    text = "Casa"; textSize = 21f; setTextColor(plaster)
+                    text = getString(R.string.house); textSize = 21f; setTextColor(plaster)
                     setTypeface(typeface, Typeface.BOLD)
                 })
                 addView(status)
@@ -165,26 +178,163 @@ class CasaActivity : Activity() {
     private fun showPlan(show: Boolean) {
         planShown = show
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("plan", show).apply()
-        if (show && plan == null) {
-            plan = WebView(this).apply {
-                setBackgroundColor(bg)
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                val home = android.net.Uri.parse(CasaApi.url("/")).host
-                webViewClient = object : WebViewClient() {
-                    // The plan stays the plan: nothing in it navigates away.
-                    override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) =
-                        r.url.host != home
-                }
-                loadUrl(CasaApi.url("/?embed=1&theme=${if (dark) "dark" else "light"}#map"))
-            }
-            planHost.addView(plan, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT))
-        }
-        plan?.visibility = if (show) View.VISIBLE else View.GONE
+        if (show && (plan == null || planNote != null)) openPlan()
+        plan?.visibility = if (show && planNote == null) View.VISIBLE else View.GONE
+        planNote?.visibility = if (show) View.VISIBLE else View.GONE
         rooms.visibility = if (show) View.GONE else View.VISIBLE
         paintTabs()
         if (!show && ::body.isInitialized) load(force = true)
+    }
+
+    /** What is on screen in place of a map that did not load, or null. */
+    private var planNote: View? = null
+    private var planRetried = false
+    /** A load that neither arrives nor fails is a failure too, after this long. */
+    private val planLate = Runnable { planFailed(plan, t("devices.casa_map_failed"), "no answer") }
+
+    /**
+     * Load the map, or load it again. A WebView whose page does not arrive
+     * draws nothing and says nothing, and this one was made once and kept: on
+     * 2026-12-24 one lost load left the Map tab blank for as long as the
+     * screen lived, with not one request at the portal to show for it. So
+     * every way it can fail ends in [planFailed], and opening the tab again
+     * or coming back to the screen asks again.
+     */
+    private fun openPlan() {
+        planNote?.let { planHost.removeView(it) }
+        planNote = null
+        val v = plan ?: WebView(this).apply {
+            setBackgroundColor(bg)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            webViewClient = planClient
+            addJavascriptInterface(PlanWrites(), "CasaHttp")
+            planHost.addView(this, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT))
+        }.also { plan = it }
+        main.removeCallbacks(planLate)
+        main.postDelayed(planLate, PLAN_WAIT_MS)
+        v.loadUrl(CasaApi.url("/?embed=1&theme=${if (dark) "dark" else "light"}#map"))
+    }
+
+    private val planClient = object : WebViewClient() {
+        private val home = android.net.Uri.parse(CasaApi.url("/")).host
+
+        // The plan stays the plan: nothing in it navigates away. The portal's
+        // sign-in page is where it sends a session that has run out, and it
+        // has no place inside the map.
+        override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+            if (r.isForMainFrame && r.url.host == home && r.url.path.orEmpty().startsWith("/login")) {
+                planFailed(v, t("devices.casa_signed_out"), "signed out", again = false)
+                return true
+            }
+            return r.url.host != home
+        }
+
+        /** What the page reads comes over this screen's own connection ([CasaApi.raw]). */
+        override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
+            if (r.method != "GET" || r.url.host != home) return null
+            val a = CasaApi.raw("GET", r.url.toString(), r.requestHeaders.orEmpty(), null)
+            if (r.isForMainFrame && a.code != 200) {
+                main.post {
+                    when {
+                        a.code in 300..399 || a.code == 401 ->
+                            planFailed(v, t("devices.casa_signed_out"), "HTTP ${a.code}", again = false)
+                        a.away -> { reached = false; planFailed(v, t("devices.casa_away"), "HTTP 404", again = false) }
+                        a.code == 0 -> { reached = false; planFailed(v, t("devices.casa_map_failed"), "no answer", again = false) }
+                        else -> planFailed(v, t("devices.casa_map_failed"), "HTTP ${a.code}")
+                    }
+                }
+                return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(ByteArray(0)))
+            }
+            // A WebResourceResponse cannot be a redirect or "no answer".
+            val code = if (a.code in 200..299 || a.code in 400..599) a.code else 502
+            return WebResourceResponse(a.type.substringBefore(';').trim().ifEmpty { "application/octet-stream" },
+                a.type.substringAfter("charset=", "utf-8").trim(), code, if (code < 300) "OK" else "Error",
+                a.headers, ByteArrayInputStream(a.bytes))
+        }
+
+        override fun onPageFinished(v: WebView, url: String) {
+            main.removeCallbacks(planLate)
+            if (planNote == null) v.evaluateJavascript(PLAN_WRITES_JS, null)
+            if (planNote == null) planRetried = false
+        }
+
+        // Only the page itself: a lost icon is no reason to take the map away.
+        override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
+            if (r.isForMainFrame) planFailed(v, t("devices.casa_map_failed"), "${e.errorCode} ${e.description}")
+        }
+
+        // 404 is the portal's answer to a phone it takes to be outside. It can
+        // be wrong for a moment, just after the phone joins the house's network.
+        override fun onReceivedHttpError(v: WebView, r: WebResourceRequest, e: WebResourceResponse) {
+            if (!r.isForMainFrame) return
+            planFailed(v, t(if (e.statusCode == 404) "devices.casa_away" else "devices.casa_map_failed"),
+                "HTTP ${e.statusCode}")
+        }
+
+        override fun onReceivedSslError(v: WebView, h: SslErrorHandler, e: SslError) {
+            h.cancel()   // reported, never waved through
+            planFailed(v, t("devices.casa_map_failed"), "ssl ${e.primaryError}")
+        }
+
+        override fun onRenderProcessGone(v: WebView, d: RenderProcessGoneDetail): Boolean {
+            planHost.removeView(v)
+            v.destroy()
+            if (plan === v) plan = null
+            planFailed(null, t("devices.casa_map_failed"), "renderer gone")
+            return true   // without this Android closes the whole app
+        }
+    }
+
+    /**
+     * What the page writes. A WebView does not show an app the body of a
+     * request, so the page hands it over ([PLAN_WRITES_JS]). Only for the
+     * device service's own paths, and only text: a drawing being uploaded goes
+     * the WebView's way.
+     */
+    private inner class PlanWrites {
+        @JavascriptInterface
+        fun send(id: Int, method: String, path: String, headers: String, body: String) {
+            val url = CasaApi.url("/")
+            val mount = android.net.Uri.parse(url).path.orEmpty()
+            val a = if (!path.startsWith(mount) || ".." in path) CasaApi.Raw(0, "", "", emptyMap(), ByteArray(0)) else {
+                val h = JSONObject(headers)
+                CasaApi.raw(method, url.removeSuffix(mount) + path,
+                    h.keys().asSequence().associateWith { h.optString(it) }, body)
+            }
+            val js = "window.casaDone($id, ${a.code}, ${JSONObject.quote(String(a.bytes))})"
+            main.post { plan?.evaluateJavascript(js, null) }
+        }
+    }
+
+    /** Say why there is no map, with a button; the first time, try again by itself. */
+    private fun planFailed(from: WebView?, why: String, detail: String, again: Boolean = true) {
+        if (isFinishing || isDestroyed || (from != null && from !== plan) || planNote != null) return
+        main.removeCallbacks(planLate)
+        Log.w("Casa", "map: $detail")
+        val note = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            setBackgroundColor(bg)
+            addView(message(why))
+            addView(TextView(context).apply {
+                text = t("devices.casa_retry"); textSize = 15f; setTextColor(plaster)
+                setTypeface(typeface, Typeface.BOLD); gravity = Gravity.CENTER
+                background = round(wall, 22)
+                setPadding(dp(20), dp(12), dp(20), dp(12))
+                setOnClickListener { showPlan(true) }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        planNote = note
+        plan?.visibility = View.GONE
+        note.visibility = if (planShown) View.VISIBLE else View.GONE
+        planHost.addView(note, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT))
+        if (again && !planRetried) {
+            planRetried = true
+            main.postDelayed({ if (visible && planShown && planNote === note) showPlan(true) }, 2000)
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -195,17 +345,21 @@ class CasaActivity : Activity() {
     override fun onResume() {
         super.onResume()
         visible = true
+        if (planShown && planNote != null) { planRetried = false; showPlan(true) }
         load(force = true)
+        network.start()
         main.postDelayed(tick, POLL_MS)
     }
 
     override fun onPause() {
         super.onPause()
         visible = false
+        network.stop()
         main.removeCallbacks(tick)
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(planLate)
         plan?.destroy()
         super.onDestroy()
         io.shutdownNow()
@@ -215,7 +369,7 @@ class CasaActivity : Activity() {
     private val tick = object : Runnable {
         override fun run() {
             if (!visible) return
-            if (busy.isEmpty() && !planShown) load(force = false)
+            if (busy.isEmpty()) load(force = false)
             main.postDelayed(this, POLL_MS)
         }
     }
@@ -234,6 +388,27 @@ class CasaActivity : Activity() {
         emptyList()
     }
 
+    /**
+     * The map comes and goes with the house: gone, with the reason, when the
+     * phone leaves the wifi or the VPN, and back by itself when it returns.
+     * One unanswered call is a hiccup and takes nothing away; a refusal, or
+     * silence twice in a row (once, just after a change of network), does.
+     */
+    private fun followReach(a: CasaApi.Answer) {
+        missed = if (a.code == 0) missed + 1 else 0
+        val was = reached
+        when {
+            a.ok -> reached = true
+            a.away || missed >= 2 -> reached = false
+            else -> return
+        }
+        if (!planShown) return
+        if (!reached && planNote == null)
+            planFailed(plan, t(if (a.away) "devices.casa_away" else "devices.casa_map_failed"),
+                if (a.away) "left the house" else "no answer", again = false)
+        else if (reached && !was && planNote != null) { planRetried = false; showPlan(true) }
+    }
+
     private fun load(force: Boolean) {
         io.execute {
             val a = CasaApi.get("/api/devices")
@@ -241,6 +416,7 @@ class CasaActivity : Activity() {
                 if (isFinishing) return@post
                 if (!force && busy.isNotEmpty()) return@post
                 signedOut = a.signedOut
+                followReach(a)
                 when {
                     a.ok -> {
                         devices = parse(a.json.toString())
@@ -603,6 +779,31 @@ class CasaActivity : Activity() {
     companion object {
         private const val PREFS = "casa"
         private const val POLL_MS = 5000L
+        private const val PLAN_WAIT_MS = 15000L
+
+        /** The page's `fetch`, with its writes given to [PlanWrites]. */
+        private const val PLAN_WRITES_JS = """(function () {
+  if (window.casaDone) return;
+  var waiting = {}, last = 0, plain = window.fetch;
+  window.casaDone = function (id, code, text) {
+    var w = waiting[id]; delete waiting[id];
+    if (!w) return;
+    if (code < 200) w.no(new TypeError('no answer'));
+    else w.ok(new Response(code === 204 ? null : text, { status: code, headers: { 'Content-Type': 'application/json' } }));
+  };
+  window.fetch = function (url, o) {
+    var method = String((o && o.method) || 'GET').toUpperCase(), body = o && o.body;
+    if (typeof url !== 'string' || method === 'GET' || method === 'HEAD' || (body != null && typeof body !== 'string'))
+      return plain.apply(window, arguments);
+    var at = new URL(url, location.href), headers = {};
+    if (at.origin !== location.origin) return plain.apply(window, arguments);
+    new Headers(o.headers || {}).forEach(function (v, k) { headers[k] = v; });
+    return new Promise(function (ok, no) {
+      waiting[++last] = { ok: ok, no: no };
+      window.CasaHttp.send(last, method, at.pathname + at.search, JSON.stringify(headers), body || '');
+    });
+  };
+})()"""
         /** What app.js counts as on (home-devices `static/app.js`, `ON`). */
         private val ON = setOf("on", "open", "playing", "heat", "cool", "auto", "cleaning",
             "heat_cool", "dry", "fan_only")

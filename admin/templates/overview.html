@@ -8,6 +8,18 @@
    failure this whole page is written against: saving is not deploying. #}
 
 <div class="card">
+  <h2>{{ t('admin.health.title') }}</h2>
+  <ul class="todo">
+    <li class="{{ {'ok': '', 'trouble': 'warn'}.get(health.verdict, 'attn') }}">
+      <span class="mark" aria-hidden="true">{{ {'ok': '✓', 'trouble': '!'}.get(health.verdict, '*') }}</span>
+      <span class="what">{{ t('admin.health.verdict_' ~ health.verdict, n=health.problems|length) }}
+        {%- for p in health.problems[:3] %}<br>{{ t(p.words.what, **p.words.params) }}{% endfor %}</span>
+      <a class="go" href="{{ url_for('health_page') }}">{{ t('admin.health.open') }} &rarr;</a>
+    </li>
+  </ul>
+</div>
+
+<div class="card">
   <h2>{{ t('admin.overview.heading') }}</h2>
   {% if todo %}
     <p class="intro">{{ t('admin.overview.todo_intro') }}</p>

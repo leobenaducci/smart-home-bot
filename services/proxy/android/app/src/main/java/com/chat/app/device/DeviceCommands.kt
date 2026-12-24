@@ -102,7 +102,7 @@ object DeviceCommands {
         val n = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_ntfy)
             .setContentTitle(label.ifBlank { pkg })
-            .setContentText("Tocá para abrir")
+            .setContentText(ctx.getString(R.string.tap_open))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
             .setContentIntent(tap)
@@ -115,9 +115,9 @@ object DeviceCommands {
     private fun ensureChannel(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL) != null) return
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Control remoto",
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, ctx.getString(R.string.remote),
             NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "Apps que un padre pidió abrir en este dispositivo desde " + ctx.getString(R.string.assistant_name)
+            description = ctx.getString(R.string.remote_channel, ctx.getString(R.string.assistant_name))
         })
     }
 

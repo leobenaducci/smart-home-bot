@@ -15,9 +15,9 @@
   <div>
     <h1>{{ app_title }}</h1>
   </div>
-  <a href="/logout" class="hlink">{{ user_name }} ⎋</a>
+  <a href="/logout" class="hlink" title="{{ t('common.logout') }}" aria-label="{{ t('common.logout') }}">{{ user_name }} ⎋</a>
 </header>
-<nav class="app-nav" aria-label="Apps">
+<nav class="app-nav" aria-label="{{ t('chat.notif.apps') }}">
   <a class="nav-link" href="/">🏠 {{ site_name }}</a>
   <a class="nav-link" href="/chat">🤵 Alfred</a>
   <span class="nav-rule" aria-hidden="true"></span>
@@ -35,11 +35,12 @@
   .app-nav::-webkit-scrollbar { display:none; }
   .app-nav .nav-link {
     flex:none; color:var(--wall-fg); text-decoration:none; white-space:nowrap;
-    font-size:.78rem; font-weight:600; padding:6px 12px; border-radius:999px;
+    font-size:.85rem; font-weight:600; padding:0 14px; min-height:44px;
+    display:inline-flex; align-items:center; border-radius:999px;
     border:1px solid rgba(218,212,194,.16);
   }
   .app-nav .nav-link:hover { background:rgba(255,255,255,.06); }
-  .app-nav .nav-link.on { background:var(--honey); border-color:var(--honey); color:#FFF8E8; }
+  .app-nav .nav-link.on { background:var(--honey); border-color:var(--honey); color:var(--on-honey); }
   .app-nav .nav-rule { flex:none; width:1px; height:18px;
                        background:rgba(218,212,194,.25); margin:0 4px; }
 </style>

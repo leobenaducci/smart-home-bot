@@ -1,0 +1,396 @@
+{# What a person typed or tapped, kept on the device until the house has it.
+
+   One copy for every page that sends something for a person: the chat and its
+   panels, chores, groceries, the menu, and the page shown while the house is out
+   of reach (chat_offline.html). Needs _say_error.html before it.
+
+   An item is written down before it is sent, and crossed out when the house
+   answers. Whatever happens in between -- no signal, the house restarting, the
+   app closed half way -- it is still here, and is sent again under the same id.
+   The house does each id once (`_sent_once` in app.py), so sending again is safe
+   even when it was the answer that got lost.
+
+   Outbox.act(item)     a tap: its answer, or {waiting: true}, or an error to show
+   Outbox.send(item)    a message: {how: 'ok' | 'away' | 'signin' | 'no', data, error}
+   Outbox.hold(item)    keep it without trying now
+   Outbox.list()        what is waiting, oldest first, this person's only
+   Outbox.row(item)     its mark and its buttons, to put under it
+   Outbox.mount(el, f)  a strip that lists the items f(item) picks
+   Outbox.draft(k, t)   read or keep text not sent yet
+
+   An item: {kind, path, body, label}, and for a message also {space, conv, said,
+   audio, files}. The private space's items live in this page's memory and
+   nowhere else: that space promises that nothing of it stays outside the
+   house (docs/private-space.md). #}
+<style>
+  .ob-strip:not(:empty) { margin:0 auto 8px; padding:0 12px; width:100%; max-width:900px;
+    box-sizing:border-box; max-height:35vh; overflow-y:auto; flex:none; }
+  .ob-strip .ob-one { background:var(--paper-2, #fff); color:var(--ink); border:1px solid var(--line);
+    border-left:4px solid var(--honey); border-radius:10px; padding:8px 10px; margin-top:6px; }
+  .ob-label { overflow-wrap:anywhere; font-size:.92rem; display:-webkit-box; -webkit-line-clamp:3;
+    -webkit-box-orient:vertical; overflow:hidden; }
+  .ob-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:4px; }
+  .ob-state { flex:1 1 9em; font-size:.82rem; line-height:1.35; }
+  .ob-row button { min-height:44px; min-width:44px; padding:0 12px; border:1px solid var(--line);
+    border-radius:10px; background:var(--paper); color:var(--ink); font:inherit; font-size:.88rem; cursor:pointer; }
+  .ob-row button.ob-main { background:var(--honey); border-color:var(--honey); color:var(--on-honey, #2A2417); font-weight:600; }
+  /* On a bubble that is honey itself. */
+  .msg.user .ob-row button.ob-main { background:var(--wall, #3B4636); border-color:var(--wall, #3B4636); color:var(--wall-fg, #F3EFE2); }
+  #waiting-msgs { display:contents; }
+</style>
+<script>
+(function () {
+  'use strict';
+  var ME = {{ (session.get('user') or '') | tojson }}, CSRF = {{ (csrf_token or '') | tojson }};
+  var T = {{ {'sending': t('outbox.sending'), 'waiting': t('outbox.waiting'), 'private_lost': t('outbox.private_lost'),
+              'late': t('outbox.late', ago='{ago}'), 'refused': t('outbox.refused', reason='{reason}'),
+              'sign_in': t('outbox.sign_in'), 'enter': t('outbox.enter'), 'retry': t('outbox.retry'),
+              'send': t('outbox.send'), 'delete': t('common.delete'), 'leave': t('outbox.leave', n='{n}'),
+              'minutes': t('outbox.minutes', n='{n}'), 'hours': t('outbox.hours', n='{n}'), 'days': t('outbox.days', n='{n}'),
+              'hour': t('outbox.hour'), 'day': t('outbox.day'), 'no_speech': t('chat.mic.no_speech'),
+              'voice': t('outbox.voice')} | tojson }};
+  // The house's own limit (ASK_AFTER_S in app.py): a message older than this is
+  // not sent by itself. "Turn on the light" an hour later is about a room nobody
+  // is in any more. Chores and groceries have none: what they say stays true,
+  // and the house refuses what no longer applies.
+  var ASK_AFTER = {{ ask_after_ms }};
+  var KEEP = 30 * 24 * 3600 * 1000, EVERY = 15000, SLOW = 4000;
+  var items = [], live = {}, strips = [], watchers = [], timer = null, running = null, again = false;
+  var settled = false;       // nothing is drawn as waiting until it was tried once
+
+  /* ── On the device ── IndexedDB because photos, files and voice notes fit in
+     it. Without it (a private window) the items last as long as the page. */
+  var db = new Promise(function (ok) {
+    try {
+      var q = indexedDB.open('alfred-outbox', 1);
+      q.onupgradeneeded = function () { q.result.createObjectStore('items', { keyPath: 'id' }); };
+      q.onsuccess = function () { ok(q.result); };
+      q.onerror = q.onblocked = function () { ok(null); };
+    } catch (e) { ok(null); }
+  });
+  function disk(mode, work) {
+    return db.then(function (d) {
+      if (!d) return null;
+      return new Promise(function (ok) {
+        try {
+          var tx = d.transaction('items', mode), q = work(tx.objectStore('items'));
+          tx.oncomplete = function () { ok(q ? q.result : null); };
+          tx.onerror = tx.onabort = function () { ok(null); };
+        } catch (e) { ok(null); }
+      });
+    });
+  }
+  function isPrivate(it) { return it.space === 'private'; }
+  function put(it) {
+    items = items.filter(function (i) { return i === it || i.id !== it.id; });
+    if (items.indexOf(it) < 0) items.push(it);
+    it.saving = true;
+    return (isPrivate(it) ? Promise.resolve() : disk('readwrite', function (s) {
+      var row = Object.assign({}, it); delete row.saving; delete row.unsaved;
+      return s.put(row);
+    })).then(function (key) { it.saving = false; it.unsaved = !isPrivate(it) && !key; });
+  }
+  function drop(id) {
+    items = items.filter(function (i) { return i.id !== id; });
+    changed();
+    return disk('readwrite', function (s) { return s.delete(id); });
+  }
+  // What another tab, or this page before a reload, left here.
+  async function reload() {
+    var rows = await disk('readonly', function (s) { return s.getAll(); });
+    if (!rows) return;
+    var old = Date.now() - KEEP, seen = {};
+    rows.forEach(function (r) {
+      if (r.at < old) { disk('readwrite', function (s) { return s.delete(r.id); }); return; }
+      if (r.who !== ME) return;      // somebody else's, signed in here before
+      seen[r.id] = r;
+    });
+    items = items.filter(function (i) { return isPrivate(i) || i.saving || i.unsaved || live[i.id] || seen[i.id]; });
+    items.forEach(function (i) { delete seen[i.id]; });
+    Object.keys(seen).forEach(function (id) { items.push(seen[id]); });
+    items.sort(function (a, b) { return a.at - b.at; });
+  }
+
+  /* ── Sending ── */
+  function newId() {
+    var a = new Uint8Array(12); crypto.getRandomValues(a);
+    return 'w-' + Date.now().toString(36) + '-' + Array.from(a, function (b) { return (b % 36).toString(36); }).join('');
+  }
+  function weigh(x) { return x instanceof Blob ? x.size : x instanceof FormData ? 0 : JSON.stringify(x || '').length; }
+  // The response, once its headers are here. A dead radio can leave a request
+  // open for minutes, so it is given up on -- allowing for a big photo on a
+  // slow line -- and sent again: if it did arrive, nothing happens twice.
+  async function post(path, body, id, ms, size) {
+    var stop = new AbortController(), form = body instanceof FormData, headers = { 'X-CSRF-Token': CSRF };
+    var t = setTimeout(function () { stop.abort(); }, (ms || 12000) + (size || weigh(body)) / 5);
+    if (id) { headers['X-Client-Id'] = id; headers['X-Client-User'] = ME; }
+    if (!form) headers['Content-Type'] = 'application/json';
+    try {
+      return await fetch(path, { method: 'POST', headers: headers, signal: stop.signal,
+                                 body: form ? body : JSON.stringify(body || {}) });
+    } finally { clearTimeout(t); }
+  }
+  /* What an answer means. 'away': the house did not say anything, so wait. The
+     portal signs what it answers to an item (X-House), because a 503 from it is
+     a refusal and one from the proxy in front of it is the house being away. */
+  function judge(r, data) {
+    var house = r.headers.get('X-House') === '1';
+    if (r.ok) return house ? 'ok' : r.redirected ? 'signin' : 'away';
+    if (data && data.other_person) { setTimeout(function () { location.reload(); }, 50); return 'signin'; }
+    if (r.status === 401 || (r.status === 403 && !(data && data.error))) return 'signin';
+    if (r.status === 408 || r.status === 425 || r.status === 429) return 'away';
+    if (r.status > 501 && !house) return 'away';
+    return 'no';
+  }
+  async function answer(r) {
+    var data = {};
+    try { data = await r.json(); } catch (e) {}
+    var how = judge(r, data);
+    return { how: how, data: data, error: how === 'no' ? httpError(r, data) : null };
+  }
+  // The files of a message first, each on its own; what is done is kept, so a
+  // retry goes on from there.
+  async function prepare(it) {
+    async function up(path, file, name, ms) {
+      var fd = new FormData(); fd.append('file', file, name);
+      var r = await post(path, fd, null, ms || 60000, file.size), d = {};
+      try { d = await r.json(); } catch (e) {}
+      // These two are not signed: asking twice does no harm. Their answer is
+      // what tells the house from whatever stands in front of it.
+      if (r.ok) return typeof d === 'object' && (d.id || 'text' in d) ? { how: 'ok', data: d } : { how: 'away' };
+      if (r.status > 501 && !d.error) return { how: 'away' };
+      var how = judge(r, d);
+      return { how: how === 'ok' ? 'away' : how, error: httpError(r, d) };
+    }
+    if (it.audio) {
+      // Longer than the house itself waits for the words (_voice_wait_s).
+      var said = await up('/chat/transcribe', it.audio, it.audio_name, 120000 + it.audio.size * 0.3);
+      if (said.how !== 'ok') return said;
+      var text = (said.data.text || '').trim();
+      if (!text) return { how: 'no', error: new Error(T.no_speech) };
+      it.body.content = it.said = text; delete it.audio;
+      await put(it);
+    }
+    while ((it.files || []).length) {
+      var doc = await up('/chat/upload-doc', it.files[0], it.files[0].name);
+      if (doc.how !== 'ok') return doc;
+      it.body.documents = (it.body.documents || []).concat(doc.data.id);
+      it.files = it.files.slice(1);
+      await put(it);
+    }
+    return null;
+  }
+  async function attempt(it) {
+    live[it.id] = Date.now();
+    it.state = 'sending'; delete it.reason;
+    var late = setTimeout(changed, SLOW + 50), out;
+    try {
+      await put(it);
+      out = await prepare(it);
+      if (!out) {
+        var body = Object.assign({}, it.body), waited = Date.now() - it.at;
+        if (it.kind === 'chat') Object.assign(body, { conv: it.conv, space: it.space || '', said: it.said,
+          waited: it.yes ? 0 : waited });     // said again now, if they were asked
+        // "Later" counts from when it was tapped; over by now, there is nothing to do.
+        if (/\/postpone$/.test(it.path) && body.minutes) {
+          body.minutes = Math.floor(body.minutes - waited / 60000);
+          if (body.minutes < 5) out = { how: 'ok', data: {} };
+        }
+        if (!out) out = await answer(await post(it.path, body, it.id));
+      }
+    } catch (e) {
+      out = { how: 'away' };        // no network, or given up on
+    } finally {
+      clearTimeout(late);
+      delete live[it.id];
+    }
+    if (out.how === 'ok') { await drop(it.id); return out; }
+    if (items.indexOf(it) < 0) return out;          // deleted while it was going
+    it.state = out.how === 'no' ? 'refused' : out.how === 'signin' ? 'signin' : 'waiting';
+    if (out.how === 'no') it.reason = sayError(out.error);
+    await put(it);
+    changed(); schedule();
+    return out;
+  }
+  function make(o) {
+    return Object.assign({ id: newId(), who: ME, at: Date.now(), state: 'sending' }, o);
+  }
+  // Behind whatever of its kind is still waiting: said first, sent first.
+  function behind(it) {
+    return items.some(function (i) { return i !== it && i.kind === it.kind && i.state !== 'refused' && !asks(i); });
+  }
+  async function send(o) {
+    var it = o.id ? o : make(o);
+    if (Outbox.offline || behind(it)) { await hold(it); return { how: 'away' }; }
+    return attempt(it);
+  }
+  async function hold(o) {
+    var it = o.id ? o : make(o);
+    it.state = 'waiting';
+    await put(it);
+    changed(); flush();
+    return it;
+  }
+  async function act(o) {
+    var it = make(o), out = await send(it);
+    if (out.how === 'no') { await drop(it.id); throw out.error; }   // said now, to who is looking
+    return out.how === 'ok' ? out.data : { waiting: true };
+  }
+
+  function asks(it) {
+    return (it.kind === 'chat' || it.kind === 'family' || it.kind === 'retry') && Date.now() - (it.yes || it.at) > ASK_AFTER;
+  }
+  // Late, and perhaps not lost at all: the house may have had it, and only the
+  // answer was missing. Asked before the person is.
+  async function known(late) {
+    try {
+      var r = await fetch('/sent?ids=' + late.map(function (i) { return i.id; }).join(','), { cache: 'no-store' });
+      if (!r.ok) return;
+      var ids = (await r.json()).ids || [];
+      for (var i = 0; i < ids.length; i++) await drop(ids[i]);
+    } catch (e) {}
+  }
+  async function pass() {
+    await reload();
+    var late = items.filter(function (i) { return !live[i.id] && i.state !== 'refused' && asks(i) && !i.audio; });
+    if (late.length) await known(late);
+    var todo = items.filter(function (i) { return !live[i.id] && i.state !== 'refused' && !asks(i); });
+    for (var i = 0; i < todo.length; i++) {
+      if (items.indexOf(todo[i]) < 0) continue;                     // deleted meanwhile
+      var out = await attempt(todo[i]);
+      if (out.how === 'ok') watchers.forEach(function (w) { if (w.sent) w.sent(todo[i], out.data); });
+      else if (out.how !== 'no') break;       // the house is away; the rest would find the same
+    }
+  }
+  async function flush() {
+    if (!ME || Outbox.offline) { await reload(); settled = true; changed(); return; }
+    if (running) { again = true; return running; }
+    running = (async function () {
+      do {
+        again = false;
+        // One tab at a time: two would send the same list in two orders.
+        if (navigator.locks) await navigator.locks.request('alfred-outbox', pass);
+        else await pass();
+      } while (again);
+    })();
+    try { await running; } catch (e) { console.error(e); }
+    running = null; settled = true;
+    changed(); schedule();
+  }
+  function schedule() {
+    clearTimeout(timer);
+    if (items.some(function (i) { return i.state !== 'refused'; }))
+      timer = setTimeout(document.hidden ? schedule : flush, EVERY);
+  }
+
+  /* ── On screen ── */
+  function ago(ms) {
+    var m = Math.round(ms / 60000), h = Math.round(m / 60), d = Math.round(h / 24);
+    return m < 60 ? T.minutes.replace('{n}', m) : h === 1 ? T.hour : h < 36 ? T.hours.replace('{n}', h)
+         : d === 1 ? T.day : T.days.replace('{n}', d);
+  }
+  function row(it) {
+    var el = document.createElement('div'); el.className = 'ob-row';
+    var s = document.createElement('span'); s.className = 'ob-state'; el.appendChild(s);
+    function b(text, main, fn) {
+      var x = document.createElement('button'); x.type = 'button'; x.textContent = text;
+      if (main) x.className = 'ob-main';
+      x.addEventListener('click', function (e) { e.stopPropagation(); x.disabled = true; fn(); });
+      el.appendChild(x);
+    }
+    function go() {
+      it.state = 'waiting'; it.yes = Date.now();
+      // Its conversation went quiet hours ago: this opens a new one, by the
+      // house's three-hour rule, unless they are looking at the old one.
+      if (it.kind === 'chat' && it.yes - it.at > 3 * 3600 * 1000 && !(Outbox.here && Outbox.here(it))) it.conv = it.yes;
+      put(it).then(function () { changed(); flush(); });
+    }
+    if (live[it.id]) { s.textContent = T.sending; return el; }
+    if (it.state === 'refused') { s.textContent = T.refused.replace('{reason}', it.reason || ''); b(T.retry, true, go); }
+    else if (it.state === 'signin') { s.textContent = T.sign_in; b(T.enter, true, function () { location.reload(); }); }
+    else if (asks(it)) { s.textContent = T.late.replace('{ago}', ago(Date.now() - it.at)); b(T.send, true, go); }
+    else s.textContent = T.waiting + (isPrivate(it) ? ' ' + T.private_lost : '');
+    b(T['delete'], false, function () { drop(it.id); });
+    return el;
+  }
+  function label(it) { return it.label || it.said || (it.audio ? '🎤 ' + T.voice : ''); }
+  function shown() {
+    return items.filter(function (i) {
+      return live[i.id] ? Date.now() - live[i.id] > SLOW : settled || i.state === 'refused';
+    });
+  }
+  function changed() {
+    strips.forEach(function (s) {
+      s.el.textContent = '';
+      shown().filter(s.pick).forEach(function (it) {
+        var one = document.createElement('div'); one.className = 'ob-one';
+        var l = document.createElement('div'); l.className = 'ob-label'; l.textContent = label(it);
+        one.appendChild(l); one.appendChild(row(it)); s.el.appendChild(one);
+      });
+    });
+    watchers.forEach(function (w) { if (w.changed) w.changed(); });
+  }
+  function mount(el, pick) {
+    if (!el) {
+      el = document.createElement('div');
+      var main = document.querySelector('main'); main.parentNode.insertBefore(el, main);
+    }
+    el.classList.add('ob-strip'); el.setAttribute('role', 'status');
+    strips.push({ el: el, pick: pick || function () { return true; } });
+    changed();
+  }
+
+  /* ── Text not sent yet ── localStorage, which is written before the call
+     returns: the app can be closed on the next line. */
+  var DRAFTS = 'alfred.draft.' + ME;
+  function drafts() { try { return JSON.parse(localStorage.getItem(DRAFTS)) || {}; } catch (e) { return {}; } }
+  function draft(key, text) {
+    var all = drafts();
+    if (text === undefined) return all[key] || null;
+    if (!text.trim() && !all[key]) return null;
+    if (text.trim()) all[key] = { t: text, at: Date.now() }; else delete all[key];
+    Object.keys(all).sort(function (a, b) { return all[b].at - all[a].at; }).slice(30)
+      .forEach(function (k) { delete all[k]; });
+    try { localStorage.setItem(DRAFTS, JSON.stringify(all)); } catch (e) {}
+    return null;
+  }
+
+  /* ── Signing out ── takes what this person left on the device with it. Being
+     signed out by time does not: they come back, and it is still theirs. */
+  async function clear() {
+    clearTimeout(timer);
+    Outbox.offline = true;
+    var mine = await disk('readonly', function (s) { return s.getAll(); }) || [];
+    await disk('readwrite', function (s) {
+      mine.forEach(function (r) { if (r.who === ME) s.delete(r.id); });
+    });
+    items = [];
+    try { [DRAFTS, 'alfred.last', 'alfred.offline'].forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}
+  }
+  function leaving() { return items.length ? T.leave.replace('{n}', items.length) : ''; }
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[href="/logout"]');
+    if (!a) return;
+    e.preventDefault();
+    if (leaving() && !window.confirm(leaving())) return;
+    clear().then(function () { location.href = '/logout'; });
+  });
+
+  var Outbox = window.Outbox = {
+    offline: false, me: ME, ASK_AFTER: ASK_AFTER,
+    make: make, act: act, send: send, hold: hold, put: put, drop: drop, attempt: attempt, post: post, judge: judge,
+    flush: flush, row: row, label: label, mount: mount, draft: draft, drafts: drafts, clear: clear, leaving: leaving,
+    list: function () { return items.slice(); }, shown: shown,
+    // The last thing waiting that is about this one, so a list can show it done.
+    about: function (kind, id) {
+      return items.filter(function (i) { return i.kind === kind && i.state !== 'refused' && i.about === id; }).pop();
+    },
+    isLive: function (it) { return !!live[it.id]; },
+    going: function (it, on) { if (on) live[it.id] = Date.now(); else delete live[it.id]; },
+    watch: function (w) { watchers.push(w); }, changed: changed
+  };
+  window.addEventListener('online', flush);
+  window.addEventListener('pageshow', flush);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) flush(); });
+})();
+</script>

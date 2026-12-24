@@ -25,7 +25,7 @@ import re
 import sqlite3
 import time
 
-VERSION = 1                 # a change to how passages are cut rebuilds the index
+VERSION = 2                 # a change to how passages are cut rebuilds the index
 WA_GAP_S = 2 * 3600         # silence that ends a stretch of conversation
 WA_PASSAGE_CHARS = 900
 WA_PASSAGE_MESSAGES = 20
@@ -102,8 +102,9 @@ def _mark_seen(conn, username, source, last_id):
 
 def add_whatsapp(conn, username, fetch, limit=2000):
     """Index messages newer than the last one seen. *fetch(last_id, limit)*
-    gives (id, chat_id, chat name, who, text, ts) by id. Returns how many it
-    read; call again while that equals *limit*."""
+    gives (id, chat_id, chat name, who, text, ts) by id, and for a phone call a
+    seventh: which one, whose words are never joined to another's. Returns how
+    many it read; call again while that equals *limit*."""
     conn.execute('BEGIN IMMEDIATE')
     try:
         rows = fetch(_last_seen(conn, username, 'wa'), limit)
@@ -132,9 +133,12 @@ def add_whatsapp(conn, username, fetch, limit=2000):
                     conn.execute('DELETE FROM passages_fts WHERE rowid=?', (grown,))
                     conn.execute('INSERT INTO passages_fts (rowid, text) VALUES (?,?)', (grown, cur[3]))
 
-            for _id, _chat, name, who, text, ts in msgs:
+            alone = None
+            for _id, _chat, name, who, text, ts, *whole in msgs:
                 line = (f'{who}: ' if who else '') + re.sub(r'\s+', ' ', text).strip()
-                if cur and 0 <= ts - cur[1] <= WA_GAP_S and cur[2] < WA_PASSAGE_MESSAGES \
+                # One phone call is not the same conversation as the next.
+                new, alone = bool(whole) and whole[0] != alone, whole[0] if whole else None
+                if cur and not new and 0 <= ts - cur[1] <= WA_GAP_S and cur[2] < WA_PASSAGE_MESSAGES \
                         and len(cur[3]) + len(line) <= WA_PASSAGE_CHARS:
                     cur[1], cur[2], cur[3] = ts, cur[2] + 1, cur[3] + '\n' + line
                     changed = True

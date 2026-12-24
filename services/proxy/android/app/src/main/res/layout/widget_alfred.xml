@@ -30,7 +30,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:paddingTop="2dp"
-                android:text="Nada pendiente"
+                android:text="@string/widget_empty"
                 android:textColor="@color/plaster"
                 android:alpha="0.7"
                 android:textSize="12sp" />
@@ -170,7 +170,7 @@
             android:layout_width="36dp"
             android:layout_height="36dp"
             android:background="@drawable/widget_add"
-            android:contentDescription="Nuevo recordatorio"
+            android:contentDescription="@string/widget_new"
             android:gravity="center"
             android:text="+"
             android:textColor="@color/wall"
@@ -221,7 +221,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:maxLines="1"
-                android:text="Casa"
+                android:text="@string/house"
                 android:textColor="@color/plaster"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -243,7 +243,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:maxLines="1"
-                android:text="Familia"
+                android:text="@string/family"
                 android:textColor="@color/plaster"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -265,7 +265,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:maxLines="1"
-                android:text="Tareas"
+                android:text="@string/chores"
                 android:textColor="@color/plaster"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -287,7 +287,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:maxLines="1"
-                android:text="Compras"
+                android:text="@string/shopping"
                 android:textColor="@color/plaster"
                 android:textSize="11sp" />
         </LinearLayout>

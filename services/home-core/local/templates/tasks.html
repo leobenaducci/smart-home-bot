@@ -73,7 +73,7 @@
       font-size: 1.3rem;
     }
     header h1 { font-size: 1.1rem; font-weight: 800; letter-spacing: -.01em; color: #F3EEDF; }
-    header p { font-size: .6rem; text-transform: uppercase; letter-spacing: .22em; color: #8E937C; margin-top: 2px; }
+    header p { font-size: .75rem; text-transform: uppercase; letter-spacing: .22em; color: #8E937C; margin-top: 2px; }
     header .hlink {
       display: inline-flex; align-items: center; gap: 6px;
       color: var(--wall-fg); text-decoration: none; font-size: .8rem; font-weight: 600;
@@ -86,7 +86,7 @@
 
     .section-title {
       display: flex; align-items: center; gap: 12px;
-      font-size: .7rem; color: var(--olive); text-transform: uppercase;
+      font-size: .75rem; color: var(--olive-ink); text-transform: uppercase;
       letter-spacing: .18em; font-weight: 700; margin: 28px 0 14px;
     }
     .section-title::after { content: ""; flex: 1; height: 1px; background: var(--line); }
@@ -101,8 +101,8 @@
     .hero .sub { font-size: .8rem; color: var(--ink-soft); margin-top: 3px; }
     .points-badge {
       display: inline-flex; align-items: center; gap: 8px; flex: none;
-      background: linear-gradient(160deg, var(--honey), #a86f1e);
-      color: #FFF8E8; font-weight: 800; font-size: 1.3rem;
+      background: var(--honey);
+      color: var(--on-honey); font-weight: 800; font-size: 1.3rem;
       padding: 10px 18px; border-radius: 999px;
       box-shadow: 0 6px 16px -8px rgba(198,137,43,.8);
     }
@@ -119,7 +119,7 @@
     .tab .bubble {
       display: inline-grid; place-items: center; min-width: 19px; height: 19px;
       margin-left: 5px; padding: 0 5px; border-radius: 999px;
-      background: var(--clay); color: #fff; font-size: .7rem;
+      background: var(--clay); color: var(--danger-fg); font-size: .75rem;
     }
 
     /* ------- task cards ------- */
@@ -130,7 +130,7 @@
       padding: 15px 16px;
       box-shadow: 0 1px 0 #fff inset, 0 8px 22px -16px rgba(60,50,30,.5);
     }
-    .task-card.approved { opacity: .72; }
+    .task-card.approved { opacity: .88; }
     /* Recessed, not faded. `opacity` dims the writing along with the ground,
        and this card is one an adult has to read a name, a date and an excuse
        off before deciding. `--plaster` is the page's own ground, so the card
@@ -156,8 +156,8 @@
     }
     .chip {
       display: inline-flex; align-items: center; gap: 4px;
-      font-size: .72rem; font-weight: 700; padding: 3px 9px; border-radius: 999px;
-      background: rgba(87,99,63,.1); color: var(--olive);
+      font-size: .75rem; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+      background: rgba(87,99,63,.1); color: var(--olive-ink);
     }
     .chip.points { background: var(--honey-lt); color: var(--honey-ink); }
     .chip.late { background: rgba(172,75,54,.12); color: var(--clay-ink); }
@@ -171,17 +171,17 @@
       border: 1px solid var(--line); background: var(--paper-2); border-radius: 12px;
       padding: 8px 4px; font-family: var(--sans);
     }
-    .week-day .wd { font-size: .62rem; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-soft); }
-    .week-day .n { font-size: .95rem; font-weight: 800; color: #c3b8a4; }
+    .week-day .wd { font-size: .75rem; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-soft); }
+    .week-day .n { font-size: .95rem; font-weight: 800; color: var(--ink-soft); }
     .week-day.has { border-color: var(--honey-lt); }
-    .week-day.has .n { color: var(--honey); }
+    .week-day.has .n { color: var(--honey-word); }
     .week-day.today { border-color: var(--honey); background: rgba(198,137,43,.08); }
-    .week-day.today .wd { color: var(--honey-deep); }
+    .week-day.today .wd { color: var(--honey-word); }
     .week-day.late { border-color: var(--clay); background: rgba(172,75,54,.07); }
-    .week-day.late .n { color: var(--clay); }
+    .week-day.late .n { color: var(--clay-ink); }
     /* The stakes of an excuse decision, on their own line under the card. */
     .stake {
-      font-size: .72rem; line-height: 1.5; color: var(--clay);
+      font-size: .75rem; line-height: 1.5; color: var(--clay-ink);
       background: rgba(172,75,54,.08); border-radius: 8px; padding: 6px 10px; margin-top: 8px;
     }
 
@@ -191,11 +191,11 @@
       transition: transform .1s;
     }
     .btn:active { transform: scale(.96); }
-    .btn.done { background: var(--olive); color: #F3EEDF; box-shadow: 0 6px 14px -8px rgba(87,99,63,.9); }
+    .btn.done { background: var(--olive); color: var(--on-olive); box-shadow: 0 6px 14px -8px rgba(87,99,63,.9); }
     .btn.ghost { background: transparent; color: var(--ink-soft); font-weight: 600; font-size: .78rem; padding: 5px 8px; text-decoration: underline; }
     .btn.small { font-size: .8rem; padding: 8px 12px; }
-    .btn.approve { background: var(--olive); color: #F3EEDF; }
-    .btn.rejectb { background: transparent; border: 1px solid var(--line); color: var(--clay); font-weight: 700; }
+    .btn.approve { background: var(--olive); color: var(--on-olive); }
+    .btn.rejectb { background: transparent; border: 1px solid var(--line); color: var(--clay-ink); font-weight: 700; }
     .adjust-delta { display: flex; gap: 8px; align-items: center; }
     .adjust-delta .sign-btn {
       cursor: pointer; font-family: var(--sans); font-size: 1.15rem; font-weight: 800;
@@ -203,11 +203,11 @@
       color: var(--ink); background: var(--paper);
     }
     .adjust-delta .sign-btn[aria-pressed="true"] {
-      background: var(--olive); border-color: var(--olive); color: #F3EEDF;
+      background: var(--olive); border-color: var(--olive); color: var(--on-olive);
     }
-    .f-hint { font-size: .72rem; color: var(--ink-soft); margin-top: 5px; }
-    .btn.honey { background: var(--honey); color: #FFF8E8; }
-    .btn.danger { background: transparent; border: 1px solid var(--line); color: var(--clay); }
+    .f-hint { font-size: .75rem; color: var(--ink-soft); margin-top: 5px; }
+    .btn.honey { background: var(--honey); color: var(--on-honey); }
+    .btn.danger { background: transparent; border: 1px solid var(--line); color: var(--clay-ink); }
     .btn:disabled { opacity: .45; cursor: not-allowed; }
 
     .empty {
@@ -238,10 +238,10 @@
       padding: 10px 14px; font-size: .85rem;
     }
     .ledger-row .reason { flex: 1; min-width: 0; }
-    .ledger-row .when { color: var(--ink-soft); font-size: .72rem; }
+    .ledger-row .when { color: var(--ink-soft); font-size: .75rem; }
     .ledger-row .delta { font-weight: 800; flex: none; }
-    .delta.pos { color: var(--olive); }
-    .delta.neg { color: var(--clay); }
+    .delta.pos { color: var(--olive-ink); }
+    .delta.neg { color: var(--clay-ink); }
 
     /* ------- admin forms ------- */
     .panel {
@@ -253,7 +253,7 @@
     /* The `hidden` attribute must win over the display rules above (a .form-grid
        element sets display:grid, which would otherwise override [hidden]). */
     [hidden] { display: none !important; }
-    label.f { display: block; font-size: .72rem; font-weight: 700; color: var(--ink-soft); text-transform: uppercase; letter-spacing: .08em; margin-bottom: 4px; }
+    label.f { display: block; font-size: .75rem; font-weight: 700; color: var(--ink-soft); text-transform: uppercase; letter-spacing: .08em; margin-bottom: 4px; }
     input[type=text], input[type=number], input[type=date], input[type=time], select, textarea {
       width: 100%; border: 1px solid var(--line); border-radius: 10px; background: var(--paper-2);
       font-family: var(--sans); font-size: .92rem; color: var(--ink); padding: 9px 11px;
@@ -271,7 +271,7 @@
        already do -- without it a checked day kept `--ink-soft` lettering on
        a dark olive pill and the day you picked was the one you could not
        read. */
-    .weekday-toggles label:has(input:checked) { background: var(--olive); border-color: var(--olive); color: #F3EEDF; }
+    .weekday-toggles label:has(input:checked) { background: var(--olive); border-color: var(--olive); color: var(--on-olive); }
     .assignee-toggles { display: flex; gap: 6px; flex-wrap: wrap; }
     .assignee-toggles label {
       display: inline-flex; align-items: center; gap: 5px; padding: 7px 12px;
@@ -279,15 +279,15 @@
       color: var(--ink-soft); cursor: pointer; background: var(--paper-2);
     }
     .assignee-toggles input { display: none; }
-    .assignee-toggles label:has(input:checked) { background: var(--olive); border-color: var(--olive); color: #F3EEDF; }
+    .assignee-toggles label:has(input:checked) { background: var(--olive); border-color: var(--olive); color: var(--on-olive); }
     .check-inline { display: inline-flex; align-items: center; gap: 7px; font-size: .85rem; font-weight: 600; color: var(--ink); cursor: pointer; }
     .icon-row { display: flex; gap: 6px; align-items: stretch; }
     .icon-row input { flex: 1; min-width: 0; }
     .icon-gen { padding: 0 12px; font-size: 1.1rem; line-height: 1; flex: 0 0 auto; }
     .inner-grid { border: 1px dashed var(--line); border-radius: 12px; padding: 12px; background: var(--paper); }
     .recurrent-switch { padding: 4px 2px; }
-    .inner-grid .hint { font-size: .74rem; color: var(--ink-soft); line-height: 1.5; margin-top: 2px; }
-    .who-hint { font-weight: 500; font-size: .72rem; color: var(--ink-soft); }
+    .inner-grid .hint { font-size: .75rem; color: var(--ink-soft); line-height: 1.5; margin-top: 2px; }
+    .who-hint { font-weight: 500; font-size: .75rem; color: var(--ink-soft); }
 
     .summary-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
     .sum-card { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; }
@@ -301,7 +301,7 @@
       padding: 9px 12px; font-size: .85rem;
     }
     .mini-row .grow { flex: 1; min-width: 140px; }
-    .mini-row.inactive { opacity: .55; }
+    .mini-row.inactive { opacity: .85; }
 
     /* ------- modal ------- */
     .modal-back {
@@ -319,7 +319,7 @@
     /* ------- toast ------- */
     #toast {
       position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(20px);
-      background: var(--ink); color: #F3EEDF; font-size: .85rem; font-weight: 600;
+      background: var(--toast-bg); color: var(--toast-fg); font-size: .85rem; font-weight: 600;
       padding: 11px 18px; border-radius: 12px; opacity: 0; pointer-events: none;
       transition: opacity .2s, transform .2s; z-index: 60; max-width: 90vw; text-align: center;
     }
@@ -379,6 +379,7 @@
   <!-- This member's colours, after the house style so it wins by
        order. Empty when nobody is logged in or nobody has a theme,
        which leaves The House exactly as it is. -->
+  {% include '_readable.html' %}
   <link rel="stylesheet" href="/theme.css">
   <script>
     /* Pick up a theme Alfred set while this page was open. See /theme/version. */
@@ -492,7 +493,7 @@
             <label class="f" for="f-icon">{{ t('tasks.field_emoji') }}</label>
             <div class="icon-row">
               <input type="text" id="f-icon" maxlength="8" placeholder="🛏️">
-              <button type="button" class="btn ghost icon-gen" id="f-icon-gen" title="Suggest an emoji from the title">🎲</button>
+              <button type="button" class="btn ghost icon-gen" id="f-icon-gen" title="{{ t('tasks.emoji_help') }}" aria-label="{{ t('tasks.emoji_help') }}">🎲</button>
             </div>
           </div>
           <div>
@@ -680,6 +681,8 @@
   <div id="confetti"></div>
   <div id="toast"></div>
 
+  {% include '_say_error.html' %}
+  {% include '_outbox.html' %}
   <script>
     'use strict';
     const CSRF = document.querySelector('meta[name="csrf-token"]').content;
@@ -694,14 +697,17 @@
     let TODAY = null;
 
     // ---------- helpers ----------
-    async function api(path, method = 'GET', body = null) {
+    // With a `label`, a tap that can wait for the house (_outbox.html): it comes
+    // back as {waiting: true}. `about`: the row it is about.
+    async function api(path, method = 'GET', body = null, label = null, about = null) {
+      if (label) return Outbox.act({ kind: 'task', path, body, label, about });
       const opts = { method, headers: {} };
       if (body !== null) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
       if (method !== 'GET') opts.headers['X-CSRF-Token'] = CSRF;
       const r = await fetch(path, opts);
       let j = {};
       try { j = await r.json(); } catch (e) {}
-      if (!r.ok) throw new Error(j.error || {{ t('tasks.err_generic') | tojson }});
+      if (!r.ok) throw httpError(r, j);
       return j;
     }
 
@@ -712,13 +718,16 @@
       return n;
     }
 
+    // What to say after a tap: that it is done, or that it is waiting to go.
+    function said(r, done) { toast(r.waiting ? {{ t('outbox.waiting') | tojson }} : done); }
+
     let toastTimer = null;
     function toast(msg) {
       const t = document.getElementById('toast');
       t.textContent = msg;
       t.classList.add('show');
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+      toastTimer = setTimeout(() => t.classList.remove('show'), 4000);
     }
 
     function fmtDate(iso) {
@@ -744,7 +753,7 @@
         const back = document.getElementById('modal-back');
         const body = document.getElementById('modal-body');
         document.getElementById('modal-title').textContent = title;
-        document.getElementById('modal-ok').textContent = okLabel || 'Accept';
+        document.getElementById('modal-ok').textContent = okLabel || {{ t('common.accept')|tojson }};
         body.textContent = '';
         let ta = null;
         if (withText) {
@@ -818,7 +827,10 @@
       const tl = timeLabel(t);
       if (tl) meta.appendChild(el('span', 'chip', tl));
       if (t.due_date < TODAY && t.status === 'pending') meta.appendChild(el('span', 'chip late', '⏰ ' + fmtDate(t.due_date)));
-      // What leaving it unfinished costs, shown while there is still time to
+      if (t.waiting) meta.appendChild(el('span', 'chip late', {{ t('tasks.waiting') | tojson }}));
+      if (t.waiting && t.times_due > 1)
+        meta.appendChild(el('span', 'chip late', `{{ t('tasks.waiting_times', n='${t.times_due}') }}`));
+      // What leaving it unfinished can cost, shown while there is still time to
       // avoid it. Only on tasks that are still open: once one is approved or
       // justified the number is history and would read as a threat.
       if (t.penalty && (t.status === 'pending' || t.status === 'review'))
@@ -835,31 +847,36 @@
         `{{ t('tasks.waiting_for', names='${owing}') }}`));
       else if (t.status === 'review') meta.appendChild(el('span', 'chip review', {{ t('tasks.in_review') | tojson }}));
       if (t.status === 'approved') meta.appendChild(el('span', 'chip ok', {{ t('tasks.approved') | tojson }}));
-      if (t.status === 'excused') meta.appendChild(el('span', 'chip excused', {{ t('tasks.excused') | tojson }}));
+      // Excused with no reason: a parent closed it.
+      const closed = t.status === 'excused' && !t.excuse_note;
+      if (closed) meta.appendChild(el('span', 'chip excused', {{ t('tasks.closed_undone') | tojson }}));
+      else if (t.status === 'excused') meta.appendChild(el('span', 'chip excused', {{ t('tasks.excused') | tojson }}));
       if (t.status === 'pending' && t.review_note) meta.appendChild(el('span', 'chip late', '↩ ' + t.review_note));
       if (t.status === 'excused' && t.excuse_note) meta.appendChild(el('span', 'chip excused', '“' + t.excuse_note + '”'));
       // An excuse is not "off the hook": accepted it costs nothing, granted it
-      // pays, and one nobody decides on charges the penalty in a couple of
-      // days. The row says which, or "justificada" reads as settled.
-      if (t.status === 'excused' && t.penalty)
+      // pays, and a parent can close it with the penalty. The row says so, or
+      // "justificada" reads as settled.
+      if (t.status === 'excused' && !closed && t.penalty)
         meta.appendChild(el('span', 'chip late', `{{ t('tasks.penalty_unaccepted', n='${t.penalty}') }}`));
       body.appendChild(meta);
       card.appendChild(body);
 
+      // Tapped already, and not in the house yet: the strip at the top says so.
+      if (Outbox.about('task', t.id)) { meta.appendChild(el('span', 'chip review', {{ t('outbox.waiting') | tojson }})); return card; }
       const actions = el('div', 'task-actions');
       if (t.status === 'pending') {
-        const done = el('button', 'btn done', {{ t('tasks.done_btn') | tojson }});
+        const done = el('button', 'btn done', t.waiting ? {{ t('tasks.waiting_yes') | tojson }} : {{ t('tasks.done_btn') | tojson }});
         done.onclick = () => completeTask(t);
         actions.appendChild(done);
         const cant = el('button', 'btn ghost', {{ t('tasks.cant_btn') | tojson }});
         cant.onclick = () => excuseTask(t);
         actions.appendChild(cant);
-        if (t.time_start) {
-          const later = el('button', 'btn ghost', {{ t('tasks.later_btn') | tojson }});
+        if (t.time_start || t.waiting) {
+          const later = el('button', 'btn ghost', t.waiting ? {{ t('tasks.waiting_not_yet') | tojson }} : {{ t('tasks.later_btn') | tojson }});
           later.onclick = () => postponeTask(t);
           actions.appendChild(later);
         }
-      } else if (t.status === 'review' || t.status === 'excused') {
+      } else if (t.status === 'review' || (t.status === 'excused' && !closed)) {
         const undo = el('button', 'btn ghost', {{ t('tasks.undo_btn') | tojson }});
         undo.onclick = () => revertTask(t);
         actions.appendChild(undo);
@@ -870,13 +887,14 @@
 
     async function completeTask(t) {
       try {
-        await api('/tasks/api/complete', 'POST', { task_id: t.id });
-        confetti();
-        toast({{ t('tasks.done_toast') | tojson }});
+        const r = await api('/tasks/api/complete', 'POST', { task_id: t.id },
+                            {{ t('tasks.done_btn') | tojson }} + ' — ' + t.title, t.id);
+        if (!r.waiting) confetti();
+        said(r, {{ t('tasks.done_toast') | tojson }});
         doneLoaded = false;
         loadMine();
         if (IS_ADMIN) refreshBubbles();
-      } catch (e) { toast(e.message); }
+      } catch (e) { toast(sayError(e)); }
     }
     async function excuseTask(t) {
       const note = await askModal({
@@ -886,24 +904,26 @@
       });
       if (!note) return;
       try {
-        await api('/tasks/api/excuse', 'POST', { task_id: t.id, note });
-        toast({{ t('tasks.excuse_done') | tojson }});
+        said(await api('/tasks/api/excuse', 'POST', { task_id: t.id, note },
+                       {{ t('tasks.cant_btn') | tojson }} + ' — ' + t.title + ': ' + note, t.id), {{ t('tasks.excuse_done') | tojson }});
         doneLoaded = false;
         loadMine();
-      } catch (e) { toast(e.message); }
+      } catch (e) { toast(sayError(e)); }
     }
     async function revertTask(t) {
       try {
-        await api('/tasks/api/revert', 'POST', { task_id: t.id });
+        await api('/tasks/api/revert', 'POST', { task_id: t.id }, {{ t('tasks.undo_btn') | tojson }} + ' — ' + t.title, t.id);
         doneLoaded = false;
         loadMine();
-      } catch (e) { toast(e.message); }
+      } catch (e) { toast(sayError(e)); }
     }
     async function postponeTask(t) {
       try {
-        await api('/tasks/api/postpone', 'POST', { task_id: t.id, minutes: 60 });
-        toast({{ t('tasks.postpone_done') | tojson }});
-      } catch (e) { toast(e.message); }
+        said(await api('/tasks/api/postpone', 'POST', { task_id: t.id, minutes: t.waiting ? 240 : 60 },
+                       (t.waiting ? {{ t('tasks.waiting_not_yet') | tojson }} : {{ t('tasks.later_btn') | tojson }}) + ' — ' + t.title, t.id),
+             t.waiting ? {{ t('tasks.not_yet_done') | tojson }} : {{ t('tasks.postpone_done') | tojson }});
+        loadMine();
+      } catch (e) { toast(sayError(e)); }
     }
 
     function dayLabel(iso) {
@@ -949,12 +969,20 @@
       }
     }
 
+    // A list, or without a signal the one already on screen, for what was
+    // tapped to be marked on it.
+    const lists = {};
+    async function listOf(path) {
+      try { return lists[path] = await api(path); }
+      catch (e) { if (lists[path] && Outbox.list().length) return lists[path]; throw e; }
+    }
+
     async function loadMine() {
       try {
         // The actionable list — today, the coming week, and anything overdue.
         // Finished chores are history and load lazily under their own toggle,
         // so the page opens on what there is to do, not on what was done.
-        const data = await api('/tasks/api/list?scope=week');
+        const data = await listOf('/tasks/api/list?scope=week');
         TODAY = data.today;
         setBalance(data.balance, true);
         weekStrip(data.tasks || [], TODAY);
@@ -968,14 +996,18 @@
           e.appendChild(document.createTextNode({{ t('tasks.empty_mine') | tojson }}));
           box.appendChild(e);
         } else {
-          const late = open.filter(t => t.due_date < TODAY);
-          const upcoming = open.filter(t => t.due_date >= TODAY);
-          if (late.length) {
-            box.appendChild(el('div', 'section-title', {{ t('tasks.overdue') | tojson }}));
+          // What needs an answer comes first, whichever day it was due.
+          const waiting = open.filter(t => t.waiting);
+          const late = open.filter(t => !t.waiting && t.due_date < TODAY);
+          const upcoming = open.filter(t => !t.waiting && t.due_date >= TODAY);
+          [[waiting, {{ t('tasks.waiting_title') | tojson }}],
+           [late, {{ t('tasks.overdue') | tojson }}]].forEach(([some, title]) => {
+            if (!some.length) return;
+            box.appendChild(el('div', 'section-title', title));
             const list = el('div', 'task-list');
-            late.sort(sortTasks).forEach(t => list.appendChild(taskCard(t)));
+            some.sort(sortTasks).forEach(t => list.appendChild(taskCard(t)));
             box.appendChild(list);
-          }
+          });
           const byDay = {};
           upcoming.forEach(t => { (byDay[t.due_date] = byDay[t.due_date] || []).push(t); });
           Object.keys(byDay).sort().forEach(day => {
@@ -990,7 +1022,7 @@
           ? (pend === 1 ? `{{ t('tasks.pending_one', n='${pend}') }}` : `{{ t('tasks.pending_many', n='${pend}') }}`)
           : {{ t('tasks.all_done') | tojson }};
         requestAnimationFrame(() => window.scrollTo(0, scrollY));
-      } catch (e) { toast(e.message); }
+      } catch (e) { toast(sayError(e)); }
     }
 
     // Finished chores: collapsed, and fetched once — the page opens on what
@@ -1024,7 +1056,7 @@
             });
           }
           doneLoaded = true;
-        } catch (e) { toast(e.message); }
+        } catch (e) { toast(sayError(e)); }
         doneToggle.disabled = false;
       }
       doneList.hidden = false;
@@ -1066,12 +1098,12 @@
               setBalance(r.balance, true);
               loadPrizes(); loadMyRedemptions(); loadLedger();
               if (IS_ADMIN) refreshBubbles();
-            } catch (e) { toast(e.message); }
+            } catch (e) { toast(sayError(e)); }
           };
           card.appendChild(btn);
           grid.appendChild(card);
         });
-      } catch (e) { toast(e.message); }
+      } catch (e) { toast(sayError(e)); }
     }
 
     const RSTATUS = {
@@ -1112,7 +1144,7 @@
           row.appendChild(el('span', 'delta ' + (h.delta >= 0 ? 'pos' : 'neg'), (h.delta >= 0 ? '+' : '') + h.delta + ' ⭐'));
           box.appendChild(row);
         });
-      } catch (e) { toast(e.message); }
+      } catch (e) { toast(sayError(e)); }
     }
 
     // ============================================================
@@ -1143,16 +1175,59 @@
         } catch (e) { /* silent */ }
       };
 
+      // End a chore that was not done, with or without the penalty.
+      function closeBtn(t, charge) {
+        const b = el('button', charge ? 'btn rejectb small' : 'btn ghost small', charge
+          ? `{{ t('tasks.close_charge', n='${t.penalty}') }}` : {{ t('tasks.close_free') | tojson }});
+        b.onclick = async () => {
+          try {
+            const r = await api('/tasks/api/close', 'POST', { task_id: t.id, charge }, b.textContent + ' — ' + t.title, t.id);
+            said(r, `{{ t('tasks.closed_toast', title='${t.title}') }}` + (r.charged ? ` · −${r.charged} ⭐` : ''));
+            loadReview(); refreshBubbles(); loadMine(); loadLedger();
+          } catch (e) { toast(sayError(e)); }
+        };
+        return b;
+      }
+      // A chore whose time is up and whose person has not answered.
+      function waitingCard(t) {
+        const card = el('div', 'task-card');
+        card.appendChild(el('div', 'task-icon', t.icon || '📝'));
+        const body = el('div', 'task-body');
+        body.appendChild(el('div', 'task-title', t.title));
+        const meta = el('div', 'task-meta');
+        meta.appendChild(el('span', 'chip', '👤 ' + t.assignee_name));
+        meta.appendChild(el('span', 'chip points', `+${t.points} ⭐`));
+        meta.appendChild(el('span', 'chip', '📅 ' + fmtDate(t.due_date)));
+        if (t.times_due > 1) meta.appendChild(el('span', 'chip late', `{{ t('tasks.waiting_times', n='${t.times_due}') }}`));
+        body.appendChild(meta);
+        card.appendChild(body);
+        if (Outbox.about('task', t.id)) { meta.appendChild(el('span', 'chip review', {{ t('outbox.waiting') | tojson }})); return card; }
+        const actions = el('div', 'task-actions');
+        const did = el('button', 'btn approve small', {{ t('tasks.they_did_it') | tojson }});
+        did.onclick = async () => {
+          try {
+            said(await api('/tasks/api/approve', 'POST', { task_id: t.id }, did.textContent + ' — ' + t.title, t.id), `{{ t('tasks.approved_toast', points='${t.points}', name='${t.assignee_name}') }}`);
+            loadReview(); refreshBubbles(); loadMine(); loadLedger();
+          } catch (e) { toast(sayError(e)); }
+        };
+        actions.appendChild(did);
+        actions.appendChild(closeBtn(t, false));
+        if (t.penalty) actions.appendChild(closeBtn(t, true));
+        card.appendChild(actions);
+        return card;
+      }
+
       // ---------- review queue ----------
       window.loadReview = async function () {
         try {
-          const data = await api('/tasks/api/review-queue');
+          const data = await listOf('/tasks/api/review-queue');
           const box = document.getElementById('review-list');
           // Approving re-renders the queue; without this the page snaps back to
           // the top each time, which reads as a full reload.
           const scrollY = window.scrollY;
           box.textContent = '';
-          if (!data.tasks.length) {
+          const waiting = data.waiting || [];
+          if (!data.tasks.length && !waiting.length) {
             const e = el('div', 'empty');
             e.appendChild(el('span', 'big', '✨'));
             e.appendChild(document.createTextNode({{ t('tasks.review_empty') | tojson }}));
@@ -1189,18 +1264,19 @@
             if (t.excuse_note) body.appendChild(el('div', 'note', '“' + t.excuse_note + '”'));
             // The stakes of an excuse decision, on their own line under the
             // card: accepting is what spares this, granting pays the points,
-            // and not deciding charges it in a couple of days. Without it an
+            // and closing with the penalty takes it. Without it an
             // admin is choosing between buttons whose difference is invisible.
             if (t.status === 'excused' && t.penalty) body.appendChild(el('div', 'stake',
               `{{ t('tasks.stake', points='${t.points}', penalty='${t.penalty}') }}`));
             card.appendChild(body);
+            box.appendChild(card);
+            if (Outbox.about('task', t.id)) { meta.appendChild(el('span', 'chip review', {{ t('outbox.waiting') | tojson }})); return; }
             const actions = el('div', 'task-actions');
             const grantPoints = async () => {
               try {
-                await api('/tasks/api/approve', 'POST', { task_id: t.id });
-                toast(`{{ t('tasks.approved_toast', points='${t.points}', name='${t.assignee_name}') }}`);
+                said(await api('/tasks/api/approve', 'POST', { task_id: t.id }, {{ t('tasks.approve_btn') | tojson }} + ' — ' + t.title, t.id), `{{ t('tasks.approved_toast', points='${t.points}', name='${t.assignee_name}') }}`);
                 loadReview(); refreshBubbles(); loadMine(); loadLedger();
-              } catch (e) { toast(e.message); }
+              } catch (e) { toast(sayError(e)); }
             };
             if (t.status === 'review') {
               const ap = el('button', 'btn approve small', {{ t('tasks.approve_btn') | tojson }});
@@ -1210,16 +1286,17 @@
               const acc = el('button', 'btn approve small', {{ t('tasks.accept_btn') | tojson }});
               acc.onclick = async () => {
                 try {
-                  const r = await api('/tasks/api/accept-excuse', 'POST', { task_id: t.id });
-                  toast(`{{ t('tasks.excuse_accepted', title='${t.title}') }}` +
+                  const r = await api('/tasks/api/accept-excuse', 'POST', { task_id: t.id }, acc.textContent + ' — ' + t.title, t.id);
+                  said(r, `{{ t('tasks.excuse_accepted', title='${t.title}') }}` +
                         (r.refunded ? `{{ t('tasks.excuse_refund', n='${r.refunded}') }}` : ''));
                   loadReview(); refreshBubbles(); loadSummary(); loadLedger();
-                } catch (e) { toast(e.message); }
+                } catch (e) { toast(sayError(e)); }
               };
               actions.appendChild(acc);
               const gp = el('button', 'btn ghost small', {{ t('tasks.grant_btn') | tojson }});
               gp.onclick = grantPoints;
               actions.appendChild(gp);
+              if (t.penalty) actions.appendChild(closeBtn(t, true));
             }
             const rj = el('button', 'btn rejectb small', t.status === 'excused' ? {{ t('tasks.back_pending') | tojson }} : {{ t('tasks.reject_btn') | tojson }});
             rj.onclick = async () => {
@@ -1229,17 +1306,20 @@
               });
               if (t.status !== 'excused' && note === null) return;
               try {
-                await api('/tasks/api/reject', 'POST', { task_id: t.id, note: note || '' });
+                await api('/tasks/api/reject', 'POST', { task_id: t.id, note: note || '' }, rj.textContent + ' — ' + t.title, t.id);
                 loadReview(); refreshBubbles();
-              } catch (e) { toast(e.message); }
+              } catch (e) { toast(sayError(e)); }
             };
             actions.appendChild(rj);
             card.appendChild(actions);
-            box.appendChild(card);
           });
           });
+          if (waiting.length) {
+            box.appendChild(el('div', 'section-title', {{ t('tasks.unconfirmed') | tojson }}));
+            waiting.forEach(t => box.appendChild(waitingCard(t)));
+          }
           requestAnimationFrame(() => window.scrollTo(0, scrollY));
-        } catch (e) { toast(e.message); }
+        } catch (e) { toast(sayError(e)); }
       };
 
       // ---------- summary ----------
@@ -1256,11 +1336,11 @@
             c.appendChild(n);
             box.appendChild(c);
           });
-        } catch (e) { toast(e.message); }
+        } catch (e) { toast(sayError(e)); }
       };
 
       // ---------- unified task / recurring form ----------
-      const WD = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+      const WD = {{ [t('tasks.day_mon'), t('tasks.day_tue'), t('tasks.day_wed'), t('tasks.day_thu'), t('tasks.day_fri'), t('tasks.day_sat'), t('tasks.day_sun')] | tojson }};
 
       // Emoji auto-suggestion from the task title (Spanish keywords).
       const ICON_RULES = [
@@ -1483,7 +1563,7 @@
                 excused: {{ t('tasks.st_excused') | tojson }},
               };
               row.appendChild(el('span', 'chip ' + (t.status === 'review' ? 'review' : t.status === 'approved' ? 'ok' : ''),
-                STATUS[t.status]));
+                t.waiting ? {{ t('tasks.unconfirmed') | tojson }} : STATUS[t.status]));
               if (t.status !== 'approved') {
                 const ed = el('button', 'btn ghost', {{ t('common.edit') | tojson }});
                 ed.onclick = () => editOneoff(t);
@@ -1493,7 +1573,7 @@
                   const ok = await askModal({ title: `{{ t('tasks.delete_q', title='${t.title}') }}`, okLabel: {{ t('common.delete') | tojson }} });
                   if (!ok) return;
                   try { await api('/tasks/api/tasks/' + t.id + '?confirm=1', 'DELETE'); loadOneoffs(); loadSummary(); loadMine(); }
-                  catch (e) { toast(e.message); }
+                  catch (e) { toast(sayError(e)); }
                 };
                 row.appendChild(del);
               }
@@ -1530,12 +1610,12 @@
             const tg = el('button', 'btn ghost', t.active ? {{ t('tasks.deactivate') | tojson }} : {{ t('tasks.activate') | tojson }});
             tg.onclick = async () => {
               try { await api('/tasks/api/templates/' + t.id, 'PUT', { active: !t.active }); loadTemplates(); }
-              catch (e) { toast(e.message); }
+              catch (e) { toast(sayError(e)); }
             };
             row.appendChild(tg);
             box.appendChild(row);
           });
-        } catch (e) { toast(e.message); }
+        } catch (e) { toast(sayError(e)); }
       };
 
       resetTaskForm();
@@ -1570,12 +1650,12 @@
             const tg = el('button', 'btn ghost', p.active ? {{ t('tasks.deactivate') | tojson }} : {{ t('tasks.activate') | tojson }});
             tg.onclick = async () => {
               try { await api('/tasks/api/prizes/' + p.id, 'PUT', { active: !p.active }); loadPrizeAdmin(); loadPrizes(); }
-              catch (e) { toast(e.message); }
+              catch (e) { toast(sayError(e)); }
             };
             row.appendChild(tg);
             box.appendChild(row);
           });
-        } catch (e) { toast(e.message); }
+        } catch (e) { toast(sayError(e)); }
       };
 
       // ---------- adjust ----------
@@ -1635,7 +1715,7 @@
             const ok = el('button', 'btn approve small', {{ t('tasks.fulfill_btn') | tojson }});
             ok.onclick = async () => {
               try { await api(`/tasks/api/redemptions/${r.id}/fulfill`, 'POST', {}); loadRedeemAdmin(); refreshBubbles(); }
-              catch (e) { toast(e.message); }
+              catch (e) { toast(sayError(e)); }
             };
             row.appendChild(ok);
             const cx = el('button', 'btn rejectb small', {{ t('common.cancel') | tojson }});
@@ -1646,7 +1726,7 @@
               });
               if (!yes) return;
               try { await api(`/tasks/api/redemptions/${r.id}/cancel`, 'POST', {}); loadRedeemAdmin(); refreshBubbles(); }
-              catch (e) { toast(e.message); }
+              catch (e) { toast(sayError(e)); }
             };
             row.appendChild(cx);
             pend.appendChild(row);
@@ -1659,7 +1739,7 @@
             row.appendChild(el('span', null, RSTATUS[r.status] || r.status));
             hist.appendChild(row);
           });
-        } catch (e) { toast(e.message); }
+        } catch (e) { toast(sayError(e)); }
       };
 
       refreshBubbles();
@@ -1667,6 +1747,8 @@
 
     // ---------- boot ----------
     (async function () {
+      Outbox.mount();
+      Outbox.watch({ sent: i => { if (i.kind === 'task') { loadMine(); if (window.loadReview) loadReview(); } } });
       await loadMine();
       loadPrizes(); loadMyRedemptions(); loadLedger();
       // A notification's link names the tab it is about (?tab=redeems: a

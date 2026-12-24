@@ -1,0 +1,55 @@
+{# What makes a page legible, in one place: included by every page the family
+   opens, just before /theme.css.
+
+   The colours. A hue is a fill or it is a word, and the two need different
+   shades. `--olive`, `--honey` and `--clay` are the fills; written as text on a
+   sheet they are 2.5:1 to 4:1, which is what "pale" was. So:
+
+     --olive-ink --honey-word --clay-ink   the same hues as words, on a sheet
+     --on-olive --on-honey --danger-fg     what is written on a fill of each
+
+   These are the values for a house with no theme. `/theme.css` derives them for
+   every other one (`_theme_css` in app.py), by contrast and not by eye.
+
+   The sizes. A control is 44 px where a finger is what presses it -- a phone, a
+   tablet, a narrow window. A desk with a mouse keeps the size it had. #}
+<style>
+  :root {
+    --olive-ink: #3D452C; --honey-ink: #7C561B; --honey-word: #7C561B; --clay-ink: #8A3C2B;
+    --on-olive: #FFFFFF; --on-honey: #2A2007; --danger-fg: #FFFFFF;
+    --toast-bg: #3C4630; --toast-fg: #F3EEDF;
+  }
+  /* A login id beside the assistant's name leaves no room for the name. */
+  @media (max-width: 480px) { #whoami { display: none; } }
+  @media (pointer: coarse), (max-width: 820px) {
+    /* the module pages: chores, shopping, menu, files */
+    header .hlink, .tab, .btn, .done-toggle, .add-card input, .add-card select, .add-card button,
+    .adjust-card input, .adjust-card select, .section-title button, .item .act, .weekbar button,
+    .room, .home-link, .form-card input, .form-card select, #suggestions .chip { min-height: 44px; }
+    .item .x, .slot button.edit, .slot button.x, .weekbar button, .iconbtn { min-width: 44px; min-height: 44px; }
+    #suggestions .chip { padding: 5px 14px; }
+    .slot { padding: 3px 0; }
+    .task-actions { gap: 8px; }
+    /* The tick stays the size it is drawn; what listens for the finger grows. */
+    .item .box { position: relative; }
+    .item .box::before { content: ""; position: absolute; inset: -13px; }
+    /* the settings pages: family directory, devices, projects… */
+    .back-link, header a, header select, .crumbs a { display: inline-flex; align-items: center; min-height: 44px; }
+    .sheet input[type=text], .sheet select, .sheet button, .device-revoke, button.range, label.remember { min-height: 44px; }
+    .chips .chip button { min-width: 32px; min-height: 32px; }
+    /* the chat */
+    #sidebar-toggle, #report-btn, #apps-btn, .tool-btn, #send-btn, .t-btn, .q-btn, .ask-opt,
+    .app-item, .g-x, .m-slot button, .m-req button, .nr-del, #menu-weekbar button,
+    #notif-rule-new, #notif-rule-add-btn, #notif-grant-btn, .bt-open, #tasks-seeall,
+    [id$="-panel-header"] button, #files-header button, #bg-detail-header button,
+    #persona-header button, #registry-header button, #log-header button,
+    [id^="grocery-add"], #grocery-req-btn, [id^="menu-add"], #menu-req-btn,
+    .g-sug, .m-sug, .file-dl, .file-del, #text-modal button, #confirm-modal button { min-height: 44px; }
+    [id$="-refresh-btn"], [id$="-back-btn"], #sidebar-toggle, #report-btn, .tool-btn, .g-x, .m-slot button, .m-req button.mr-x, .nr-del,
+    #menu-weekbar button, #notif-rule-add-btn, .file-dl, .file-del { min-width: 44px; }
+    .app-item select { min-height: 44px; }
+    .app-item input[type=checkbox], .notif-rule input[type=checkbox],
+    .notif-app input[type=checkbox] { width: 20px; height: 20px; }
+    .fb button { min-width: 44px; min-height: 44px; margin: -8px 0 -10px; }
+  }
+</style>

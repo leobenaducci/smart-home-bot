@@ -249,8 +249,8 @@ r = client.get("/chat", headers={**SESSION, "Accept": "text/html"}, follow_redir
 check("a page navigation gets a page", r.status_code == 503
       and "text/html" in r.headers.get("content-type", ""), r.status_code)
 check("saying it is the house and not the phone",
-      "I can't reach the house" in r.text, r.text[:120])
-check("and that nothing was lost", "nothing you wrote has been lost" in r.text)
+      main._texts["away_h"] in r.text, r.text[:120])
+check("and that nothing was lost", main._texts["away_1"] in r.text)
 # The page heals itself: /healthz reports whether the tunnel is up, so the
 # usual outage (a redeploy) ends without anybody tapping anything.
 check("it checks by itself until the house answers",
@@ -263,7 +263,7 @@ r = client.get("/chat/history", headers={**SESSION, "Accept": "application/json"
 check("a fetch gets JSON, not a document", r.status_code == 503
       and r.json().get("error"), r.text[:120])
 check("and it is a sentence, not a traceback",
-      "casa" in r.json()["error"] and "Errno" not in r.json()["error"], r.json())
+      r.json()["error"] == main._texts["away_json"] and "Errno" not in r.json()["error"], r.json())
 # Every fetch in chat.html reads `.error`; handing those HTML turns a clear
 # failure into "JSON.parse: unexpected character at line 1 column 1".
 check("the JSON shape is what the page already reads",
@@ -471,6 +471,19 @@ finally:
     os.environ.clear()
     os.environ.update(_os_env)
     main.HOUSE_ADDRESS = _ha.Record(_tempfile.mktemp(suffix=".json"))
+
+print("\nthe sign-in page speaks the household's language, and never a key name")
+_i18n = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "i18n")
+if os.path.isdir(_i18n):
+    with open(os.path.join(_i18n, "en.json"), encoding="utf-8") as f:
+        _en = _json.load(f)
+    check("the English kept in main.py is the catalogue's",
+          {k: _en.get("proxy." + k) for k in main._TEXT} == main._TEXT,
+          [k for k in main._TEXT if _en.get("proxy." + k) != main._TEXT[k]])
+_login = client.get("/login").text
+check("every text of the page was filled in", "[[" not in _login + main.UNREACHABLE_HTML
+      and main._texts["login_sub"] in _login, _login[-1500:])
+check("and a locale with no catalogue falls back to English", main._load_texts("xx") == main._TEXT)
 
 print()
 if failures:

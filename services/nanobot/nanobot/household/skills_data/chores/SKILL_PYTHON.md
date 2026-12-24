@@ -57,14 +57,17 @@ def postpone_chore(task_id, minutes=60): return _curl("POST", "postpone", {"task
 # so the answer needs the rules in hand; lines in the history starting
 # "Not done:" are the penalty for a chore left undone.
 _PENALTY_RULES = [
-    "A chore left undone costs half what it was worth, rounded down: one worth "
-    "10 costs 5, one worth 1 costs nothing. Doing it always beats not doing it.",
-    "The only way to avoid it is a parent accepting the excuse. Use excuse_chore "
-    "with the reason BEFORE it closes itself; an excuse nobody reviews is "
-    "charged anyway after two days.",
-    "If a parent accepts it afterwards the points come back, shown as "
+    "A chore whose time is up takes no points by itself: it waits for an "
+    "answer; only a parent can close it, with or without taking points.",
+    "What a parent can take is half what it was worth, rounded down: one worth "
+    "10 can cost 5, one worth 1 costs nothing. Doing it always beats not doing it.",
+    "If they could not do it, use excuse_chore with the reason: a parent decides, "
+    "and accepting it costs nothing. One no parent reviews in two days is charged.",
+    "If a parent accepts it after taking points they come back, shown as "
     "'Penalty returned'. Same if they grant the points anyway.",
     "The balance never goes below 0: if it is short, only what was there is taken.",
+    "Until 24 December 2026 a chore left undone closed itself and was charged; "
+    "older deductions come from that and stay as they are.",
     "Parents decide reversals. Explain the reason and offer to tell them; never "
     "promise to undo a deduction.",
 ]
@@ -123,6 +126,10 @@ def edit_recurring_chore(template_id, **fields):
 def review_queue(): return _curl("GET", "review-queue")
 def approve_chore(task_id): return _curl("POST", "approve", {"task_id": int(task_id)})
 def reject_chore(task_id, note=""): return _curl("POST", "reject", {"task_id": int(task_id), "note": str(note)})
+
+# Parents only: ends a chore that waits for an answer, or an undecided excuse.
+# charge=True takes the points; leave it out to take nothing.
+def close_chore(task_id, charge=False): return _curl("POST", "close", {"task_id": int(task_id), "charge": str(charge).lower() in ("true", "1", "yes")})
 
 def add_prize(name, cost_points, icon=None, description=None):
     body = {"name": name, "cost_points": int(cost_points)}

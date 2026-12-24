@@ -120,6 +120,7 @@ try:
     gate.clear()
     r = ask({"to": "designer", "from": "programmer", "brief": "the menu screen, 800x480"}).get_json()
     check("it says pending, with an id", r.get("pending") is True and r.get("id", "").startswith("dlg-"), r)
+    until(lambda: status()[0].get("steps"))        # its first step, on a busy machine
     st = status()[0]
     check("asked how it is going: running, for how long, and its last step",
           st["status"] == "running" and st["running_s"] >= 0 and st["steps"] == 1

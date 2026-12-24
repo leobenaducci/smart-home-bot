@@ -374,6 +374,15 @@ services:
     #
     # and reach it with `ssh -L 21002:127.0.0.1:21002 <host>`.
     bind: 0.0.0.0
+    # The watcher behind "Is everything all right?" (docs/admin.md). It looks
+    # at the house every few minutes and tells the admins, once, when
+    # something has stopped working.
+    health:
+      every_minutes: 5
+      disk_warn_gb: 30      # free space; on a small disk, 15% of it if less
+      disk_urgent_gb: 8     # told at once; 4% of a small disk
+      camera_hours: 3       # how long a camera is unreachable before a push
+      backup_days: 0        # 0: two days more than backups.full_every_days
   nanobot:
     enabled: true
     host: hub
@@ -987,8 +996,10 @@ assistant:
     # when the internet does not.
     #
     # It still has to differ from every model above: a fallback already in use
-    # is a second attempt at what just failed. The deploy refuses that, and
-    # warns when the fallback shares its provider with every role.
+    # is a second attempt at what just failed. The deploy refuses that. A list
+    # is tried in order; the deploy and `./home-stack check` warn about a role
+    # whose hosted rescues all share its provider, because an account that runs
+    # out of credit takes every model on it.
     fallback: deepseek-v4-flash      # slower, and a slow reply beats no reply
 
   # How often the admin page refreshes OpenCode Zen's prices from models.dev.
@@ -1484,3 +1495,8 @@ members:
     # each holds one member's credentials and nothing lets a tool call choose
     # somebody else's.
     programmer: false
+    # Whether this person writes code themselves. On, their Programmer is terse,
+    # shows paths, commands and diffs, acts on a clear request without asking and
+    # asks only before publishing, deploying or deleting. Off, it explains in
+    # plain words and offers each next step.
+    codes: false

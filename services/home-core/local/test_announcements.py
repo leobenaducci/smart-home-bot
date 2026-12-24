@@ -97,7 +97,7 @@ check("into the family group, saying when", group_texts() and group_texts()[-1].
       and later.strftime('%H:%M') in group_texts()[-1], group_texts())
 check("and everyone else's phone rings", sorted(u for u, *_ in pushes) == sorted([MORA, JUANA]), pushes)
 r = c.post('/chat/announce', json={'text': 'No hay colegio'}, headers=H(JUANA))
-check("a child's is refused, saying why", r.status_code == 403 and 'parent' in r.get_json()['error'], r.get_json())
+check("a child's is refused, saying why", r.status_code == 403 and 'adult' in r.get_json()['error'], r.get_json())
 check("empty is refused", c.post('/chat/announce', json={'text': ' '}, headers=H(TOMI)).status_code == 400)
 check("an unreadable date is refused, saying the format",
       'YYYY-MM-DD' in c.post('/chat/announce', json={'text': 'x', 'when': 'el sábado'},

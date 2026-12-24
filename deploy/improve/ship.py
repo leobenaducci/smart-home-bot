@@ -6,7 +6,7 @@
     improve deploy <id> <repo>    the services that repository provides, deployed
 
 The Programmer runs these only when the person has said to, in the request's
-own conversation (the request's prompt says so). The household decided on
+own conversation (guard.py: after the commit, or ahead of it). The household decided on
 2026-09-29 that its Programmer may, after a fix request that it asked for and
 answered yes to. What the code holds, whoever calls it:
 
@@ -56,6 +56,28 @@ def _new_commits(path: str, branch: str) -> list[str]:
     return [c for c in out.split() if c]
 
 
+def _approve(d: Path, repo: dict, rid: str, state: Path, what: str) -> None:
+    """WorkError unless the person asked for *what* (guard.py). Read from the
+    repository's own branch, never the worktree: that one the Programmer can
+    delete, and a missing worktree used to skip the question."""
+    import checks  # noqa: PLC0415
+    import guard  # noqa: PLC0415
+    guard.require_approval(state, rid, Path(repo["path"]), what, W.branch(repo, rid),
+                           lambda c, files: checks.unproven(d, repo, rid, c, files))
+
+
+def asked_ahead(d: Path, repos: list[dict], rid: str, name: str, state: Path) -> list[str]:
+    """Which of publish and deploy the person has already asked for."""
+    out = []
+    for what in ("publish", "deploy"):
+        try:
+            _approve(d, W._repo(repos, name), rid, state, what)
+            out.append(what)
+        except W.WorkError:
+            pass
+    return out
+
+
 def publish(d: Path, repos: list[dict], rid: str, name: str, state: Path | None = None) -> str:
     """Fast-forward *name*'s own checkout to the fix, and push a plugin's."""
     repo = W._repo(repos, name)
@@ -64,8 +86,7 @@ def publish(d: Path, repos: list[dict], rid: str, name: str, state: Path | None 
     if not wt.exists():
         raise W.WorkError(f"no worktree for #{rid} in {name}")
     if state is not None:
-        import guard  # noqa: PLC0415
-        guard.require_approval(state, rid, wt, "publish")
+        _approve(d, repo, rid, state, "publish")
     if W._changed(wt):
         raise W.WorkError(f"the worktree has uncommitted changes: commit them first "
                           f"(improve commit {rid} {name} -m ...)")
@@ -168,10 +189,7 @@ def deploy(d: Path, repos: list[dict], rid: str, name: str, state: Path, run=sub
     if not _published(live, fix):
         raise W.WorkError(f"{fix} is not published in {name} yet: "
                           f"improve publish {rid} {name}")
-    wt = W.worktree(d, rid, name)
-    if wt.exists():
-        import guard  # noqa: PLC0415
-        guard.require_approval(state, rid, wt, "deploy")
+    _approve(d, repo, rid, state, "deploy")
     services = services_for(repo, rid)
     if not services:
         raise W.WorkError(f"nothing in {name} to deploy for #{rid}")

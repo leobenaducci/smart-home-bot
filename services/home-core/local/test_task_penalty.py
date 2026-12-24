@@ -1,10 +1,13 @@
-"""A task that ends unfinished costs points, unless an admin approves the excuse.
+"""A chore left undone costs points only when a parent closes it that way.
 
 Run: python local/test_task_penalty.py   (needs Flask; skips loudly without it)
 
 Asked for on 2026-08-19. Until then the only consequence of not doing a chore
 was not being paid for it, which makes a 0-point outcome identical whether you
-explained yourself or ignored it entirely.
+explained yourself or ignored it entirely. Until 2026-12-24 the system charged
+by itself, two days after a chore was due; two chores in three ended like that,
+so now a chore whose time is up waits for an answer (test_tasks_waiting.py) and
+only a person takes points, through /tasks/api/close.
 
 The rules, and the reason each is here rather than the obvious alternative:
 
@@ -13,17 +16,13 @@ The rules, and the reason each is here rather than the obvious alternative:
   A 1-point chore costs nothing, because half of 1 floors to 0 and a token
   chore does not deserve a token punishment.
 
-- **Only an accepted excuse clears it.** `accept-excuse` is the one endpoint
-  that does, and it refunds a penalty already charged — accepting late has to
-  mean the same as accepting on time, or the answer to "was this excusable?"
-  would depend on how fast an adult reached the panel.
+- **An accepted excuse costs nothing.** `accept-excuse` refunds a penalty
+  already charged — accepting late has to mean the same as accepting on time,
+  or the answer to "was this excusable?" would depend on how fast an adult
+  reached the panel.
 
-- **Silence costs points here, and pays them on the approve side.** An
-  unreviewed *excuse* is charged after two days; an unreviewed *completed*
-  task auto-approves and pays. That asymmetry is deliberate and was confirmed
-  directly after being put to Alex as a contradiction — approval is the thing
-  that clears a penalty and nothing may stand in for it. The check below pins
-  it so nobody "fixes" it into symmetry by accident.
+- **An excuse nobody reviews is charged** after TASKS_PENALTY_UNREVIEWED_DAYS;
+  with 0 it stays in the review list until a parent decides.
 
 - **The floor is applied at charge time, not at display time.** Capping the
   *shown* balance at 0 was the obvious reading and is a trap: the ledger would
@@ -56,6 +55,9 @@ dst = os.path.join(tmp, "local")
 shutil.copytree(SRC, dst, ignore=shutil.ignore_patterns(
     "__pycache__", "backup_data", "history", "certs"))
 os.makedirs(os.path.join(dst, "backup_data"), exist_ok=True)
+_repo_i18n = os.path.join(SRC, "..", "..", "..", "i18n")
+if not os.path.isdir(os.path.join(dst, "i18n")) and os.path.isdir(_repo_i18n):
+    shutil.copytree(_repo_i18n, os.path.join(dst, "i18n"))
 os.chdir(dst)
 os.environ.update(SECRET_KEY="t" * 32, PROXY_SHARED_SECRET="p" * 32,
                   DEBUG_API_KEY="d" * 32,
@@ -148,6 +150,17 @@ def sweep(when=None):
         conn.close()
 
 
+def as_user(user, fn, body):
+    with A.app.test_request_context(json=body):
+        flask.session['user'] = user
+        resp = fn()
+    return resp[0].get_json() if isinstance(resp, tuple) else resp.get_json()
+
+
+def close(task_id, charge):
+    return as_user(USER1, A.tasks_api_close, {'task_id': task_id, 'charge': charge})
+
+
 def ledger(user, ref_type=None):
     conn = A._tasks_conn()
     try:
@@ -174,21 +187,23 @@ grant(USER4, 100)
 old = (TODAY - timedelta(days=A.TASKS_AUTO_EXCUSE_DAYS + 1))
 t1 = add(USER4, 'Sacar la basura', points=10, due=old)
 before = balance(USER4)
-sweep()
-check("is charged", balance(USER4) == before - 5, f'{before} -> {balance(USER4)}')
+sweep(); sweep(); sweep(NOW + timedelta(days=30))
+check("is not charged by the system, however long it waits", balance(USER4) == before,
+      f'{before} -> {balance(USER4)}')
+check("and nothing is written in the ledger", ledger(USER4, 'penalty') == [], ledger(USER4, 'penalty'))
+
+print("\nuntil a parent closes it with the charge")
+r = close(t1, True)
+check("is charged", r.get('charged') == 5 and balance(USER4) == before - 5, (r, balance(USER4)))
 check("and the ledger says which task",
       any(r[2] == 'penalty' and 'Sacar la basura' in r[1] for r in ledger(USER4)),
       ledger(USER4, 'penalty'))
 check("and the kid is told, not just debited",
       any(u == USER4 and 'Sacar la basura' in m and '5' in m for u, m in pushed),
       pushed[-3:])
-
-print("\nand the sweep runs every five minutes, so it must not charge twice")
-after_one = balance(USER4)
-sweep(); sweep()
-check("three sweeps, one charge", balance(USER4) == after_one, balance(USER4))
-check("one penalty row for that task",
-      len([r for r in ledger(USER4, 'penalty') if 'Sacar la basura' in r[1]]) == 1)
+check("closing it again is refused", 'error' in close(t1, True))
+check("one charge, one penalty row", balance(USER4) == before - 5
+      and len([r for r in ledger(USER4, 'penalty') if 'Sacar la basura' in r[1]]) == 1)
 
 print("\nan excuse an admin accepts costs nothing — this is what 'no pude' is for")
 t2 = add(USER4, 'Tender la cama', points=10, status='excused',
@@ -203,24 +218,42 @@ check("and nothing was charged", balance(USER4) == before, f'{before} -> {balanc
 sweep()
 check("nor later, once it has been reviewed", balance(USER4) == before, balance(USER4))
 
-print("\nan excuse nobody reviews IS charged — approval is the thing that clears it")
-# Deliberately opposite to auto-approve, which pays out when nobody looks.
-# Confirmed 2026-08-19 after the contradiction was raised explicitly.
-stale = A.TASKS_PENALTY_UNREVIEWED_DAYS + 1
-t3 = add(USER4, 'Lavar los platos', points=10, status='excused',
-         excuse_note='se me olvidó', excused_days_ago=stale)
+print("\nan excuse nobody reviews is charged after its days, once")
+t4 = add(USER4, 'Barrer', points=10, status='excused', excuse_note='no pude', excused_days_ago=1)
 before = balance(USER4)
 sweep()
-check("charged", balance(USER4) == before - 5, f'{before} -> {balance(USER4)}')
+check("not before", balance(USER4) == before, balance(USER4))
+conn = A._tasks_conn()
+conn.execute('UPDATE tasks SET excused_at = excused_at - 2 * 86400 WHERE id = ?', (t4,))
+conn.close()
+sweep()
+sweep()
+check("half its points, one time", balance(USER4) == before - 5, f'{before} -> {balance(USER4)}')
+
+print("\nwith that rule off it waits for a parent, and costs nothing meanwhile")
+A.TASKS_PENALTY_UNREVIEWED_DAYS = 0
+t3 = add(USER4, 'Lavar los platos', points=10, status='excused',
+         excuse_note='se me olvidó', excused_days_ago=30)
+before = balance(USER4)
+sweep()
+check("not charged", balance(USER4) == before, f'{before} -> {balance(USER4)}')
 conn = A._tasks_conn()
 row = conn.execute('SELECT reviewed_by, status FROM tasks WHERE id = ?', (t3,)).fetchone()
 conn.close()
-check("and stamped decided, so it leaves the review panel", row[0] == 'sistema', row)
-check("still 'excused' — the state machine gains no new state", row[1] == 'excused', row)
-_src = open(os.path.join(SRC, 'app.py'), encoding='utf-8').read()
-check("the asymmetry with auto-approve is deliberate and documented",
-      'TASKS_AUTO_APPROVE_DAYS' in _src.split('TASKS_PENALTY_UNREVIEWED_DAYS')[0][-1400:],
-      "if that comment goes, the next reader will 'fix' the asymmetry into symmetry")
+check("and still in the review panel", row == (None, 'excused'), row)
+check("a parent can close it with the charge", close(t3, True).get('charged') == 5
+      and balance(USER4) == before - 5, balance(USER4))
+
+print("\nwhat the system closed itself before 2026-12-24 stays as it was")
+note = A.TASKS_AUTO_EXCUSE_NOTE % A.TASKS_AUTO_EXCUSE_DAYS
+old_auto = add(USER4, 'De antes', points=10, status='excused', excuse_note=note, excused_days_ago=3)
+b = balance(USER4)
+sweep()
+conn = A._tasks_conn()
+row = conn.execute('SELECT reviewed_by, status, excuse_note FROM tasks WHERE id = ?', (old_auto,)).fetchone()
+conn.close()
+check("it leaves the review panel, still excused", row == ('sistema', 'excused', note), row)
+check("and no points move", balance(USER4) == b, balance(USER4))
 
 print("\naccepting late gives it back — the answer cannot depend on an adult's inbox")
 before = balance(USER4)
@@ -241,7 +274,8 @@ check("and cannot be claimed twice", balance(USER4) == before + 5, balance(USER4
 
 print("\ngranting the points anyway settles the penalty too")
 t4 = add(USER4, 'Regar las plantas', points=10, due=old)
-sweep()                                   # rots -> charged 5
+sweep()
+close(t4, True)                           # charged 5
 mid = balance(USER4)
 with A.app.test_request_context(json={'task_id': t4}):
     flask.session['user'] = USER1
@@ -259,10 +293,11 @@ conn.commit(); conn.close()
 grant(poor, 2)                            # two points, about to miss a 10-pointer
 t5 = add(poor, 'Ordenar la pieza', points=10, due=old)
 sweep()
+close(t5, True)
 check("charged only what they had", balance(poor) == 0, balance(poor))
 check("never below zero", balance(poor) >= 0, balance(poor))
 check("and the ledger says the cap bit",
-      any('tope' in r[1] for r in ledger(poor, 'penalty')), ledger(poor, 'penalty'))
+      any('no quedaban más' in r[1] for r in ledger(poor, 'penalty')), ledger(poor, 'penalty'))
 # The point of charging rather than display-flooring: the next point earned is
 # visible immediately instead of disappearing into an invisible debt.
 grant(poor, 4)
@@ -274,6 +309,7 @@ conn.execute('DELETE FROM points_ledger WHERE user = ?', (poor,))
 conn.commit(); conn.close()
 t6 = add(poor, 'Guardar los juguetes', points=10, due=old)
 sweep()
+close(t6, True)
 check("a zero balance is charged nothing", balance(poor) == 0, balance(poor))
 check("and no ledger noise is written for it",
       not [r for r in ledger(poor, 'penalty') if 'juguetes' in r[1]],
@@ -302,7 +338,7 @@ check("penalties are reported", user4.get('penalty', 0) > 0, user4)
 # The -7 hand adjustment is ref_type 'ajuste' and must not be counted as a
 # penalty — that it isn't is half of what this line pins.
 check("net of refunds — a penalty given back is not still a penalty",
-      user4.get('penalty') == 5, user4)
+      user4.get('penalty') == 10, user4)      # two chores of 10
 check("and a line mentions them",
       any('por no hacer' in ln for ln in lines), lines)
 

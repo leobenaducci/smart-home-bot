@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="{{ csrf_token }}">
-  <title>Files — Home</title>
+  <title>{{ t('common.files') }} — {{ site_name }}</title>
   <!-- The house faces, served by this app. See
        HomeCore/tools/fetch-fonts.sh for where they come from and why they
        are not fetched from the internet. -->
@@ -119,12 +119,12 @@
       font-size: 1.02rem; font-weight: 800; letter-spacing: -.01em; color: #F3EEDF;
     }
     .brand p {
-      font-size: .64rem; text-transform: uppercase; letter-spacing: .22em;
+      font-size: .75rem; text-transform: uppercase; letter-spacing: .22em;
       color: var(--wall-dim); margin-top: 3px;
     }
 
     .rooms-label {
-      font-size: .6rem; text-transform: uppercase; letter-spacing: .24em;
+      font-size: .75rem; text-transform: uppercase; letter-spacing: .24em;
       color: var(--wall-dim); padding-left: 4px;
     }
 
@@ -161,7 +161,7 @@
     .room .lamp svg { width: 15px; height: 15px; }
     .room .txt { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
     .room .eyebrow {
-      font-size: .56rem; text-transform: uppercase; letter-spacing: .18em;
+      font-size: .75rem; text-transform: uppercase; letter-spacing: .18em;
       color: var(--wall-dim);
     }
     .room .title {
@@ -170,7 +170,7 @@
     }
     .room .badge {
       margin-left: auto;
-      font-family: var(--mono); font-size: .68rem;
+      font-family: var(--mono); font-size: .75rem;
       background: rgba(198,137,43,.18); color: var(--honey-lt);
       border-radius: 999px; padding: 1px 8px;
     }
@@ -184,7 +184,7 @@
     .room.active .eyebrow { color: var(--honey-lt); }
 
     .rail .foot { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
-    .rail .who { font-size: .74rem; color: var(--wall-dim); padding-left: 4px; }
+    .rail .who { font-size: .75rem; color: var(--wall-dim); padding-left: 4px; }
     .rail .who b { color: var(--wall-fg); font-weight: 650; }
     .rail .home-link {
       display: inline-flex; align-items: center; gap: 7px;
@@ -219,8 +219,8 @@
     }
     .stage-head .heading { flex: 1; min-width: 220px; }
     .stage-head .eyebrow {
-      font-size: .68rem; text-transform: uppercase; letter-spacing: .2em;
-      font-weight: 700; color: var(--olive);
+      font-size: .75rem; text-transform: uppercase; letter-spacing: .2em;
+      font-weight: 700; color: var(--olive-ink);
     }
     .stage-head h2 {
       font-size: 1.75rem; font-weight: 800; letter-spacing: -.025em;
@@ -229,9 +229,9 @@
     .stage-head .sub { font-size: .86rem; color: var(--ink-soft); margin-top: 4px; }
     .readonly-flag {
       display: inline-flex; align-items: center; gap: 6px;
-      font-size: .7rem; font-weight: 700; letter-spacing: .04em;
+      font-size: .75rem; font-weight: 700; letter-spacing: .04em;
       text-transform: uppercase;
-      color: var(--olive); background: rgba(87,99,63,.10);
+      color: var(--olive-ink); background: rgba(87,99,63,.10);
       border: 1px solid rgba(87,99,63,.2);
       padding: 4px 10px; border-radius: 999px; margin-top: 8px;
     }
@@ -239,14 +239,14 @@
     .actions { display: flex; gap: 10px; align-items: center; }
     .btn {
       display: inline-flex; align-items: center; gap: 8px;
-      background: var(--honey); color: #2A2007;
+      background: var(--honey); color: var(--on-honey);
       border: 1px solid #b67c25;
       border-radius: 10px; padding: 10px 16px;
       font-family: var(--sans); font-size: .86rem; font-weight: 700;
       cursor: pointer; transition: transform .12s, box-shadow .15s, background .15s;
       box-shadow: 0 2px 8px rgba(198,137,43,.28);
     }
-    .btn:hover { background: #b97e26; box-shadow: 0 4px 14px rgba(198,137,43,.34); }
+    .btn:hover { filter: brightness(.94); box-shadow: 0 4px 14px rgba(198,137,43,.34); }
     .btn:active { transform: translateY(1px); }
     .btn svg { width: 16px; height: 16px; }
     .btn.ghost {
@@ -259,10 +259,10 @@
       display: flex; align-items: center; gap: 3px; flex-wrap: wrap;
       font-size: .9rem; margin-bottom: 14px; min-height: 1.3em;
     }
-    .crumbs a { color: var(--olive); text-decoration: none; font-weight: 650; }
+    .crumbs a { color: var(--olive-ink); text-decoration: none; font-weight: 650; }
     .crumbs a:hover { text-decoration: underline; }
     .crumbs a.here { color: var(--ink-soft); font-weight: 500; pointer-events: none; }
-    .crumbs .sep { color: #c3b79c; }
+    .crumbs .sep { color: var(--ink-soft); }
 
     .browser {
       background: var(--paper);
@@ -289,7 +289,7 @@
     table { width: 100%; border-collapse: collapse; }
     thead th {
       text-align: left;
-      font-size: .64rem; text-transform: uppercase; letter-spacing: .13em;
+      font-size: .75rem; text-transform: uppercase; letter-spacing: .13em;
       color: var(--ink-soft); font-weight: 700;
       padding: 13px 18px; background: rgba(227,218,202,.35);
       border-bottom: 1px solid var(--line);
@@ -306,20 +306,20 @@
     .name-cell .ficon {
       width: 30px; height: 30px; flex: none;
       display: grid; place-items: center; border-radius: 8px;
-      background: rgba(87,99,63,.09); color: var(--olive);
+      background: rgba(87,99,63,.09); color: var(--olive-ink);
     }
     .name-cell .ficon.file { background: rgba(110,102,90,.09); color: var(--ink-soft); }
     .name-cell .ficon svg { width: 17px; height: 17px; }
     .name-cell a.nm { color: var(--ink); text-decoration: none; font-weight: 600; word-break: break-all; }
-    .name-cell a.nm:hover { color: var(--honey); }
+    .name-cell a.nm:hover { color: var(--honey-word); }
     .owner-tag {
-      font-size: .66rem; font-weight: 700; letter-spacing: .02em;
-      color: var(--olive); background: rgba(87,99,63,.12);
+      font-size: .75rem; font-weight: 700; letter-spacing: .02em;
+      color: var(--olive-ink); background: rgba(87,99,63,.12);
       border-radius: 6px; padding: 2px 8px; white-space: nowrap;
     }
     /* "compartido" badge + active share button use the honey accent */
-    .owner-tag.shared-tag { color: #8a5e12; background: rgba(198,137,43,.18); }
-    .iconbtn.shared { color: var(--honey); }
+    .owner-tag.shared-tag { color: var(--honey-word); background: rgba(198,137,43,.18); }
+    .iconbtn.shared { color: var(--honey-word); }
 
     td.meta { font-family: var(--mono); color: var(--ink-soft); font-size: .78rem; white-space: nowrap; }
     /* A folder's size arrives after the row does. Dim and slowly pulsing says
@@ -336,8 +336,8 @@
       transition: background .13s, color .13s, border-color .13s;
     }
     .iconbtn svg { width: 17px; height: 17px; display: block; }
-    .iconbtn:hover { background: #fff; border-color: var(--line); color: var(--olive); }
-    .iconbtn.danger:hover { color: var(--clay); border-color: #e6c6bd; }
+    .iconbtn:hover { background: var(--paper-2); border-color: var(--line); color: var(--olive-ink); }
+    .iconbtn.danger:hover { color: var(--clay-ink); border-color: #e6c6bd; }
 
     .empty {
       padding: 54px 20px; text-align: center;
@@ -351,7 +351,7 @@
     }
     #progress > div { height: 100%; width: 0%; background: var(--honey); transition: width .2s; }
     #status { margin-top: 12px; font-size: .84rem; color: var(--ink-soft); min-height: 1.2em; }
-    #status.error { color: var(--clay); font-weight: 600; }
+    #status.error { color: var(--clay-ink); font-weight: 600; }
 
     /* ---------- Share dialog ---------- */
     .overlay {
@@ -368,8 +368,8 @@
     }
     @keyframes pop { from { transform: scale(.96); opacity: 0; } to { transform: scale(1); opacity: 1; } }
     .modal .m-eyebrow {
-      font-size: .64rem; text-transform: uppercase; letter-spacing: .2em;
-      font-weight: 700; color: var(--olive);
+      font-size: .75rem; text-transform: uppercase; letter-spacing: .2em;
+      font-weight: 700; color: var(--olive-ink);
     }
     .modal h3 { font-size: 1.22rem; font-weight: 800; letter-spacing: -.02em; margin-top: 4px; }
     .modal .sub {
@@ -388,7 +388,7 @@
     .user-opt .avatar {
       width: 30px; height: 30px; border-radius: 50%; flex: none;
       display: grid; place-items: center; font-weight: 800; font-size: .82rem;
-      color: #fff; background: var(--olive);
+      color: var(--on-olive); background: var(--olive);
     }
     .modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
     .modal-empty { font-size: .86rem; color: var(--ink-soft); padding: 8px 0; }
@@ -472,6 +472,7 @@
   <!-- This member's colours, after the house style so it wins by
        order. Empty when nobody is logged in or nobody has a theme,
        which leaves The House exactly as it is. -->
+  {% include '_readable.html' %}
   <link rel="stylesheet" href="/theme.css">
   <script>
     /* Pick up a theme Alfred set while this page was open. See /theme/version. */
@@ -531,31 +532,31 @@
           </svg>
         </span>
         <div>
-          <h1>The House</h1>
-          <p>Files</p>
+          <h1>{{ site_name }}</h1>
+          <p>{{ t('common.files') }}</p>
         </div>
       </div>
 
       <div>
-        <div class="rooms-label" style="margin-bottom:10px">Habitaciones</div>
+        <div class="rooms-label" style="margin-bottom:10px">{{ t('files.rooms') }}</div>
         <nav class="rooms" id="rooms"></nav>
       </div>
 
       <div class="foot">
-        <div class="who">You're at home as <b>{{ user_label }}</b></div>
+        <div class="who">{{ t('files.signed_as') }} <b>{{ user_label }}</b></div>
         {% if is_admin %}
-        <button class="home-link admin-link" id="adminBtn" type="button" title="See every household folder (administrator)">
+        <button class="home-link admin-link" id="adminBtn" type="button" title="{{ t('files.admin_help') }}">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-4h6v4"/></svg>
-          Toda la casa (admin)
+          {{ t('files.admin_all') }}
         </button>
         {% endif %}
         <a class="home-link" href="/chat">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          Talk to Alfred
+          {{ t('files.to_chat') }}
         </a>
         <a class="home-link" href="/">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
-          Back to home
+          {{ t('files.to_home') }}
         </a>
       </div>
     </aside>
@@ -568,17 +569,17 @@
           <div class="sub" id="roomSub"></div>
           <div class="readonly-flag" id="roFlag" style="display:none">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-            Read only
+            {{ t('files.readonly') }}
           </div>
         </div>
         <div class="actions" id="actions">
           <button class="btn ghost" id="mkdirBtn">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v4M10 13h4"/></svg>
-            New folder
+            {{ t('files.mkdir') }}
           </button>
           <button class="btn" id="uploadBtn">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M5 20h14"/></svg>
-            Upload
+            {{ t('files.upload') }}
           </button>
           <input type="file" id="fileInput" multiple hidden>
         </div>
@@ -590,9 +591,9 @@
         <table>
           <thead>
             <tr>
-              <th>Nombre</th>
-              <th class="hide-sm" style="width:120px">Size</th>
-              <th class="hide-sm" style="width:170px">Modificado</th>
+              <th>{{ t('files.col_name') }}</th>
+              <th class="hide-sm" style="width:120px">{{ t('files.col_size') }}</th>
+              <th class="hide-sm" style="width:170px">{{ t('files.col_date') }}</th>
               <th style="width:120px"></th>
             </tr>
           </thead>
@@ -608,17 +609,18 @@
   <!-- Share dialog -->
   <div class="overlay" id="shareOverlay">
     <div class="modal">
-      <div class="m-eyebrow">Share · read only</div>
-      <h3>With whom?</h3>
+      <div class="m-eyebrow">{{ t('files.share_eyebrow') }}</div>
+      <h3>{{ t('files.share_who') }}</h3>
       <div class="sub" id="shareTarget"></div>
       <div id="shareUsers"></div>
       <div class="modal-actions">
-        <button class="btn ghost" id="shareCancel">Cancel</button>
-        <button class="btn" id="shareSave">Save</button>
+        <button class="btn ghost" id="shareCancel">{{ t('common.cancel') }}</button>
+        <button class="btn" id="shareSave">{{ t('common.save') }}</button>
       </div>
     </div>
   </div>
 
+  {% include '_say_error.html' %}
   <script>
     const ROOTS       = {{ roots | tojson }};        // [{label, path}] read/write roots
     const OWN         = {{ own_folder | tojson }};   // user's own folder ('' for admins w/o one)
@@ -654,32 +656,33 @@
       share:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.2"/><circle cx="17" cy="6" r="2.2"/><circle cx="17" cy="18" r="2.2"/><path d="M8 11l7-4M8 13l7 4"/></svg>',
       trash:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/></svg>',
     };
+    const LOCALE = {{ locale | tojson }};
     const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 
     // ---- Build the rooms model from server roots + the shared room ----
     function buildRooms() {
       const list = ROOTS.map(r => {
         if (r.path === '') return {kind: 'files', path: '', glyph: 'house',
-          eyebrow: 'The whole house', title: 'The house', sub: 'Every household folder.'};
+          eyebrow: {{ t('files.whole')|tojson }}, title: {{ t('files.admin_all')|tojson }}, sub: {{ t('files.whole_sub')|tojson }}};
         if (r.path === FAMILY) return {kind: 'files', path: FAMILY, glyph: 'family',
-          eyebrow: 'Shared', title: 'Familia', sub: 'Shared space: everybody can see and edit.'};
+          eyebrow: {{ t('files.shared')|tojson }}, title: {{ t('files.family')|tojson }}, sub: {{ t('files.family_sub')|tojson }}};
         return {kind: 'files', path: r.path, glyph: 'door',
-          eyebrow: 'Your space', title: cap(r.path), sub: 'Only you come in here.'};
+          eyebrow: {{ t('files.mine')|tojson }}, title: cap(r.path), sub: {{ t('files.mine_sub')|tojson }}};
       });
       list.push({kind: 'sharing', path: '', glyph: 'share',
-        eyebrow: 'Compartes', title: 'What I share', sub: 'Files and folders you shared with the household.'});
+        eyebrow: {{ t('files.you_share')|tojson }}, title: {{ t('files.sharing')|tojson }}, sub: {{ t('files.sharing_sub')|tojson }}});
       list.push({kind: 'shared', path: '', glyph: 'inbox',
-        eyebrow: 'Left for you', title: 'For you', sub: 'Files others shared with you.'});
+        eyebrow: {{ t('files.for_you_eyebrow')|tojson }}, title: {{ t('files.for_you')|tojson }}, sub: {{ t('files.for_you_sub')|tojson }}});
       return list;
     }
     const ROOMS = buildRooms();
     // Admins get a dedicated button (not a rail room) that opens the whole share.
     const ADMIN_ROOM = IS_ADMIN ? {kind: 'files', path: '', glyph: 'house',
-      eyebrow: 'Administrador', title: 'The whole house',
-      sub: 'Access to every household folder.'} : null;
+      eyebrow: {{ t('files.admin')|tojson }}, title: {{ t('files.whole')|tojson }},
+      sub: {{ t('files.whole_sub')|tojson }}} : null;
     let room = ROOMS[0];          // active room
     let currentPath = START;      // path within a files room
-    let sharedStack = [{label: 'For you', path: ''}];
+    let sharedStack = [{label: {{ t('files.for_you')|tojson }}, path: ''}];
 
     // ---- Rail ----
     function renderRooms() {
@@ -716,7 +719,7 @@
       $('actions').style.display = (shared || sharing) ? 'none' : 'flex';
       renderRooms();
       if (shared) {
-        sharedStack = [{label: 'For you', path: ''}];
+        sharedStack = [{label: {{ t('files.for_you')|tojson }}, path: ''}];
         loadShared('');
       } else if (sharing) {
         loadSharing();
@@ -736,7 +739,7 @@
     function fmtDate(ts) {
       if (!ts) return '—';
       const d = new Date(ts * 1000);
-      return d.toLocaleDateString('es') + ' · ' + d.toLocaleTimeString('es', {hour: '2-digit', minute: '2-digit'});
+      return d.toLocaleDateString(LOCALE) + ' · ' + d.toLocaleTimeString(LOCALE, {hour: '2-digit', minute: '2-digit'});
     }
     function setStatus(msg, isError) {
       const el = $('status');
@@ -776,16 +779,16 @@
     async function navigate(path) {
       currentPath = path;
       renderCrumbs();
-      setStatus('Loading…');
+      setStatus({{ t('common.loading')|tojson }});
       try {
         const r = await fetch('/files/api/list?path=' + encodeURIComponent(path));
         const data = await r.json();
-        if (!r.ok) throw new Error(data.error || 'Error');
+        if (!r.ok) throw httpError(r, data);
         renderFiles(data.entries);
         setStatus('');
       } catch (e) {
         renderFiles([]);
-        setStatus('Error: ' + e.message, true);
+        setStatus(sayError(e), true);
       }
     }
 
@@ -794,11 +797,11 @@
     function showEmpty(kind) {
       const el = $('empty');
       if (kind === 'shared') {
-        el.innerHTML = '<span class="big">📭</span>Nobody has left you any files yet.';
+        el.innerHTML = '<span class="big">📭</span>' + {{ t('files.empty_for_you')|tojson }};
       } else if (IS_ADMIN && room.path === '' && currentPath === '') {
-        el.innerHTML = '<span class="big">🏠</span>Sin carpetas.';
+        el.innerHTML = '<span class="big">🏠</span>' + {{ t('files.empty_root')|tojson }};
       } else {
-        el.innerHTML = '<span class="big">🗂️</span>Empty folder — drag files here to upload them.';
+        el.innerHTML = '<span class="big">🗂️</span>' + {{ t('files.empty')|tojson }};
       }
     }
 
@@ -857,10 +860,10 @@
              Showing it bare would quietly understate a big folder. */
           cell.textContent = (data.partial ? '≥ ' : '') + fmtSize(data.bytes);
           cell.classList.remove('counting');
-          const items = `${data.files} archivo${data.files === 1 ? '' : 's'}`
-                      + (data.dirs ? `, ${data.dirs} folder${data.dirs === 1 ? '' : 's'}` : '');
+          const items = {{ t('files.count')|tojson }}
+            .replace('{files}', data.files).replace('{dirs}', data.dirs || 0);
           cell.title = data.partial
-            ? `At least ${items} — the folder is very large and counting stopped`
+            ? {{ t('files.count_partial')|tojson }}.replace('{items}', items)
             : items;
         }
       }
@@ -888,8 +891,8 @@
         const myT = mySharesMap[p];
         if (myT && myT.length) {
           const stag = document.createElement('span'); stag.className = 'owner-tag shared-tag';
-          stag.textContent = 'compartido';
-          stag.title = 'Shared with ' + shareTargetsLabel(myT);
+          stag.textContent = {{ t('files.shared')|tojson }}.toLowerCase();
+          stag.title = {{ t('files.shared_with')|tojson }}.replace('{names}', shareTargetsLabel(myT));
           wrap.appendChild(stag);
         }
         nameTd.appendChild(wrap);
@@ -898,7 +901,7 @@
         if (e.is_dir) {
           sizeTd.textContent = '·····';
           sizeTd.classList.add('counting');
-          sizeTd.title = 'Working out the size…';
+          sizeTd.title = {{ t('files.sizing')|tojson }};
           pendingSizes.push({ path: p, cell: sizeTd });
         } else {
           sizeTd.textContent = fmtSize(e.size);
@@ -908,15 +911,15 @@
 
         const actTd = document.createElement('td'); actTd.className = 'row-actions';
         if (canShare(p)) {
-          const sh = iconBtn('share', (myT && myT.length) ? ('Shared with ' + shareTargetsLabel(myT)) : 'Compartir');
+          const sh = iconBtn('share', (myT && myT.length) ? ({{ t('files.shared_with')|tojson }}.replace('{names}', shareTargetsLabel(myT))) : {{ t('files.share')|tojson }});
           if (myT && myT.length) sh.classList.add('shared');
           sh.onclick = () => openShare(p, e.name);
           actTd.appendChild(sh);
         }
         if (!e.is_dir)
-          actTd.appendChild(iconLink('download', 'Download', '/files/api/download?path=' + encodeURIComponent(p)));
+          actTd.appendChild(iconLink('download', {{ t('files.download')|tojson }}, '/files/api/download?path=' + encodeURIComponent(p)));
         if (!atRoot) {
-          const del = iconBtn('trash', 'Delete', true);
+          const del = iconBtn('trash', {{ t('chat.delete.message')|tojson }}, true);
           del.onclick = () => deleteEntry(p, e.name, e.is_dir);
           actTd.appendChild(del);
         }
@@ -928,25 +931,25 @@
     }
 
     async function deleteEntry(path, name, isDir) {
-      const what = isDir ? 'the folder' : 'the file';
-      if (!confirm(`Delete ${what} "${name}"?`)) return;
+      const ask = isDir ? {{ t('files.delete_dir_q')|tojson }} : {{ t('files.delete_file_q')|tojson }};
+      if (!confirm(ask.replace('{name}', () => name))) return;
       try {
         const r = await fetch('/files/api/delete', {
           method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN},
           body: JSON.stringify({path}),
         });
         const data = await r.json();
-        if (!r.ok || data.error) throw new Error(data.error || 'Error');
-        setStatus(`Borrado: ${name}`);
+        if (!r.ok || data.error) throw httpError(r, data);
+        setStatus({{ t('files.deleted')|tojson }}.replace('{name}', () => name));
         navigate(currentPath);
       } catch (e) {
-        setStatus('Could not delete: ' + e.message + (isDir ? ' (the folder has to be empty)' : ''), true);
+        setStatus({{ t('chat.not_deleted')|tojson }} + ' ' + sayError(e) + (isDir ? ' ' + {{ t('files.delete_dir_hint')|tojson }} : ''), true);
       }
     }
 
     $('mkdirBtn').onclick = async () => {
-      if (IS_ADMIN && currentPath === '') { setStatus('Open a folder first to create subfolders.', true); return; }
-      const name = prompt('Name of the new folder:');
+      if (IS_ADMIN && currentPath === '') { setStatus({{ t('files.open_first')|tojson }}, true); return; }
+      const name = prompt({{ t('files.mkdir_q')|tojson }});
       if (!name) return;
       try {
         const r = await fetch('/files/api/mkdir', {
@@ -954,9 +957,9 @@
           body: JSON.stringify({path: currentPath, name}),
         });
         const data = await r.json();
-        if (!r.ok || data.error) throw new Error(data.error || 'Error');
+        if (!r.ok || data.error) throw httpError(r, data);
         navigate(currentPath);
-      } catch (e) { setStatus('Could not create the folder: ' + e.message, true); }
+      } catch (e) { setStatus({{ t('files.mkdir_failed')|tojson }} + ' ' + sayError(e), true); }
     };
 
     $('uploadBtn').onclick = () => $('fileInput').click();
@@ -981,7 +984,7 @@
     async function serverHas(path, id) {
       const r = await fetch('/files/api/upload-chunk?' + new URLSearchParams({path, upload_id: id}));
       const d = await r.json();
-      if (!r.ok || typeof d.size !== 'number') throw new Error(d.error || 'HTTP ' + r.status);
+      if (!r.ok || typeof d.size !== 'number') throw httpError(r, d);
       return d.size;
     }
     async function uploadOne(f, path, onBytes) {
@@ -1007,16 +1010,17 @@
           continue;
         }
         // Refused outright (signed out, no access, a bad name): retrying cannot help.
-        if (r && r.status >= 400 && r.status < 500) throw new Error(data.error || 'HTTP ' + r.status);
-        if (++tries > 10) throw new Error('the connection kept failing');
-        setStatus(`Connection lost; retrying ${f.name} (${tries}/10)…`, true);
+        if (r && r.status >= 400 && r.status < 500) throw httpError(r, data);
+        if (++tries > 10) throw new Error({{ t('common.err_offline')|tojson }});
+        setStatus({{ t('files.retrying')|tojson }}
+          .replace('{name}', () => f.name).replace('{n}', tries), true);
         await sleep(Math.min(30000, 1000 * 2 ** tries));
         try { offset = await serverHas(path, id); } catch {}
       }
     }
     async function uploadFiles(files) {
       if (room.kind !== 'files') return;
-      if (IS_ADMIN && currentPath === '') { setStatus('Open a folder first to upload files.', true); return; }
+      if (IS_ADMIN && currentPath === '') { setStatus({{ t('files.open_first')|tojson }}, true); return; }
       const path = currentPath, list = [...files];
       const all = list.reduce((n, f) => n + f.size, 0) || 1;
       const bar = $('progress');
@@ -1024,18 +1028,18 @@
       let before = 0;
       const saved = [], errors = [];
       for (const f of list) {
-        setStatus(`Subiendo ${f.name}…`);
+        setStatus({{ t('files.uploading')|tojson }}.replace('{name}', () => f.name));
         try {
           saved.push(await uploadOne(f, path, n => {
             bar.firstElementChild.style.width = ((before + n) / all * 100) + '%';
           }));
-        } catch (e) { errors.push(`${f.name} (${e.message})`); }
+        } catch (e) { errors.push(`${f.name} (${sayError(e)})`); }
         before += f.size;
       }
       bar.style.display = 'none'; bar.firstElementChild.style.width = '0%';
       $('fileInput').value = '';
-      if (errors.length) setStatus('Upload errors: ' + errors.join(', ') + ' — pick the same file again to resume.', true);
-      else setStatus(`Subido${saved.length > 1 ? 's' : ''}: ${saved.join(', ')}`);
+      if (errors.length) setStatus({{ t('files.upload_failed')|tojson }}.replace('{names}', () => errors.join(', ')), true);
+      else setStatus({{ t('files.uploaded')|tojson }}.replace('{names}', () => saved.join(', ')));
       navigate(currentPath);
     }
 
@@ -1065,7 +1069,7 @@
       } catch {}
       const box = $('shareUsers');
       box.innerHTML = '';
-      if (!SHARE_USERS.length) box.innerHTML = '<div class="modal-empty">No hay otros usuarios.</div>';
+      if (!SHARE_USERS.length) box.innerHTML = '<div class="modal-empty">' + {{ t('files.nobody_else')|tojson }} + '</div>';
       for (const u of SHARE_USERS) {
         const label = document.createElement('label'); label.className = 'user-opt';
         const cb = document.createElement('input'); cb.type = 'checkbox'; cb.value = u.username; cb.checked = picked.has(u.username);
@@ -1100,11 +1104,11 @@
             body: JSON.stringify({path: sharePath, target: t}),
           });
         closeShare();
-        setStatus(checked.length ? 'Sharing updated.' : 'You stopped sharing.');
+        setStatus(checked.length ? {{ t('files.share_saved')|tojson }} : {{ t('files.share_stopped')|tojson }});
         await refreshMyShares();
         if (room.kind === 'sharing') loadSharing();
         else if (room.kind === 'files') navigate(currentPath);
-      } catch (e) { setStatus('Could not share: ' + e.message, true); }
+      } catch (e) { setStatus({{ t('files.share_failed')|tojson }} + ' ' + sayError(e), true); }
     };
 
     // ---- Shared-with-me room (read-only) ----
@@ -1122,15 +1126,15 @@
 
     async function loadShared(path) {
       renderSharedCrumbs();
-      setStatus('Loading…');
+      setStatus({{ t('common.loading')|tojson }});
       try {
         const r = await fetch('/files/api/shared/list?path=' + encodeURIComponent(path));
         const data = await r.json();
-        if (!r.ok) throw new Error(data.error || 'Error');
+        if (!r.ok) throw httpError(r, data);
         renderShared(data.entries);
         if (path === '') updateSharedBadge(data.entries.length);
         setStatus('');
-      } catch (e) { renderShared([]); setStatus('Error: ' + e.message, true); }
+      } catch (e) { renderShared([]); setStatus(sayError(e), true); }
     }
 
     function updateSharedBadge(n) {
@@ -1158,7 +1162,7 @@
         wrap.append(rowIcon(e.is_dir), a);
         if (e.owner) {
           const tag = document.createElement('span'); tag.className = 'owner-tag';
-          tag.textContent = 'de ' + cap(e.owner);
+          tag.textContent = {{ t('files.from')|tojson }}.replace('{name}', cap(e.owner));
           wrap.appendChild(tag);
         }
         nameTd.appendChild(wrap);
@@ -1170,7 +1174,7 @@
 
         const actTd = document.createElement('td'); actTd.className = 'row-actions';
         if (!e.is_dir)
-          actTd.appendChild(iconLink('download', 'Download', '/files/api/shared/download?path=' + encodeURIComponent(e.path)));
+          actTd.appendChild(iconLink('download', {{ t('files.download')|tojson }}, '/files/api/shared/download?path=' + encodeURIComponent(e.path)));
 
         tr.append(nameTd, sizeTd, dateTd, actTd);
         tbody.appendChild(tr);
@@ -1180,23 +1184,23 @@
     // ---- The "What I share" room ----
     async function loadSharing() {
       const cr = $('crumbs'); cr.innerHTML = '';
-      const here = document.createElement('a'); here.className = 'here'; here.textContent = 'What I share';
+      const here = document.createElement('a'); here.className = 'here'; here.textContent = {{ t('files.sharing')|tojson }};
       cr.appendChild(here);
-      setStatus('Loading…');
+      setStatus({{ t('common.loading')|tojson }});
       try {
         await refreshMyShares();
         const r = await fetch('/files/api/sharing');
         const data = await r.json();
-        if (!r.ok) throw new Error(data.error || 'Error');
+        if (!r.ok) throw httpError(r, data);
         renderSharing(data.entries);
         setStatus('');
-      } catch (e) { renderSharing([]); setStatus('Error: ' + e.message, true); }
+      } catch (e) { renderSharing([]); setStatus(sayError(e), true); }
     }
 
     function renderSharing(entries) {
       const tbody = $('listing'); tbody.innerHTML = '';
       if (!entries.length) {
-        $('empty').innerHTML = '<span class="big">🔗</span>You are not sharing anything yet. Use the share button on your files.';
+        $('empty').innerHTML = '<span class="big">🔗</span>' + {{ t('files.empty_sharing')|tojson }};
         $('empty').style.display = 'block';
         return;
       }
@@ -1210,7 +1214,7 @@
         else a.href = '/files/api/download?path=' + encodeURIComponent(e.path);
         wrap.append(rowIcon(e.is_dir), a);
         const tag = document.createElement('span'); tag.className = 'owner-tag';
-        tag.textContent = 'con ' + e.targets.map(cap).join(' · ');
+        tag.textContent = {{ t('files.with')|tojson }}.replace('{names}', e.targets.map(cap).join(' · '));
         wrap.appendChild(tag);
         nameTd.appendChild(wrap);
 
@@ -1220,12 +1224,12 @@
         dateTd.textContent = fmtDate(e.mtime);
 
         const actTd = document.createElement('td'); actTd.className = 'row-actions';
-        const sh = iconBtn('share', 'Edit who I share with');
+        const sh = iconBtn('share', {{ t('files.share_edit')|tojson }});
         sh.classList.add('shared');
         sh.onclick = () => openShare(e.path, e.name);
         actTd.appendChild(sh);
         if (!e.is_dir)
-          actTd.appendChild(iconLink('download', 'Download', '/files/api/download?path=' + encodeURIComponent(e.path)));
+          actTd.appendChild(iconLink('download', {{ t('files.download')|tojson }}, '/files/api/download?path=' + encodeURIComponent(e.path)));
         tr.append(nameTd, sizeTd, dateTd, actTd);
         tbody.appendChild(tr);
       }

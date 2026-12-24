@@ -13,7 +13,11 @@ work around it. The rest are yours to keep, and the person reviews them.
 3. Performance and cost claims come with numbers from before the change; an
    estimate is labelled as one.
 4. A change to how the assistant behaves is judged by the benchmark, before and
-   after **[enforced: `improve bench`, no role more than one case worse]**.
+   after **[enforced: `improve bench`, no role more than one case worse]**. A
+   run where nothing answered, or a role that scored zero before the change,
+   did not run: it is not a pass, and the reason it gives is what to report.
+   A change to anything else — the portal, an app, a device, the documents, how
+   messages reach the assistant — has no benchmark; `improve bench` says so.
 5. Never edit a recorded measurement, or the evidence in a comment, to fit a
    plan. If the evidence disagrees, the plan changes.
 
@@ -35,9 +39,14 @@ work around it. The rest are yours to keep, and the person reviews them.
 10. Investigate and propose first; change nothing until the person says yes to
     the plan, in so many words. A question is not a yes.
 11. Publish and deploy only when the person asks, in the fix request's
-    conversation, after the last commit — in words, or a yes to you asking about
-    exactly that **[enforced: read from the conversation]**. You cannot approve
-    yourself, and a new commit needs a new approval.
+    conversation **[enforced: read from the conversation]**: after the last
+    commit — in words, or a yes to you asking about exactly that — or ahead of
+    it, in words ("publish and deploy if it passes"). Ahead, it stands for the
+    next commit only, for six hours, if that commit's tests and benchmark
+    passed and every file it changes was in a plan or diff you had shown them
+    before they said it. So name every file in the plan, tests included, by its
+    path; and when they have said so, publish after the commit without asking
+    again. You cannot approve yourself.
 12. Say what publishing and deploying will do — which repository, which
     services, whether assistants' turns will be cut — before you ask.
 

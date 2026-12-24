@@ -61,12 +61,47 @@ Surprise deploys are how a house loses its lights at dinner time.
 
 | Page | What it edits |
 |---|---|
-| Overview | Nothing. Host roles and how many services are on. |
+| Overview | Nothing. Whether everything is all right, host roles and how many services are on. |
+| All right? | Nothing. What is broken now, and who is told. See [Is everything all right?](#is-everything-all-right). |
 | Services | `enabled` per service. Off means the deployer skips it and the portal hides its tile — it does not remove anything already running. |
 | Site | Name, internal domain, time zone, languages, and the optional outside connections. |
 | Household | Who lives here. Adding a person allocates an assistant instance; the two lists are kept in sync so the deployer never allocates ports for someone who does not exist. |
 | Credentials | Writes the deployed `{paths.config}/smart-home-bot.env`, not the checkout copy it was seeded from. |
 | Deploy | Runs `deploy/deploy.py`, with a preview that maps to `--dry-run`. |
+
+## Is everything all right?
+
+`/health` answers that in one line, and the overview repeats it. Under it is one
+card per problem: what is wrong, since when, what the family notices, and what
+to do, with a button where this page already has one. `admin/watch.py` looks
+every `services.admin.health.every_minutes` (5), from a thread in this
+container, and "Check now" looks at once.
+
+| It looks at | By reading |
+|---|---|
+| Services | The containers of everything enabled, plugins included: gone, dead, unhealthy, or restarted three times in half an hour. Then the manifest's own `verify:` checks, the ones that cost nothing (`http`, `https_resolve`, `mqtt_roundtrip`, `container_healthy`). Every member's assistant is asked, not just the first. |
+| Disks | Free space under `/`, config, state, media and backups. |
+| The house's own models | That each local server a role points at lists that model, and that the Programmer's is loaded. A server loaded on demand, or whose card is lent, is not a problem. |
+| Hearing and speaking | A recorded sentence must come back as words, and a sentence the house speaks must be understood. Every half hour; every round while it fails. |
+| Cameras | The camera wall's state for each, and the registry's last word from the boards that announce themselves. |
+| Backups | The newest archive's age, and whether it was proved to restore. |
+| Hosted model accounts | What the portal knows of them. The portal tells the admins itself, so these are shown and never sent. |
+
+The admins get **one push per problem**, when it has lasted (minutes for a
+service, hours for a camera, at once for a disk almost full), and one when it
+has been over for a quarter of an hour. More than three at once are one push.
+Nothing is sent about a service being deployed or deployed in the last ten
+minutes. **I know** silences one problem until a date; a disk that was low and
+is now almost full gets through. The portal sends it, in each admin's language;
+when it is the portal that is down, this page publishes to ntfy itself.
+
+**What could not be checked is said**, never counted as working: during a
+benchmark, for example, the models and the voice are not looked at.
+
+It runs on the machine it watches: if that machine is off, nobody is told.
+
+Settings are in `services.admin.health` (`config/home-stack.example.yml`). What
+it remembers is `{state}/admin/health.json`.
 
 ## The portal's user store
 

@@ -102,6 +102,22 @@ PRIVATE_TURN: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "household_private_turn", default=False)
 
 
+# Set as well for the turns that read what other people wrote (WhatsApp, email).
+# They run on the local model like the Private chat, but a stranger's words are
+# in front of it, so the person's own private data stays out of its reach.
+READER_SCOPES = frozenset({"wa-scout", "wa-cover", "mail-intake"})
+# Of those, the ones whose answer is sent to somebody else: they get the
+# conversation they were given and nothing to look anything else up with -- no
+# tool, no skill -- so there is nothing personal within reach to say.
+REPLY_SCOPES = frozenset({"wa-cover"})
+READER_TURN: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "household_reader_turn", default=False)
+
+
+def in_private_chat() -> bool:
+    return PRIVATE_TURN.get() and not READER_TURN.get()
+
+
 class PrivateUnavailable(RuntimeError):
     """The local model cannot do this private turn."""
 
@@ -251,7 +267,7 @@ def _signals_of(flag: dict) -> list[str]:
 def private_data_refusal(*texts: str) -> str | None:
     """The refusal for text that reaches a private-only skill's data outside a
     private turn, or None."""
-    if PRIVATE_TURN.get() or not _PRIVATE_SIGNALS:
+    if in_private_chat() or not _PRIVATE_SIGNALS:
         return None
     for text in texts:
         low = str(text or "").lower()
@@ -263,7 +279,7 @@ def private_data_refusal(*texts: str) -> str | None:
 
 def hidden_skills() -> set[str]:
     """The skills a prompt leaves out: the private-only ones, outside a private turn."""
-    return set() if PRIVATE_TURN.get() else set(_PRIVATE_ONLY)
+    return set() if in_private_chat() else set(_PRIVATE_ONLY)
 
 
 def private_only_notice(names: list[str]) -> str:
@@ -276,7 +292,7 @@ def private_only_notice(names: list[str]) -> str:
 
 
 def private_only_refusal(skill: str) -> str | None:
-    if PRIVATE_TURN.get() or skill not in _PRIVATE_ONLY:
+    if in_private_chat() or skill not in _PRIVATE_ONLY:
         return None
     return PRIVATE_ONLY_REFUSAL.format(skill=skill)
 

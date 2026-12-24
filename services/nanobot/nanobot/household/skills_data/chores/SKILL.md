@@ -1,6 +1,6 @@
 ---
 name: chores
-description: "Invoke with JSON: {\"skill\":\"chores\",\"action\":\"...\"}. The household's chores, points and prizes (HomeCore). In Spanish chores are usually \"tareas\": \"¿qué tareas tengo?\", \"ya hice la tarea\" and \"mis tareas de hoy\" mean these, unless it is clearly school homework. Everyone: list_chores | complete_chore | revert_chore | excuse_chore | excuse_day | postpone_chore | my_points | list_prizes | redeem_prize | list_redemptions. Parents only: adding, editing and deleting chores, recurring chores and prizes, review_queue, approve_chore, reject_chore, adjust_points. Use it the moment a message is about chores -- what somebody has pending today or this week, marking one done, not having managed one, being reminded later, points or a prize -- and answer with list_chores, never from memory. Use when a message is about chores or tasks: what is pending, marking one done, or the points and prizes attached to them."
+description: "Invoke with JSON: {\"skill\":\"chores\",\"action\":\"...\"}. The household's chores, points and prizes (HomeCore). In Spanish chores are usually \"tareas\": \"¿qué tareas tengo?\", \"ya hice la tarea\" and \"mis tareas de hoy\" mean these, unless it is clearly school homework. Everyone: list_chores | complete_chore | revert_chore | excuse_chore | excuse_day | postpone_chore | my_points | list_prizes | redeem_prize | list_redemptions. Parents only: adding, editing and deleting chores, recurring chores and prizes, review_queue, approve_chore, reject_chore, close_chore, adjust_points. Use it the moment a message is about chores -- what somebody has pending today or this week, marking one done, not having managed one, being reminded later, points or a prize -- and answer with list_chores, never from memory. Use when a message is about chores or tasks: what is pending, marking one done, or the points and prizes attached to them."
 # Named `tasks` until 2026-09-11. "Tasks" is also what HEARTBEAT.md, cron and
 # spawned subagents call their work, so the name pointed a model at every kind
 # of task but this one; "chores" is what this skill actually holds. The old name
@@ -64,7 +64,7 @@ Everyone: `list_chores` `complete_chore` `revert_chore` `excuse_chore`
 
 Parents only (the server answers 403 to anyone else): `add_chore` `edit_chore`
 `delete_chore` `add_recurring_chore` `edit_recurring_chore`
-`list_recurring_chores` `review_queue` `approve_chore` `reject_chore`
+`list_recurring_chores` `review_queue` `approve_chore` `reject_chore` `close_chore`
 `add_prize` `fulfill_redemption` `cancel_redemption` `adjust_points`
 
 Parameter names and defaults are in the skill's own code -- you do not need
@@ -87,6 +87,13 @@ them here. Send only the fields you are changing.
 - **Could not do it.** One task is `excuse_chore` with their reason. A whole
   day ("I'm ill", a parent saying somebody is away) is `excuse_day`, which
   needs no `list_chores` first. "Remind me later" is `postpone_chore`.
+- **Waiting for an answer.** `waiting: true` in `list_chores` means its time is
+  up and its person has not said whether they did it (`times_due`: how many
+  times it was due meanwhile). It is not closed and has cost nothing. Say it in
+  plain words -- "did you do it?" -- and act on the reply: yes is
+  `complete_chore`, not yet is `postpone_chore` with `minutes: 240`, could not
+  is `excuse_chore`. A parent ends one with `close_chore`; send `charge: true`
+  only when they clearly ask to take the points.
 - **Deleting asks twice.** `delete_chore` without `confirm` does not delete; it
   returns the title so you can ask "are you sure?". Only send `confirm: true`
   after they clearly say yes, never in the same turn. Prefer excusing over

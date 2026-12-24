@@ -6,21 +6,15 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.media.AudioAttributes
-import android.media.AudioManager
-import android.media.MediaPlayer
-import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
-import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.chat.app.AppLog
 import com.chat.app.R
+import com.chat.app.ring.AlarmSound
+import com.chat.app.ring.LoudAlert
 import org.json.JSONObject
 
 /**
@@ -48,22 +42,14 @@ object FamilyAlert {
     private val handler = Handler(Looper.getMainLooper())
     private val active = linkedMapOf<String, Alert>()
     private val snoozed = mutableMapOf<String, Runnable>()
-    private var vibrator: Vibrator? = null
-    private var player: MediaPlayer? = null
-    private var previousAlarmVolume: Int? = null
-
-    private val ALARM = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ALARM)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-        .build()
 
     fun ensureChannel(ctx: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(NotificationChannel(
-            CHANNEL, "Chat familiar", NotificationManager.IMPORTANCE_HIGH,
+            CHANNEL, ctx.getString(R.string.family_chat), NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Mensajes de la familia: vibran hasta que los abrís o los posponés"
+            description = ctx.getString(R.string.family_channel)
             setSound(null, null)      // this object owns the sound...
             enableVibration(false)    // ...and the vibration
             setBypassDnd(true)        // honoured once the user grants Do Not Disturb access
@@ -78,8 +64,14 @@ object FamilyAlert {
         snoozed.remove(a.thread)?.let { handler.removeCallbacks(it) }
         active[a.thread] = a
         AppLog.log(ctx, TAG, "alert ${a.thread}" + if (a.urgent) " (urgent)" else "")
-        vibrate(ctx)
-        if (active.values.any { it.urgent }) ring(ctx) else silence(ctx)
+        AlarmSound.vibrate(ctx, TAG)
+        if (active.values.any { it.urgent }) AlarmSound.ring(ctx, TAG, full = true)
+        // From the first one: neither another message nor a re-push puts it off.
+        // An alarm: this phone's own timers stop while it sleeps.
+        if (!waiting) {
+            waiting = true
+            LoudAlert.ringLater(ctx.applicationContext, DUE)
+        }
         post(ctx, a)
     }
 
@@ -120,67 +112,20 @@ object FamilyAlert {
 
     private fun settle(ctx: Context) {
         if (active.isEmpty()) {
-            runCatching { vibrator?.cancel() }
-            vibrator = null
-            silence(ctx)
-        } else if (active.values.none { it.urgent }) {
-            silence(ctx)
-        }
+            LoudAlert.cancelDue(ctx.applicationContext, DUE)
+            waiting = false
+            AlarmSound.stop(ctx, TAG)
+        } else if (active.values.none { it.urgent }) AlarmSound.quiet(ctx, TAG)
     }
 
-    private fun vibrate(ctx: Context) {
-        if (vibrator != null) return
-        val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION") ctx.getSystemService(Vibrator::class.java)
-        } ?: return
-        vibrator = v
-        val pattern = longArrayOf(0, 900, 700)
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                // USAGE_ALARM: what Do Not Disturb and silent mode let through.
-                v.vibrate(VibrationEffect.createWaveform(pattern, 0), ALARM)
-            } else {
-                @Suppress("DEPRECATION") v.vibrate(pattern, 0)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "vibrate failed", e)
-        }
-    }
+    /** Vibrating and still not seen after a while: it rings, if this phone asked for that and is silenced. */
+    const val DUE = "family-chat"
+    private var waiting = false
 
-    private fun ring(ctx: Context) {
-        if (player != null) return
-        val am = ctx.getSystemService(AudioManager::class.java)
-        if (am != null) runCatching {
-            previousAlarmVolume = am.getStreamVolume(AudioManager.STREAM_ALARM)
-            am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
-        }
-        try {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            player = MediaPlayer().apply {
-                setAudioAttributes(ALARM)
-                setDataSource(ctx, uri)
-                isLooping = true
-                prepare()
-                start()
-            }
-        } catch (e: Exception) {
-            AppLog.log(ctx, TAG, "ringtone failed: ${e.message}")
-        }
-    }
-
-    private fun silence(ctx: Context) {
-        player?.let { p ->
-            runCatching { if (p.isPlaying) p.stop() }
-            runCatching { p.release() }
-        }
-        player = null
-        previousAlarmVolume?.let { vol ->
-            runCatching { ctx.getSystemService(AudioManager::class.java)?.setStreamVolume(AudioManager.STREAM_ALARM, vol, 0) }
-        }
-        previousAlarmVolume = null
+    @Synchronized
+    fun unanswered(ctx: Context) {
+        if (active.isNotEmpty() && LoudAlert.on(ctx, LoudAlert.FAMILY) && LoudAlert.silenced(ctx))
+            AlarmSound.ring(ctx, TAG, full = false)
     }
 
     private fun post(ctx: Context, a: Alert) {
@@ -197,7 +142,7 @@ object FamilyAlert {
                 .putExtra(EXTRA_THREAD, a.thread),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val title = (if (a.urgent) "‼ URGENTE · " else "👪 ") + a.threadName
+        val title = (if (a.urgent) "‼ " + ctx.getString(R.string.urgent_caps) + " · " else "👪 ") + a.threadName
         val n = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_ntfy)
             .setContentTitle(title)
@@ -209,8 +154,8 @@ object FamilyAlert {
             .setAutoCancel(false)
             .setContentIntent(open)
             .apply { if (a.urgent) setFullScreenIntent(open, true) }
-            .addAction(0, "Ver", open)
-            .addAction(0, "Posponer 5 min", snooze)
+            .addAction(0, ctx.getString(R.string.see), open)
+            .addAction(0, ctx.getString(R.string.snooze5), snooze)
             .build()
         runCatching { NotificationManagerCompat.from(ctx).notify(id, n) }
     }

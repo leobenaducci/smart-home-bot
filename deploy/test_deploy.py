@@ -1282,12 +1282,8 @@ check("  and it is written with the provider attached",
       == {"model": "meta-models/Muse-Glimmer-30B", "provider": "together_ai"},
       _x["agents"]["defaults"].get("modelFallback"))
 
-# A bare name means "the provider this route already runs on" -- and that is a
-# different provider per route. `model` moves to together while `subagentModel`
-# is still on OpenCode Zen, so one bare fallback name addresses two endpoints and
-# exists on at most one: the sub-agent's rescue was a together model name posted
-# at OpenCode Zen, a 404 on top of the outage it was rescuing. So the provider is
-# attached whenever it is not the OpenCode Zen default.
+# nanobot gives a bare name the *default* provider, so a bare rescue follows
+# `everyday` to whatever account it moves to. The provider is always attached.
 _x = json.loads(D.apply_model_choices(_json.dumps(_PROVIDERS_DOC), {"assistant": {"models": {
     "everyday": "together:a", "fallback": "together:b"}}}))
 check("  a fallback off OpenCode Zen always carries its provider",
@@ -1313,15 +1309,20 @@ _x = json.loads(D.apply_model_choices(_json.dumps(_PROVIDERS_DOC), {"assistant":
 check("  assistant.reasoning_effort.planner reaches planReasoningEffort",
       _x["agents"]["defaults"].get("planReasoningEffort") == "high", _x["agents"]["defaults"])
 
-# The shipped install is untouched: bare names, and the internal chain appended.
+def _zen(*names):
+    """Rescues on OpenCode Zen, the way the deployer writes them."""
+    return [{"model": n, "provider": "custom"} for n in names]
+
+
+# The shipped install: the internal chain appended, on the gateway that has it.
 _x = json.loads(D.apply_model_choices(_json.dumps(_PROVIDERS_DOC), {"assistant": {"models": {
     "everyday": "gpt-5.6-luna", "fallback": "deepseek-v4-flash"}}}))
-check("  and an all-OpenCode-Zen house still gets bare names",
+check("  and an all-OpenCode-Zen house gets the internal chain, provider and all",
       # The household's own choice first, then the internal names. None of
       # them is a shipped role default, which is what keeps this list from
       # shrinking on a stock install -- see OUTAGE_FALLBACKS.
       _x["agents"]["defaults"]["modelFallback"]
-      == ["deepseek-v4-flash", *D.OUTAGE_FALLBACKS],
+      == _zen("deepseek-v4-flash", *D.OUTAGE_FALLBACKS),
       _x["agents"]["defaults"].get("modelFallback"))
 
 # Still refused: a rescue that is the thing being rescued. Name AND provider,
@@ -1355,6 +1356,16 @@ try:
     check("  but one that every role names rescues nobody, and is refused", False)
 except D.DeployError:
     check("  but one that every role names rescues nobody, and is refused", True)
+
+# Its rescues all sit on one account, which is for the example to say, not for
+# every household's `check` to repeat as if it were about them.
+import contextlib as _ctx, io as _sio
+D._EXAMPLE_CONFIG = None
+_said = _sio.StringIO()
+with _ctx.redirect_stdout(_said):
+    D.example_config()
+check("  reading the shipped example warns nobody", "warn" not in _said.getvalue(), _said.getvalue())
+check("  and warnings are back on after it", D.out.muted is False)
 
 
 # --- the two models on the page that nanobot never reads --------------------
@@ -1988,7 +1999,7 @@ _chain = json.loads(D.apply_model_choices(_json.dumps(_PROVIDERS_DOC), {"assista
     "everyday": "gpt-5.6-luna", "fallback": "deepseek-v4-flash"}}}))
 check("and a fallback on the gateway still is",
       _chain["agents"]["defaults"].get("modelFallback")
-      == ["deepseek-v4-flash", *D.OUTAGE_FALLBACKS],
+      == _zen("deepseek-v4-flash", *D.OUTAGE_FALLBACKS),
       _chain["agents"]["defaults"].get("modelFallback"))
 
 
@@ -2045,13 +2056,71 @@ _written = json.loads(D.apply_model_choices(
 _fb_written = _written["agents"]["defaults"].get("modelFallback")
 check("assistant.models.fallback reaches the nanobot config",
       (_fb_written[0] if isinstance(_fb_written, list) else _fb_written)
-      == "deepseek-v4-flash",
+      == _zen("deepseek-v4-flash")[0],
       _written["agents"]["defaults"])
-# No providerFallback: the swap happens inside the provider that already
-# failed, on its key. A second provider could not be honoured.
-check("and brings no provider of its own",
-      "providerFallback" not in _written["agents"]["defaults"],
-      sorted(_written["agents"]["defaults"]))
+
+# --- a rescue reaches the account it was meant for ---------------------------
+#
+# 2026-12-24: `everyday` had moved to Anthropic and the Zen rescues were still
+# written as bare names, which nanobot sends to the default provider. The
+# Anthropic account ran out of credit at night and every hosted rescue went to
+# that same empty account. Held for both assistants' shipped configs.
+_night = {"assistant": {"models": {
+    "everyday": "anthropic:claude-haiku-5-5", "powerful": "anthropic:claude-sonnet-5-5",
+    "fallback": ["claude-haiku-5-5", "ollama-cloud:gemma4:31b", "gpt-6-luna",
+                 "ollama:qwen3.5:9b"]}}}
+for _who, _rel in (("a member's", "config.json"), ("the house", "instances/house/config.json")):
+    _shipped = (_root / "services" / "nanobot" / "config" / _rel).read_text()
+    _d = json.loads(D.apply_model_choices(_shipped, _night))["agents"]["defaults"]
+    check(f"{_who} assistant's rescues each name their own provider",
+          _d["provider"] == "anthropic" and _d["modelFallback"] == [
+              *_zen("claude-haiku-5-5", *D.OUTAGE_FALLBACKS),
+              {"model": "gemma4:31b", "provider": "ollama_cloud"},
+              *_zen("gpt-6-luna"),
+              {"model": "qwen3.5:9b", "provider": "ollama"}], _d["modelFallback"])
+    # A house that moves `everyday` and says nothing about the rescue keeps the
+    # shipped one, which is a Zen name and stays on Zen. The same for a role.
+    _doc = json.loads(_shipped)
+    _doc["agents"]["defaults"]["planModel"] = "deepseek-v4-pro"
+    _doc["agents"]["defaults"].setdefault("modelProfiles", {})["teacher"] = "gpt-5.6-luna"
+    (_doc["agents"]["defaults"].get("providerProfiles") or {}).pop("teacher", None)
+    _d = json.loads(D.apply_model_choices(json.dumps(_doc), {"assistant": {"models": {
+        "powerful": "anthropic:claude-sonnet-5-5", "everyday": "anthropic:claude-haiku-5-5",
+        "planner": "", "subagent": "gpt-5.6-luna"}}}))["agents"]["defaults"]
+    check(f"  and {_who} shipped names do not follow `everyday` to another account",
+          _d["modelFallback"] == _zen("deepseek-v4-flash")[0]
+          and _d["providerProfiles"]["teacher"] == "custom", _d)
+_two = json.loads(D.apply_model_choices(_json.dumps(_PROVIDERS_DOC), {"assistant": {"models": {
+    "everyday": "openai-compatible:m", "fallback": ["together:same", "same"]}}}))
+check("one name on two hosts is two rescues",
+      [e["provider"] for e in _two["agents"]["defaults"]["modelFallback"] if e["model"] == "same"]
+      == ["together_ai", "custom"], _two["agents"]["defaults"]["modelFallback"])
+
+# The contract check says it: which roles have no hosted rescue off their own
+# account, and only those.
+def _account_warnings(models):
+    said, keep = [], D.out.warn
+    D.out.warn = said.append
+    try:
+        D.check_fallback_model({"assistant": {"models": models}})
+    finally:
+        D.out.warn = keep
+    return said
+
+
+_said = _account_warnings({
+    "everyday": "anthropic:claude-haiku-5-5", "teacher": "gpt-5.6-luna",
+    "vision": "anthropic:claude-haiku-5-5", "private": "ollama:q", "notifications": "ollama:q",
+    "fallback": ["anthropic:claude-sonnet-5-5", "ollama:qwen3.5:9b"]})
+check("the check names the role whose hosted rescues are all on its own account",
+      len(_said) == 1 and _said[0].startswith("everyday: ") and "anthropic" in _said[0]
+      and "only the model on this machine is left" in _said[0], _said)
+_said = _account_warnings({"everyday": "a", "powerful": "b", "fallback": "c"})
+check("  and an all-Zen house is told in Zen's name",
+      len(_said) == 1 and "everyday, powerful" in _said[0] and "OpenCode Zen" in _said[0]
+      and "nothing answers" in _said[0], _said)
+check("  one hosted rescue elsewhere is enough to say nothing",
+      not _account_warnings(_night["assistant"]["models"]))
 
 
 # --- a pre: script is told the compose project, not left to guess it ---------
@@ -4081,7 +4150,8 @@ check("  the portal spells the same input",
       "f'{PROXY_SHARED_SECRET}:svc:{name}'" in _portal)
 # Every name the deployer issues has to be one the portal will accept, or the
 # reports 403 forever and the page stays empty with nothing in any log.
-for _svc_name in ("voice-gateway", "home-cameras"):
+# `admin` derives its own from the secrets file it holds (admin/watch.py).
+for _svc_name in ("voice-gateway", "home-cameras", "admin"):
     check(f"  the portal accepts '{_svc_name}'",
           f"'{_svc_name}'" in _portal.split("def _service_caller")[1][:600],
           _svc_name)
@@ -4210,6 +4280,20 @@ _set = json.loads(D.build_omp_settings(_ofb))
 check("  config.yml: compaction at the threshold, MCP tools top-level, no update checks",
       _set["compaction"]["thresholdTokens"] == 160000 and _set["tools"]["xdev"] is False
       and _set["startup"]["checkUpdate"] is False, _set)
+check("  no search while the house has none of its own, and nothing sent to other people's",
+      _set["web_search"]["enabled"] is False and "searxng" not in _set
+      and _set["providers"]["webKeyless"] is False, _set)
+_hs = {"hosts": {"compute": {"address": "127.0.0.1"}}, "services": {"home-search": {"enabled": True, "port": 21032}}}
+_sset = json.loads(D.build_omp_settings(_ofb, D.house_search_url(_hs)))
+check("  with home-search on, the house's SearXNG and no fallback to anybody",
+      _sset["searxng"]["endpoint"] == "http://127.0.0.1:21032" and _sset["modelRoles"]["web"] == "web/searxng"
+      and _sset["retry"]["fallbackChains"]["web"] == [] and _sset["web_search"]["enabled"] is True, _sset)
+_hs["services"]["home-search"]["enabled"] = False
+check("  and off means off", D.house_search_url(_hs) == "")
+check("  a repository's own MCP servers and language-server commands are not run",
+      _set["mcp"]["enableProjectConfig"] is False and _set["lsp"]["projectConfig"] is False
+      and _set["lsp"]["localBinaries"] is False and _set["extensions"] == [], _set)
+check("  omp is not given sub-agents, whose spending nothing would count", "task" not in D.OMP_TOOLS.split(","))
 _mcp = json.loads(D.build_omp_mcp("user1", "tok", 21071))["mcpServers"]["alfred"]
 check("  mcp.json: the member's bridge and headers, as opencode is given them",
       _mcp["url"] == "http://127.0.0.1:21071/mcp"
@@ -4218,10 +4302,36 @@ _persona = D.build_omp_persona((D.ROOT / "deploy/host/opencode/agents/alfred-pro
                                .read_text(encoding="utf-8"))
 check("  the persona is opencode's agent file without its front matter",
       not _persona.startswith("---") and "model:" not in _persona.split("\n", 3)[0], _persona[:120])
+_red = D.failed_test_output("  PASS  a\n  FAIL  the one <- 3\n" + "  PASS  after it\n" * 200)
+check("a red suite is reported with the check that failed, not only with its last page",
+      "FAIL  the one <- 3" in _red and len(_red) < 1200, _red[:200])
+_usage = D.alfred_mcp_usage()
+check("  and says how every household tool is run there, its required words first",
+      len(_usage) == (D.ROOT / "services/alfred-mcp/alfred_mcp/server.py").read_text(encoding="utf-8").count("\n@mcp.tool()")
+      and "create_branch <project> <name> [--base …]" in _usage
+      and all(f"mcp-alfred {u}\n" in _persona for u in _usage), _usage)
+_agent_md = (D.ROOT / "deploy/host/opencode/agents/alfred-programmer.md").read_text(encoding="utf-8")
+_coder = D.programmer_persona(_agent_md, True)
+check("  a member who writes code gets their own four sections, and everybody else the file as it is",
+      D.programmer_persona(_agent_md, False) == _agent_md
+      and "The person is a programmer" in _coder and "Assume the person is not a programmer" not in _coder
+      and "No internal paths, ever" not in _coder and "## What you show" in _coder
+      and _coder.count("\n## ") == _agent_md.count("\n## ") and _coder.startswith("---\n"), _coder[:200])
+check("  with the rules about git, secrets and other people's text the same",
+      all(p in _coder for p in _agent_md.split("\n## ") if p.startswith(("Security", "Working in", "Fixing Alfred"))))
+check("  and the portal is told who they are, by member id",
+      D.programmer_coders({"members": [{"id": "user1", "codes": True}, {"id": "user2"}]}) == ["user1"])
 _guard = json.loads(D.build_omp_guard("/s/ws", "/s/improve", "user1", "/home/x"))
 check("  the guard allows what opencode's external_directory does, and the same shell rules",
       _guard["allow"] == ["/s/ws/user1", "/s/improve", "/tmp"]
-      and _guard["bash"] == D.PROGRAMMER_BASH_RULES, _guard["allow"])
+      and _guard["shell"] == D.PROGRAMMER_SHELL and _guard["member"] == "user1", _guard["allow"])
+_glob = lambda cmd: [a for p, a in D.PROGRAMMER_BASH_RULES.items() if __import__("fnmatch").fnmatchcase(cmd, p)][-1]
+check("  OpenCode's globs, from the same lists: reading passes, writing and restarting do not",
+      [_glob(c) for c in ("git log -3", "git show HEAD", "git fetch origin", "git branch -a", "docker ps", "docker logs x",
+                          "systemctl --user status x", "python deploy/test_deploy.py", "./home-stack list")] == ["allow"] * 9
+      and {_glob(c) for c in ("git push", "cd x && git branch -D y", "git fetch . a:b", "git -C . merge x", "docker restart x",
+                              "docker compose -f a up -d", "systemctl --user restart x", "sudo ls", "./home-stack deploy x",
+                              "python deploy/deploy.py x")} == {"deny"})
 check("  installing past the distribution's refusal is refused by both",
       D.PROGRAMMER_BASH_RULES.get("*--break-system-packages*") == "deny")
 check("  a household on opencode gets no omp-serve",
@@ -4830,7 +4940,8 @@ _base = (_root / "services" / "nanobot" / "config" / "config.json").read_text()
 _chain = json.loads(D.apply_model_choices(_base, _FB))["agents"]["defaults"]["modelFallback"]
 
 check("  the household's own choice comes first",
-      isinstance(_chain, list) and _chain[0] == "deepseek-v4-flash", _chain)
+      isinstance(_chain, list) and _chain[0] == _zen("deepseek-v4-flash")[0], _chain)
+_chain = [c["model"] for c in _chain]
 check("  and the internal list follows it",
       isinstance(_chain, list) and len(_chain) > 1,
       f"{_chain}: one candidate is the arrangement that failed")
@@ -4846,13 +4957,13 @@ _used = json.loads(D.apply_model_choices(_base, {"assistant": {"models": {
     **_FB["assistant"]["models"], "notifications": D.OUTAGE_FALLBACKS[0]}}})
     )["agents"]["defaults"]["modelFallback"]
 check("  a model a role already uses is left out",
-      D.OUTAGE_FALLBACKS[0] not in _used,
+      D.OUTAGE_FALLBACKS[0] not in str(_used),
       f"{_used}: notifications already names it")
 check("  and so is the model being rescued",
       "deepseek-v4-pro" not in _chain, _chain)
 
-# One entry stays a plain string: the schema takes either, and a household that
-# named one model should not find a list it did not write.
+# One entry stays one entry: a household that named one model should not find a
+# list it did not write.
 _ONE = {"assistant": {"models": {
     "everyday": "deepseek-v4-pro", "fallback": "deepseek-v4-flash",
     "teacher": "minimax-m3", "designer": "qwen3.5-plus",
@@ -4860,8 +4971,8 @@ _ONE = {"assistant": {"models": {
 _single = json.loads(D.apply_model_choices(_base, _ONE))["agents"]["defaults"]["modelFallback"]
 check("  no Gemini on the internal list: Zen serves it only on generateContent",
       not any(m.startswith("gemini") for m in D.OUTAGE_FALLBACKS), D.OUTAGE_FALLBACKS)
-check("  a chain of one is written as a name",
-      _single == "deepseek-v4-flash", _single)
+check("  a chain of one is written as one entry",
+      _single == _zen("deepseek-v4-flash")[0], _single)
 
 # check_fallback_model accepts a fallback one role names (the local everyday
 # model rescuing the hosted roles offline); the chain must then carry it,
@@ -4879,7 +4990,7 @@ _TTL = {"assistant": {"models": {
     "fallback": "deepseek-v4-flash"}}}
 _tfb = json.loads(D.apply_model_choices(_base, _TTL))["agents"]["defaults"].get("modelFallback")
 check("  and a model only the titler names does not leave the chain",
-      isinstance(_tfb, list) and _tfb[0] == "deepseek-v4-flash", _tfb)
+      isinstance(_tfb, list) and _tfb[0] == _zen("deepseek-v4-flash")[0], _tfb)
 
 check("  the internal list names models, not providers",
       all(":" not in c for c in D.OUTAGE_FALLBACKS), D.OUTAGE_FALLBACKS)

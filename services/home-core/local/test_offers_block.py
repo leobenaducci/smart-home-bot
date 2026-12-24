@@ -73,6 +73,18 @@ check("and says the ask rule does not apply to finishing",
 check("a profession with no project gets no offers block",
       "[When a piece of work lands]" not in other_text,
       "the Teacher does not commit, push or deploy anything")
+A.PROGRAMMER_CODERS = frozenset({"user1"})
+A.find_user = lambda u: {"username": "999000111", "member": "user1"} if u == "999000111" else None
+coder = A._compose_turn_content("999000111", "hola", [], [], "programmer", project="fracciones")
+check("somebody who writes code is not told what a non-programmer needs",
+      "not a programmer" not in coder and "The person writes code" in coder
+      and coder.find("[When a piece of work lands]") > coder.find("[Asking without making anybody type]"),
+      coder[-900:])
+check("nobody else is taken for one", "exception to rule 1" in A._offers_block("programmer", "999000222")
+      and A._offers_block("teacher", "999000111") == "")
+turn = {"backend": "opencode", "space": "programmer", "user": "999000111", "project": "fracciones",
+        "text": "Fixed in src/a.cpp:14.", "cond": A.threading.Condition(), "events": []}
+check("and no buttons are added to their answers", A._offers_fallback(turn) == "" and turn["text"].endswith("14."))
 check("standing context stays standing",
       text.count(A.STANDING_OPEN) == 1 and text.find("[When a piece of work lands]")
       < text.find(A.STANDING_CLOSE),

@@ -12,6 +12,7 @@
     ./home-stack improve commit <id> <repo> -m   commit the fix there, after the checks
     ./home-stack improve list [--login L]        fix requests, their worktrees, committed or published
     ./home-stack improve close <id>... --as fixed|obsolete|duplicate|wontfix -m WHY
+    ./home-stack improve group [--apply]         the open nightly requests with one cause, as one
     ./home-stack improve status <id>             the request's worktrees and commits
     ./home-stack improve publish <id> <repo>     fast-forward the repository to the fix (and push a plugin's)
     ./home-stack improve deploy <id> <repo>      deploy what the published fix changed
@@ -44,6 +45,7 @@ import work as W  # noqa: E402
 import ship as S  # noqa: E402
 import checks as K  # noqa: E402
 import measure as M  # noqa: E402
+import nightly as N  # noqa: E402
 import review as RV  # noqa: E402
 
 TEXT_FIELDS = ("before", "request", "answer", "next", "feedback", "errors")
@@ -201,18 +203,89 @@ def cmd_review(args) -> int:
     if not login:
         print("  not sent: assistant.improve.review.to names nobody")
         return 0
-    if not rep["issues"] and not args.send_quiet:
-        print("  nothing to send: a quiet day")
-        return 0
-    import deploy  # noqa: PLC0415
-    secret = _env_value(Path(deploy.SECRETS), "PROXY_SHARED_SECRET")
-    port = int(((cfg.get("services") or {}).get("home-core") or {}).get("port") or 0)
-    if not secret or not port:
+    post = _portal(cfg, login)
+    if post is None:
         print("  not sent: no portal port or proxy secret")
         return 1
     today = datetime.now(tz).date().isoformat()
-    filed = RV.deliver(day, today, rep, login, RV.portal(port, secret, login), path)
-    print(f"  sent to the chat, {filed} fix request(s) filed")
+    try:
+        # On a quiet night too: that is when a request goes stale.
+        got = RV.deliver(day, today, rep, login, post, path, N.load(_db(state), login),
+                         eps, _translator(lang), quiet=args.send_quiet)
+    except (OSError, ValueError) as exc:
+        print(f"  not filed: {exc}", file=sys.stderr)
+        return 1
+    print(f"  {got['new']} new cause(s), {got['again']} seen before, {got['stale']} closed as stale; "
+          + ("sent to the chat" if got["sent"] else
+             f"nothing to send (shown after {N.SHOW_NIGHTS} nights, or at once if severe)"))
+    return 0
+
+
+def _db(state: Path) -> Path:
+    return state / "home-core" / "data" / "improve.db"
+
+
+def _portal(cfg: dict, login: str):
+    """The portal, as *login*; None when it cannot be reached as anybody."""
+    import deploy  # noqa: PLC0415
+    secret = _env_value(Path(deploy.SECRETS), "PROXY_SHARED_SECRET")
+    port = int(((cfg.get("services") or {}).get("home-core") or {}).get("port") or 0)
+    return RV.portal(port, secret, login) if secret and port else None
+
+
+def _translator(lang: str):
+    sys.path.insert(0, str(W.ROOT / "i18n"))
+    from i18n import Translator  # noqa: PLC0415
+    return Translator(W.ROOT / "i18n", default=lang)
+
+
+def group(rows: list[dict], day: str, t, post=None) -> str:
+    """The plan for putting the open nightly requests with one cause together,
+    by the nightly review's own rules, and closing the stale ones as of *day*.
+    Carried out with *post*, and not otherwise."""
+    sets, stale = N.group(rows), N.expire(rows, day)
+    lines = []
+    for kept, others in sets:
+        lines.append(f"#{kept['id']} takes {', '.join('#' + str(r['id']) for r in others)}"
+                     f"  ({kept['cause'] or 'same words'}; {len(N.nights(kept))} nights)")
+        lines += [f"      {r['title'][:100]}" for r in (kept, *others)]
+    lines += [f"#{r['id']} closes as stale, last seen {N.nights(r)[-1]}  {r['title'][:80]}" for r in stale]
+    left = [r for r in rows if r["nightly"] and r["status"] == "open" and not r["conv"]]
+    lines.append(f"{sum(len(o) for _, o in sets)} joined to another, {len(stale)} stale, {len(left)} left open; "
+                 f"of all, the person is shown {len(N.ranked(rows))}:")
+    lines += [f"  #{r['id']}  {len(N.nights(r))} night(s)  {r['title'][:90]}" for r in N.ranked(rows)]
+    if post is None:
+        return "\n".join(lines + ["nothing changed: this is the plan (--apply carries it out)"])
+    got = post("/improve/api/nightly", N.changes(rows, t))
+    if not got.get("ok"):
+        raise ValueError(f"the portal did not store it: {got.get('error') or got}")
+    return "\n".join(lines + ["done"])
+
+
+def cmd_group(args) -> int:
+    if args.db and args.apply:
+        print("improve: --db is for looking at a copy; --apply goes to the portal's own database", file=sys.stderr)
+        return 2
+    cfg = live_config()
+    login = args.login or RV.recipient(cfg)
+    if not login:
+        print("improve: whose? assistant.improve.review.to names nobody; pass --login", file=sys.stderr)
+        return 2
+    tz = ZoneInfo((cfg.get("site") or {}).get("timezone") or "UTC")
+    day = (datetime.now(tz).date() - timedelta(days=1)).isoformat()
+    lang = str((cfg.get("locale") or {}).get("default") or "en")
+    rows = N.load(Path(args.db) if args.db else _db(_state(cfg)), login)
+    post = None
+    if args.apply:
+        post = _portal(cfg, login)
+        if post is None:
+            print("improve: no portal port or proxy secret to change it with", file=sys.stderr)
+            return 1
+    try:
+        print(group(rows, day, _translator(lang), post))
+    except (OSError, ValueError) as exc:
+        print(f"improve: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -305,8 +378,14 @@ def cmd_start(args) -> int:
 
 def cmd_commit(args) -> int:
     cfg = live_config()
-    return _work(lambda: W.commit(improve_dir(cfg), RP.discover(cfg), args.id, args.repo,
-                                  args.message, cfg))
+    d, repos = improve_dir(cfg), RP.discover(cfg)
+
+    def run() -> str:
+        out = W.commit(d, repos, args.id, args.repo, args.message, cfg)
+        said = S.asked_ahead(d, repos, args.id, args.repo, _state(cfg))
+        return out + (f"\nThe person already asked to {' and '.join(said)} this commit: do it now, "
+                      "without asking again." if said else "")
+    return _work(run)
 
 
 def requests(state: Path, login: str | None = None, limit: int = 20) -> list[dict]:
@@ -467,6 +546,11 @@ def cmd_bench(args) -> int:
     for role, t in rec["table"].items():
         mark = "  worse" if role in rec["worse"] else ""
         print(f"  {role:<12} before {t['before']}/{t['total']}  after {t['after']}/{t['total']}{mark}")
+    if not rec["ran"]:
+        print(f"the benchmark did not run: {rec['why']}")
+        print("that is not a pass -- improve commit will refuse this change. Say so to the person: "
+              "what to fix is the benchmark or the model, not this change")
+        return 1
     fails = sorted(set(sum((r["failing"] for r in rec["runs"]["after"]), [])))
     if fails:
         print("  failing after: " + ", ".join(fails))
@@ -545,6 +629,11 @@ def main(argv: list[str] | None = None) -> int:
     cl.add_argument("--as", dest="as_", required=True, choices=CLOSED_AS)
     cl.add_argument("-m", "--message", required=True, help="why, in a sentence the person reads")
     cl.set_defaults(func=cmd_close)
+    gr = sub.add_parser("group", help="put the open nightly requests with one cause together")
+    gr.add_argument("--apply", action="store_true", help="do it (default: show the plan)")
+    gr.add_argument("--login", help="whose (default: who reads the nightly review)")
+    gr.add_argument("--db", help="plan for a copy of improve.db instead")
+    gr.set_defaults(func=cmd_group)
     ms = sub.add_parser("measure", help="numbers from usage.db")
     ms.add_argument("what", choices=sorted(M.KINDS))
     ms.add_argument("--days", type=int, default=7)

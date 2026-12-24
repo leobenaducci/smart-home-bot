@@ -7,9 +7,9 @@ Two ways a task sits forever, and neither is a decision:
 - a completed one waits in `review` for a parent to look at it, and while
   nobody does, the kid did the chore and is still waiting for points. After
   two days it approves itself.
-- a `pending` one days past its due date is not going to be done — reminders
-  stopped at the end of its day — and just accumulates as a small reproach.
-  After two days it closes itself as `excused`.
+- a `pending` one whose time is up waits for its person's answer. It used to
+  close itself after two days and take points; it does neither now
+  (test_tasks_waiting.py has the whole of it).
 
 The dangerous half is the first: it **grants points**, and a sweep that runs
 every five minutes must never grant them twice. The ledger's partial unique
@@ -40,6 +40,9 @@ dst = os.path.join(tmp, "local")
 shutil.copytree(SRC, dst, ignore=shutil.ignore_patterns(
     "__pycache__", "backup_data", "history", "certs"))
 os.makedirs(os.path.join(dst, "backup_data"), exist_ok=True)
+_repo_i18n = os.path.join(SRC, "..", "..", "..", "i18n")
+if not os.path.isdir(os.path.join(dst, "i18n")) and os.path.isdir(_repo_i18n):
+    shutil.copytree(_repo_i18n, os.path.join(dst, "i18n"))
 os.chdir(dst)
 os.environ.update(SECRET_KEY="t" * 32, PROXY_SHARED_SECRET="p" * 32,
                   DEBUG_API_KEY="d" * 32,
@@ -144,7 +147,7 @@ check("and it is marked as the system's doing, not a parent's",
       task(stale)[1] == 'sistema', task(stale))
 check("the points are granted", balance(USER4) == 15, balance(USER4))
 check("and the kid is told, because they earned them",
-      any(u == USER4 and 'approved' in m.lower() for u, m in pushed), pushed)
+      any(u == USER4 and '+15 ⭐' in m for u, m in pushed), pushed)
 
 before = len(pushed)
 sweep()
@@ -176,17 +179,9 @@ edge_due = add(USER4, 'de hace dos días', due=TODAY - timedelta(days=2))
 sweep()
 check("today's task is untouched", task(today_task)[0] == 'pending', task(today_task))
 check("yesterday's is untouched", task(yesterday)[0] == 'pending', task(yesterday))
-check("two days late closes itself", task(edge_due)[0] == 'excused', task(edge_due))
-check("three days late too", task(old)[0] == 'excused', task(old))
-check("with a note that says the system did it, not the kid",
-      'itself' in task(old)[2], task(old))
-# Was `== 15` until 2026-08-19: a task nobody did used to be worth exactly
-# nothing, which made ignoring a chore and explaining yourself identical
-# outcomes. It now costs half its points. Two of the four above closed as
-# excused (`de hace tres días` and `de hace dos días`), 10 points each, so 10
-# was charged. The rules themselves live in test_task_penalty.py; this line
-# only keeps this file honest about the balance it is asserting on.
-check("a task nobody did now costs half its points", balance(USER4) == 5, balance(USER4))
+check("two days late is not closed", task(edge_due) == ('pending', None, ''), task(edge_due))
+check("three days late neither", task(old) == ('pending', None, ''), task(old))
+check("and nobody lost a point", balance(USER4) == 15, balance(USER4))
 
 print("\nan excused task is not re-excused, and never grants points")
 kid_excused = add(USER3, 'me enfermé', status='excused', excuse_note='estaba enferma')
@@ -247,12 +242,13 @@ check("Sunday morning it goes to both adults",
 check("and to nobody else", len(alfred) == 2, alfred)
 
 sent = alfred[0][1]
-check("it names the week it covers", 'Resumen de la semana' in sent, sent[:80])
+check("it names the week it covers", 'Tareas del ' in sent, sent[:80])
 check("it tells the model not to touch the numbers",
       'do not change any number' in sent, sent[:200])
 check("it counts what was approved without anybody looking",
       'aprobadas solas' in sent, sent)
-check("and what simply ran out of time", 'vencidas' in sent, sent)
+check("what ran out of time under the old rule", 'vencidas' in sent, sent)
+check("and what still waits for an answer", '3 sin confirmar' in sent, sent)
 
 before = len(alfred)
 weekly(sun_am)

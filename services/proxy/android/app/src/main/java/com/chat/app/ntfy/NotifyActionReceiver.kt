@@ -1,5 +1,6 @@
 package com.chat.app.ntfy
 
+import com.chat.app.R
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -54,6 +55,9 @@ class NotifyActionReceiver : BroadcastReceiver() {
         const val EXTRA_TEXT = "text"
         const val EXTRA_CLICK = "click"
         const val EXTRA_ACTIONS = "actions"
+        // Set on a button that was pressed and may have arrived: HomeCore does
+        // each id once (`_sent_once`), so pressing again is safe.
+        const val EXTRA_CLIENT_ID = "client_id"
         private const val TAG = "AlfredNotifyAction"
         private val http = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
 
@@ -98,6 +102,7 @@ class NotifyActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val notifId = intent.getIntExtra(EXTRA_NOTIF_ID, 0)
+        com.chat.app.ring.LoudAlert.stop(context.applicationContext, "push:$notifId")
         val label = intent.getStringExtra(EXTRA_LABEL).orEmpty()
         val original = Original(
             intent.getStringExtra(EXTRA_TITLE).orEmpty(),
@@ -109,8 +114,8 @@ class NotifyActionReceiver : BroadcastReceiver() {
         val url = actionUrl(raw)
         if (url == null) {
             AppLog.report(context, TAG, "action REFUSED, url not allowed: $raw")
-            restore(context, notifId, original, "⚠️ Esta opción no se pudo enviar (destino no permitido)")
-            toast(context, "No se pudo registrar. Toca de nuevo.")
+            restore(context, notifId, original, context.getString(R.string.action_refused))
+            toast(context, context.getString(R.string.action_failed))
             return
         }
         // Acknowledge the press NOW. Everything below can take up to the call
@@ -130,10 +135,13 @@ class NotifyActionReceiver : BroadcastReceiver() {
             } catch (e: Exception) { body }
         }
         val clear = intent.getBooleanExtra(EXTRA_CLEAR, true)
+        val clientId = intent.getStringExtra(EXTRA_CLIENT_ID).orEmpty()
+            .ifBlank { "n-" + java.util.UUID.randomUUID().toString() }
         val pending = goAsync() // keep the receiver alive across the async call
         Thread {
             var ok = false
             var detail = ""
+            var refusal = ""   // the house's own words, when it said no
             try {
                 val cookie = CookieManager.getInstance().getCookie(url)
                 if (cookie.isNullOrBlank()) detail = "no session cookie"
@@ -141,9 +149,13 @@ class NotifyActionReceiver : BroadcastReceiver() {
                               else body.toRequestBody("application/json".toMediaType())
                 val builder = Request.Builder().url(url).method(method, reqBody)
                 if (!cookie.isNullOrBlank()) builder.header("Cookie", cookie)
+                builder.header("X-Client-Id", clientId)
                 http.newCall(builder.build()).execute().use { resp ->
                     ok = resp.isSuccessful
                     if (!ok) detail = "HTTP ${resp.code}"
+                    if (resp.code == 400 || resp.code == 404 || resp.code == 409) refusal = runCatching {
+                        org.json.JSONObject(resp.body?.string().orEmpty()).optString("error")
+                    }.getOrDefault("")
                 }
             } catch (e: Exception) {
                 detail = e.javaClass.simpleName + ": " + (e.message ?: "")
@@ -162,11 +174,15 @@ class NotifyActionReceiver : BroadcastReceiver() {
                 } else if (ok) {
                     // Took it, but this action asked to stay put (clear:false).
                     // It must not be left sitting on "Enviando…" forever.
-                    restore(context, notifId, original, if (label.isBlank()) "✓ Enviado" else "✓ $label")
+                    restore(context, notifId, original, if (label.isBlank()) "✓ " + context.getString(R.string.sent_plain) else "✓ $label")
                 } else {
                     // Give the buttons back with the reason attached, so the
                     // press is visibly undone and can simply be repeated.
-                    restore(context, notifId, original, "⚠️ No se pudo enviar ($detail). Toca de nuevo.")
+                    // What was typed comes back too, inside a button that sends it.
+                    val again = original.copy(actionsJson =
+                        retryActions(context, original.actionsJson, raw, label, body, !reply.isNullOrBlank(), clientId))
+                    restore(context, notifId, again,
+                        if (refusal.isBlank()) context.getString(R.string.action_not_sent) else "⚠️ $refusal")
                 }
                 // The URL goes in the line on purpose. A session cookie is
                 // scoped to a host, so an action pointing at a different origin
@@ -175,7 +191,7 @@ class NotifyActionReceiver : BroadcastReceiver() {
                 if (!ok) {
                     AppLog.report(context, TAG,
                         "action FAILED ($detail) url=$url body=$body — buttons put back")
-                    toast(context, "No se pudo registrar. Toca de nuevo.")
+                    toast(context, context.getString(R.string.action_failed))
                 } else {
                     AppLog.report(context, TAG, "action ok, notification cleared: url=$url body=$body")
                 }
@@ -192,12 +208,34 @@ class NotifyActionReceiver : BroadcastReceiver() {
         val actionsJson: String?,
     )
 
+    /**
+     * The buttons for another try. The one that was pressed keeps the id it was
+     * sent under; a typed answer also gets a button that carries the text, first,
+     * because the box the system draws comes back empty.
+     */
+    private fun retryActions(context: Context, actionsJson: String?, url: String?, label: String,
+                             body: String, typed: Boolean, clientId: String): String? = try {
+        val old = org.json.JSONArray(actionsJson.orEmpty())
+        val out = org.json.JSONArray()
+        for (i in 0 until old.length()) {
+            val a = org.json.JSONObject(old.getJSONObject(i).toString())
+            val pressed = a.optString("url") == url && a.optString("label").ifBlank { "OK" } == label
+            if (pressed && typed) out.put(org.json.JSONObject(a.toString()).put("reply", false)
+                .put("label", context.getString(R.string.try_again)).put("body", body).put("client_id", clientId))
+            else if (pressed) a.put("client_id", clientId)
+            out.put(a)
+        }
+        // Three buttons are drawn; the one that sends what was typed is among them.
+        val first = (0 until out.length()).map { out.getJSONObject(it) }.sortedBy { !it.has("client_id") }
+        if (typed) org.json.JSONArray(first).toString() else out.toString()
+    } catch (e: Exception) { actionsJson }
+
     /** In-flight state: the answer being sent, buttons withdrawn. */
     private fun sending(context: Context, notifId: Int, o: Original, label: String) {
         if (notifId == 0 || (o.text.isBlank() && o.title.isBlank())) return
         AlertNotification.post(
             context, notifId, o.title, o.text, o.click, o.actionsJson,
-            statusLine = if (label.isBlank()) "⏳ Enviando…" else "⏳ Enviando «$label»…",
+            statusLine = if (label.isBlank()) "⏳ " + context.getString(R.string.sending) else "⏳ " + context.getString(R.string.sending_what, label),
             withActions = false,
         )
     }

@@ -25,7 +25,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="{{ csrf_token }}">
-  <title>{% block title %}Ajustes{% endblock %} — Mi Casa</title>
+  <title>{% block title %}{{ t('nav.settings_title') }}{% endblock %} — {{ site_name }}</title>
   <link rel="stylesheet" href="/static/vendor/fonts/la-casa.css">
   <style>
     :root {
@@ -92,11 +92,11 @@
     table { width:100%; border-collapse:collapse; font-size:.85rem; margin-top:.6rem; }
     th, td { text-align:left; padding:.45rem .5rem; border-bottom:1px solid var(--line);
              vertical-align:top; }
-    th { font-size:.72rem; text-transform:uppercase; letter-spacing:.04em;
+    th { font-size:.75rem; text-transform:uppercase; letter-spacing:.04em;
          color:var(--ink-soft); font-weight:600; }
     td.mono, .mono { font-family:var(--mono); font-size:.8rem; }
 
-    .tag { display:inline-block; font-size:.72rem; padding:.15rem .45rem;
+    .tag { display:inline-block; font-size:.75rem; padding:.15rem .45rem;
            border-radius:var(--r-pill); background:var(--honey-lt); color:var(--honey-ink); }
     .empty { color:var(--ink-soft); font-size:.85rem; padding:.6rem 0; }
 
@@ -125,7 +125,7 @@
     /* Sections, for a form long enough to be a list to get through. */
     .group { border-top:1px solid var(--line); padding-top:.75rem; margin-top:1rem; }
     .group:first-of-type { border-top:0; padding-top:0; margin-top:0; }
-    .group > h3 { font-size:.72rem; text-transform:uppercase; letter-spacing:.04em;
+    .group > h3 { font-size:.75rem; text-transform:uppercase; letter-spacing:.04em;
                   color:var(--ink-soft); font-weight:600; margin-bottom:.15rem; }
     .group > p.note { font-size:.78rem; color:var(--ink-soft); margin-bottom:.7rem; }
     .group > div + div, .group > .brief { margin-top:.7rem; }
@@ -146,9 +146,9 @@
     @media (max-width:1000px) { .split { grid-template-columns:1fr; } }
     .rail { position:sticky; top:1.2rem; }
     .rail > h2 { display:flex; align-items:baseline; gap:.5rem; }
-    .rail .what { font-family:var(--mono); font-size:.7rem; color:var(--ink-soft);
+    .rail .what { font-family:var(--mono); font-size:.75rem; color:var(--ink-soft);
                   font-weight:400; letter-spacing:.02em; }
-    .rail pre { font-family:var(--mono); font-size:.72rem; line-height:1.5;
+    .rail pre { font-family:var(--mono); font-size:.75rem; line-height:1.5;
                 white-space:pre-wrap; word-break:break-word; color:var(--ink);
                 background:var(--plaster); border-radius:var(--r-sm);
                 padding:.7rem .8rem; max-height:68vh; overflow:auto; }
@@ -166,7 +166,7 @@
     .group .meta { font-size:.8rem; color:var(--ink-soft); flex:1; }
     .group .body { padding:0 .9rem .9rem; border-top:1px solid var(--line); }
     .block { margin-top:.9rem; padding-top:.75rem; border-top:1px solid var(--line); }
-    .block h4 { font-size:.72rem; text-transform:uppercase; letter-spacing:.04em;
+    .block h4 { font-size:.75rem; text-transform:uppercase; letter-spacing:.04em;
                 color:var(--ink-soft); font-weight:600; margin-bottom:.5rem; }
 
     :focus-visible { outline:2px solid var(--honey); outline-offset:2px;
@@ -174,17 +174,18 @@
     @media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important; } }
     {% block styles %}{% endblock %}
   </style>
+  {% include '_readable.html' %}
   <link rel="stylesheet" href="/theme.css">
 </head>
 <body>
   <header>
     <span>{% block icon %}⚙️{% endblock %}</span>
     <h1>{% block heading %}{{ self.title() }}{% endblock %}</h1>
-    <a href="/">{{ user_name }} &#x2192; Volver</a>
+    <a href="/">{{ user_name }} &#x2192; {{ t('common.back') }}</a>
   </header>
 
   <main>
-    <a href="/" class="back-link">&#8592; Panel principal</a>
+    <a href="/" class="back-link">&#8592; {{ t('files.to_home') }}</a>
     {% block body %}
     <div class="split">
       <div>{% block content %}{% endblock %}</div>
@@ -193,6 +194,7 @@
     {% endblock %}
   </main>
 
+  {% include '_say_error.html' %}
   <script>
     /* The three things every one of these pages needs and none of them should
        own: who we are to the CSRF gate, how a request is made, and how a
@@ -208,7 +210,7 @@
       el.style.background = isError ? 'var(--clay-deep)' : 'var(--toast-bg)';
       el.style.color = isError ? 'var(--toast-bad-fg)' : 'var(--toast-fg)';
       document.body.appendChild(el);
-      setTimeout(() => el.remove(), 3000);
+      setTimeout(() => el.remove(), 4500);
     }
 
     /* The CSRF header is added here and not at each call site. A header every
@@ -225,7 +227,7 @@
       if (method !== 'GET') headers['X-CSRF-Token'] = CSRF;
       const r = await fetch(path, { credentials: 'same-origin', ...opts, headers });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(data.error || `Error ${r.status}`);
+      if (!r.ok) throw httpError(r, data);
       return data;
     }
 

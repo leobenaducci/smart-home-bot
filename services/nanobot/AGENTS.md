@@ -417,10 +417,9 @@ one — and it did: this table still named the gateway that had been replaced.
 
 **No provider is privileged.** A role names one with a prefix — `ollama:`,
 `together:`, `openrouter:`, `openai:`, `openai-compatible:`, or bare for
-OpenCode Zen — and several can be live at once. The fallback is the one
-constraint: the swap replaces `kw["model"]` inside the provider instance that
-failed, on the same key and base URL, so it has to run where the roles run.
-`check_fallback_model` enforces exactly that.
+OpenCode Zen — and several can be live at once. The rescues too: each entry of
+`modelFallback` is a `{model, provider}` pair with a client of its own. A bare
+name there means the *default* provider, so the deployer never writes one.
 
 The roles are the configuration. Which model answers a given turn is decided at
 the top of `AgentLoop._run_agent_loop` — vision first, and it wins outright
@@ -476,6 +475,12 @@ is asleep for the minutes that matter — the notification session alone starts 
 turn every few minutes, so a real turn finds an outage long before a probe
 would, and the probe costs a request whether or not anything is wrong.
 
+A window can also close a whole gateway, under `*credit` (the account is out of
+credit, 15 minutes) or `*down` (the connection was refused, 2 minutes) where a
+model's name would be: `account_failure` in `household/outages.py` says which
+answers count. These need no rescue as evidence, and the first good answer from
+the account ends them.
+
 The heartbeat is staggered per instance (`HeartbeatService._stagger_s`). Five
 instances started by one `docker compose up` and then sleeping a fixed 30
 minutes are phase-locked forever: measured 2026-08-24, all five fired at
@@ -522,24 +527,26 @@ Still phase-locked and not fixed here: dream's next run is recomputed as
 consolidation for the same instant and every deploy re-arms it.
 
 `modelFallback` is tried when the model a turn asked for keeps erroring, after
-the retry ladder in `providers/base.py` has run — see `_try_fallback_model`. It
-exists because on 2026-08-23 `gpt-5.6-luna` returned a hard 500 on every call at
+a short retry — `retries` in `household/outages.py`: two for the model asked
+for, one for a rescue with another behind it, none after a timeout; only the
+last candidate gets the whole ladder in `providers/base.py`. It exists because on 2026-08-23 `gpt-5.6-luna` returned a hard 500 on every call at
 the gateway while other models answered on the same key, and since luna is also
 the house instance's voice model and three `modelProfiles`, one vendor-side
-outage took every Alfred in the house down at once. The swap happens inside a
-single provider instance, on the same key and base URL, so the fallback has to
-be a model that provider already routes — which is why there is no
-`providerFallback`. Routes on a different provider are not offered one at all:
-`_outage_fallback_for` decides that from the routing, which is how the vision
-provider (Ollama, different modality, different host) ends up without one.
+outage took every Alfred in the house down at once. Every hosted role takes the
+chain, whatever its provider (`household/routing.py`); vision, the private chat
+and notifications on a local model never do.
 
-**The swap is sticky for an hour** (`_MODEL_OUTAGE_COOLDOWN_S`). A vendor-side
+`household/provider_status.py` reports what the chain sees of the hosted
+providers to HomeCore, which tells the admins (docs/architecture.md, "The rescue
+ladder").
+
+**The swap is sticky for an hour** (`MODEL_OUTAGE_COOLDOWN_S`; five minutes
+after a timeout, or as long as the provider's own `retry-after` said). A vendor-side
 outage lasts hours, not one turn, so once the fallback has been seen to answer
 in the main model's place, calls for that model go straight to the fallback
 until the window expires. Without it the whole ladder is re-paid on every LLM
-call — and an agent turn makes one call per tool round trip, so the deployed
-`persistent` mode costs ten dead requests and ~31s of waiting *per call*, for
-every turn, for the whole outage. The window is only opened when the fallback
+call — and an agent turn makes one call per tool round trip. (`persistent` mode
+used to walk the whole chain ten times; it is three walks now.) The window is only opened when the fallback
 actually returned something: a gateway-wide outage teaches nothing about which
 model is broken, and pinning the house to a second dead model is worse than not
 pinning it. It closes by expiry alone, so the house comes back on its own with
@@ -727,6 +734,19 @@ anyway. The message itself is fenced in `<mensaje>` and called data, the same
 shape as HomeCore's `_ASK_FAMILY_FRAME`. Only third parties are framed: telling
 the owner he is a stranger on his own account would be absurd, and `whatsapp-own:`
 turns are passed through untouched.
+
+**He is given the conversation** (`_context`): the last messages of that chat,
+his own included, for the owner's turn and for somebody else's. Everything in it
+was already seen by whoever is in the chat.
+
+**A stranger's turn has nothing to give away.** Its prompt is built without the
+owner's memory, profile and family (`TURN_STRANGER`), and its only tool is the
+skill runner, hidden and held to the allowlist (`_stranger_tools`): until
+2026-12-24 files, the shell, messages and schedules were all offered to it.
+
+**`owner_asked` belongs to a turn, not to a chat** (`_answers_owner`, from the
+`wa_owner` its metadata carries). It used to be the chat for fifteen minutes, and
+a scheduled job and an unapproved answer to somebody else went out through it.
 
 That allowlist is the line, not the sender list. `allowFrom` was briefly treated
 as the protection and it is the wrong instrument: it gates whether a message

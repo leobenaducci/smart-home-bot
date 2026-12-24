@@ -72,7 +72,7 @@ class FamilyActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        title = "Familia Chat"
+        title = getString(R.string.family_chat)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(plaster) }
 
         status = TextView(this).apply {
@@ -85,7 +85,7 @@ class FamilyActivity : Activity() {
             setBackgroundColor(wall)
             setPadding(dp(18), dp(14), dp(18), dp(14))
             addView(TextView(context).apply {
-                text = "Familia Chat"; textSize = 21f; setTextColor(plaster)
+                text = getString(R.string.family_chat); textSize = 21f; setTextColor(plaster)
                 setTypeface(typeface, Typeface.BOLD)
             })
             addView(status)
@@ -116,7 +116,7 @@ class FamilyActivity : Activity() {
             setOnClickListener { urgent = !urgent; paintUrgent() }
         }
         input = EditText(this).apply {
-            hint = "Escribile a la familia…"
+            hint = getString(R.string.family_hint)
             textSize = 16f; setTextColor(ink); setHintTextColor(muted)
             minLines = 1; maxLines = 5
             background = round(Color.WHITE, 22, line)
@@ -124,7 +124,7 @@ class FamilyActivity : Activity() {
         }
         val send = TextView(this).apply {
             text = "➤"; textSize = 20f; gravity = Gravity.CENTER; setTextColor(plaster)
-            contentDescription = "Enviar"
+            contentDescription = getString(R.string.send)
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(wall) }
             setOnClickListener { send() }
         }
@@ -148,7 +148,7 @@ class FamilyActivity : Activity() {
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(TextView(context).apply {
                 text = "✕"; textSize = 16f; setTextColor(muted); gravity = Gravity.CENTER
-                contentDescription = "Cancelar la respuesta"
+                contentDescription = getString(R.string.reply_cancel)
                 setPadding(dp(10), dp(4), dp(10), dp(4))
                 setOnClickListener { setReply(null) }
             })
@@ -204,7 +204,7 @@ class FamilyActivity : Activity() {
 
     private fun paintUrgent() {
         // Off, it is an outline; on, it is the red the alert rings with.
-        urgentToggle.text = if (urgent) "‼ Urgente · va a sonar" else "‼ Marcar urgente"
+        urgentToggle.text = if (urgent) getString(R.string.urgent_on) else getString(R.string.urgent_off)
         urgentToggle.setTextColor(if (urgent) Color.WHITE else red)
         urgentToggle.background = if (urgent) round(red, 16) else round(Color.TRANSPARENT, 16, red)
     }
@@ -215,7 +215,7 @@ class FamilyActivity : Activity() {
         if (pick == null) {
             chips.removeAllViews()
             log.removeAllViews()
-            status.text = "No hay directorio familiar en esta app todavía."
+            status.text = getString(R.string.no_directory)
             return
         }
         open(pick)
@@ -255,7 +255,7 @@ class FamilyActivity : Activity() {
         val msgs = FamilyStore.list(this, t)
         if (msgs.isEmpty()) {
             log.addView(TextView(this).apply {
-                text = "Sin mensajes en este teléfono todavía."
+                text = getString(R.string.no_messages)
                 textSize = 14f; setTextColor(muted); gravity = Gravity.CENTER
                 setPadding(0, dp(56), 0, 0)
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -272,7 +272,7 @@ class FamilyActivity : Activity() {
             if (k != lastDay) {
                 lastDay = k
                 log.addView(TextView(this).apply {
-                    text = if (k == today) "Hoy" else dayName.format(d)
+                    text = if (k == today) getString(R.string.today_cap) else dayName.format(d)
                     textSize = 12f; setTextColor(muted)
                     background = round(line, 10)
                     setPadding(dp(10), dp(3), dp(10), dp(3))
@@ -335,11 +335,13 @@ class FamilyActivity : Activity() {
             setTextIsSelectable(true)
         })
         box.addView(TextView(this).apply {
-            text = time + (if (m.via == "sms") " · SMS" else "")
+            text = time + (if (m.via == "sms") " · SMS"
+                else if (m.via == "wait" && FamilyStore.waiting(applicationContext, m.key)) " · " + getString(R.string.waiting_connection)
+                else "")
             textSize = 11f; setTextColor(fg); alpha = 0.6f
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.END; topMargin = dp(2) })
-        val who = if (m.mine) "Vos" else m.fromName
+        val who = if (m.mine) getString(R.string.you) else m.fromName
         return SwipeRow(this) { setReply(who to m.text.replace(Regex("\\s+"), " ").trim().take(140)) }.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = if (m.mine) Gravity.END else Gravity.START
@@ -405,8 +407,8 @@ class FamilyActivity : Activity() {
     }
 
     private fun paintSmsStatus() {
-        status.text = if (FamilySms.canSend(this)) "Con datos por Alfred · sin datos por SMS"
-        else "Con datos por Alfred · SMS apagado (tocá para activarlo)"
+        status.text = if (FamilySms.canSend(this)) getString(R.string.sms_on, getString(R.string.assistant_name))
+        else getString(R.string.sms_off, getString(R.string.assistant_name))
     }
 
     /** SMS is optional. Asked here, when someone wants it, not at startup:
@@ -424,8 +426,7 @@ class FamilyActivity : Activity() {
         if (FamilySms.canSend(this)) return
         if (permissions.none { shouldShowRequestPermissionRationale(it) }) {
             android.widget.Toast.makeText(this,
-                "El teléfono bloqueó el SMS para esta app. En Ajustes: ⋮ (arriba a la derecha) → " +
-                    "\"Permitir ajustes restringidos\", y después Permisos → SMS.",
+                getString(R.string.sms_blocked),
                 android.widget.Toast.LENGTH_LONG).show()
             runCatching {
                 startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -450,7 +451,7 @@ class FamilyActivity : Activity() {
         urgent = false
         paintUrgent()
         setReply(null)
-        status.text = "Enviando…"
+        status.text = getString(R.string.sending)
         val app = applicationContext
         Thread {
             val dir = FamilyDirectory.get(app)
@@ -462,27 +463,39 @@ class FamilyActivity : Activity() {
                         if (replyText.isNotBlank()) put("reply", JSONObject()
                             .put("name", replyName).put("text", replyText))
                     }) != null
-            var note = "Enviado."
+            var note = getString(R.string.sent)
+            var via = if (online) "app" else "wait"
+            // Somebody with no login is only reached by SMS: nothing would ever
+            // send it later, so it goes back where it was typed.
+            val giveBack = {
+                main.post {
+                    if (input.text.isBlank()) input.setText(text)
+                    paintSmsStatus()
+                }
+            }
             if (!online && !FamilySms.canSend(app)) {
+                if (t.startsWith("p:")) { giveBack(); return@Thread }
                 // SMS is optional: it stays in the outbox and reaches the
                 // portal, under the same client id, once there is data again.
                 FamilyStore.queue(app, cid, t, text, isUrgent, replyName, replyText)
-                note = "Sin conexión y sin SMS: se envía cuando vuelva la conexión."
+                note = getString(R.string.sent_later)
             } else if (!online) {
                 // No portal: every recipient with a number gets it from this SIM now.
-                val body = FamilySms.format(FamilyDirectory.threadName(app, t), me?.name ?: "Familia",
+                val body = FamilySms.format(FamilyDirectory.threadName(app, t), me?.name ?: getString(R.string.family),
                     FamilySms.withQuote(text, replyName, replyText), isUrgent, cid)
                 val rcpts = FamilyDirectory.recipients(app, if (t.startsWith("p:") && dir.me != null)
                     FamilyDirectory.dm(dir.me, t.removePrefix("p:")) else t)
                     .ifEmpty { listOfNotNull(FamilyDirectory.person(app, t.removePrefix("p:"))) }
                 val sent = rcpts.count { FamilySms.send(app, it.phone, body) }
                 val noNumber = rcpts.count { it.phone.isBlank() }
-                FamilyStore.queue(app, cid, t, text, isUrgent, replyName, replyText)
-                note = "Sin conexión: enviado por SMS a $sent" +
-                    (if (noNumber > 0) " ($noNumber sin número)" else "") + "."
+                if (sent > 0) via = "sms"
+                else if (t.startsWith("p:")) { giveBack(); return@Thread }
+                FamilyStore.queue(app, cid, t, text, isUrgent, replyName, replyText, smsSent = sent > 0)
+                note = if (noNumber > 0) getString(R.string.sent_sms_some, sent, noNumber)
+                    else getString(R.string.sent_sms, sent)
             }
-            FamilyStore.add(app, FamilyStore.Msg(cid, t, me?.name ?: "Yo", text, isUrgent,
-                System.currentTimeMillis() / 1000, mine = true, via = if (online) "app" else "sms",
+            FamilyStore.add(app, FamilyStore.Msg(cid, t, me?.name ?: getString(R.string.me), text, isUrgent,
+                System.currentTimeMillis() / 1000, mine = true, via = via,
                 replyName = replyName, replyText = replyText))
             main.post { status.text = note; render() }
         }.start()

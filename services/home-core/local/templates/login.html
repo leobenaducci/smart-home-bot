@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Sign in — Home</title>
+  <title>{{ t('login.enter') }} — {{ site_name }}</title>
   <!-- The house faces, served by this app. See
        HomeCore/tools/fetch-fonts.sh for where they come from and why they
        are not fetched from the internet. -->
@@ -63,18 +63,18 @@
       box-shadow: inset 0 1px 0 rgba(255,255,255,.06); margin-bottom: 22px;
     }
     .eyebrow {
-      font-size: .64rem; text-transform: uppercase; letter-spacing: .22em;
-      font-weight: 700; color: var(--olive);
+      font-size: .75rem; text-transform: uppercase; letter-spacing: .22em;
+      font-weight: 700; color: var(--olive-ink);
     }
     h1 { font-size: 1.65rem; font-weight: 800; letter-spacing: -.02em; margin-top: 6px; }
     .sub { font-size: .88rem; color: var(--ink-soft); margin: 6px 0 28px; }
     label {
-      display: block; font-size: .66rem; font-weight: 700; color: var(--olive);
+      display: block; font-size: .75rem; font-weight: 700; color: var(--olive-ink);
       text-transform: uppercase; letter-spacing: .12em; margin-bottom: 7px;
     }
     input[type=text], input[type=password] {
       display: block; width: 100%; padding: 12px 14px;
-      border: 1px solid var(--line); border-radius: 11px; background: #fff;
+      border: 1px solid var(--line); border-radius: 11px; background: var(--paper-2);
       font-size: 1rem; font-family: inherit; color: var(--ink);
       outline: none; transition: border-color .18s, box-shadow .18s; margin-bottom: 18px;
     }
@@ -89,16 +89,16 @@
     .remember input { width: 18px; height: 18px; accent-color: var(--honey); cursor: pointer; }
     .btn {
       width: 100%; padding: 13px; border: 1px solid #b67c25; border-radius: 12px;
-      background: var(--honey); color: #2A2007;
+      background: var(--honey); color: var(--on-honey);
       font-size: 1rem; font-weight: 700; font-family: inherit; cursor: pointer;
       letter-spacing: .01em; box-shadow: 0 4px 14px rgba(198,137,43,.3);
       transition: transform .12s, box-shadow .15s, background .15s;
     }
-    .btn:hover { background: #b97e26; box-shadow: 0 6px 20px rgba(198,137,43,.4); }
+    .btn:hover { filter: brightness(.94); box-shadow: 0 6px 20px rgba(198,137,43,.4); }
     .btn:active { transform: translateY(1px); }
     .error {
       background: rgba(172,75,54,.10); border: 1px solid rgba(172,75,54,.35);
-      color: var(--clay); border-radius: 10px; padding: 11px 14px;
+      color: var(--clay-ink); border-radius: 10px; padding: 11px 14px;
       font-size: .88rem; font-weight: 600; margin-top: 16px;
     }
     :focus-visible { outline: 2px solid var(--honey, #C6892B); outline-offset: 2px; }
@@ -134,6 +134,7 @@
   <!-- This member's colours, after the house style so it wins by
        order. Empty when nobody is logged in or nobody has a theme,
        which leaves The House exactly as it is. -->
+  {% include '_readable.html' %}
   <link rel="stylesheet" href="/theme.css">
   <script>
     /* Pick up a theme Alfred set while this page was open. See /theme/version. */
@@ -190,24 +191,24 @@
         <rect x="90" y="82" width="22" height="20" rx="3" fill="#7E8A61"/>
       </svg>
     </div>
-    <div class="eyebrow">The House</div>
-    <h1>Bienvenido</h1>
-    <p class="sub">Ingresa tus credenciales para entrar.</p>
+    <div class="eyebrow">{{ site_name }}</div>
+    <h1>{{ t('login.title') }}</h1>
+    <p class="sub">{{ t('login.sub') }}</p>
 
     <form method="POST" action="/login" novalidate>
-      <label for="username">Usuario</label>
+      <label for="username">{{ t('login.user') }}</label>
       <input id="username" name="username" type="text" autocomplete="username"
-             placeholder="your username" value="{{ request.form.get('username', '') }}" required autofocus>
+             placeholder="{{ t('login.user_ph') }}" value="{{ request.form.get('username', '') }}" required autofocus>
 
-      <label for="password">Password</label>
+      <label for="password">{{ t('login.password') }}</label>
       <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" required>
 
       <label class="remember" for="trust_device">
         <input id="trust_device" name="trust_device" type="checkbox" value="1" checked>
-        Trust this device (skip the password next time)
+        {{ t('login.trust') }}
       </label>
 
-      <button class="btn" type="submit">Ingresar</button>
+      <button class="btn" type="submit">{{ t('login.enter') }}</button>
 
       {% if error %}
         <div class="error">{{ error }}</div>

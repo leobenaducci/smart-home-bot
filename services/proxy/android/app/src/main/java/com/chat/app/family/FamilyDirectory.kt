@@ -1,5 +1,6 @@
 package com.chat.app.family
 
+import com.chat.app.R
 import android.content.Context
 import com.chat.app.AppLog
 import org.json.JSONArray
@@ -94,7 +95,7 @@ object FamilyDirectory {
         val d = get(ctx)
         if (thread.startsWith("g:")) {
             val g = d.groups.firstOrNull { it.thread == thread } ?: return thread
-            return when (g.id) { "family" -> "Familia"; "parents" -> "Padres"; else -> g.name }
+            return when (g.id) { "family" -> ctx.getString(R.string.family); "parents" -> ctx.getString(R.string.parents); else -> g.name }
         }
         val other = thread.removePrefix("dm:").split(":").firstOrNull { it != d.me } ?: return thread
         return d.people.firstOrNull { it.login == other }?.name ?: other

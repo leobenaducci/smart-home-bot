@@ -68,8 +68,8 @@ async def test_shadow_mode_records_but_runs_cheap(tmp_path):
         "cheap": LLMResponse(content="ok"),
     })
     RUNTIME.config = _config(mode="shadow")
-    await loop.process_direct("hola", session_key="email:tomi@example.org",
-                              channel="email", chat_id="tomi@example.org")
+    await loop.process_direct("hola", session_key="telegram:tomi",
+                              channel="telegram", chat_id="tomi")
     assert calls == ["tiny", "cheap"]
 
 

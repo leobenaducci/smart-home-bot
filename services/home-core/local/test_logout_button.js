@@ -1,7 +1,7 @@
 /* The logout control is browser-only: verified against the real markup and the
    real script, not a paraphrase of either. */
 const fs = require('fs'), path = require('path');
-const HTML = fs.readFileSync(path.join(__dirname, 'templates', 'chat.html'), 'utf8');
+const HTML = require('./chat_source.js').html();
 let fail = 0;
 const check = (l, c, d) => { console.log(`  ${c ? 'PASS' : 'FAIL'}  ${l}` + (c ? '' : `  <- ${d}`)); if (!c) fail++; };
 

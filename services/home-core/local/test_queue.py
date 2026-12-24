@@ -211,6 +211,7 @@ check("and it is the command that was queued",
       "pregunta dos" in json.dumps(sent[-1]["messages"], ensure_ascii=False))
 
 print("\nqueueing into an idle conversation just runs it")
+check("(the one before has ended)", wait_until(lambda: not running("teacher")))
 install([delta("al tiro")])
 q = queue("pregunta tres", space="teacher", conv=conv).get_json()
 check("it starts immediately", bool(q.get("started")), q)

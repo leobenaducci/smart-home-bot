@@ -702,7 +702,10 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
     # the profile or the chat_id says so; never escalated, never logged with
     # its text, its date or its login.
     private_turn = household_private.is_private(profile, _chat_id)
+    private_scope: dict[str, Any] = {}
     if private_turn:
+        # Before its key and chat_id become its own: which kind of turn this is.
+        private_scope = {"scope": household_private.chat_id_scope(_chat_id)}
         mixed = household_private.refusal(profile, _chat_id)
         if mixed:
             household_private.discard_media(media_paths)
@@ -976,6 +979,7 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                             on_progress=_on_progress,
                             powerful=powerful,
                             profile=profile,
+                            **private_scope,
                         ),
                         timeout=timeout_s,
                     )
@@ -1353,6 +1357,7 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                         chat_id=_chat_id,
                         powerful=powerful,
                         profile=profile,
+                        **private_scope,
                     ),
                     timeout=timeout_s,
                 )
@@ -1369,6 +1374,7 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                             chat_id=_chat_id,
                             powerful=powerful,
                             profile=profile,
+                            **private_scope,
                         ),
                         timeout=timeout_s,
                     )

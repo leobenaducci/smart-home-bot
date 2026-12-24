@@ -141,16 +141,23 @@ class HouseholdAgentLoop(AgentLoop):
             ctx.attributes["household_recent"] = (
                 context_extras.recent_history(getattr(self.context, "memory", None), ctx.session_key)
                 if ctx.kind is TurnKind.USER else "")
-            if private.PRIVATE_TURN.get() and ctx.kind is TurnKind.USER:
+            if private.in_private_chat() and ctx.kind is TurnKind.USER:
                 # Both memories: the ordinary one is in the system prompt as
-                # for any turn; the private one only ever reaches this one.
+                # for any turn; the private one only ever reaches this one --
+                # not the turns that read other people's messages, which are
+                # private too and write what goes back to them.
                 ctx.attributes["household_recent"] = "\n\n".join(
                     p for p in (private_memory.prompt_block(), ctx.attributes["household_recent"]) if p)
         standing_token = context_extras.TURN_STANDING.set(ctx.attributes.get(context_extras.STANDING_KEY, ""))
         recent_token = context_extras.TURN_RECENT.set(ctx.attributes.get("household_recent", ""))
+        stranger = _someone_elses_whatsapp(ctx.session_key)
+        if stranger:
+            ctx.tools = self._stranger_tools(ctx)
+        stranger_token = context_extras.TURN_STRANGER.set(stranger)
         try:
             await self._household_build_turn(ctx)
         finally:
+            context_extras.TURN_STRANGER.reset(stranger_token)
             context_extras.TURN_STANDING.reset(standing_token)
             context_extras.TURN_RECENT.reset(recent_token)
         limit = RUNTIME.config.agents.defaults.context_block_limit if RUNTIME.config is not None else None
@@ -190,6 +197,20 @@ class HouseholdAgentLoop(AgentLoop):
         said = ctx.msg.content if isinstance(ctx.msg.content, str) else ""
         ctx.msg.content = " ".join([*(image_placeholder_text(p) for p in images), said]).strip()
         ctx.msg.media = [m for m in media if m not in images]
+
+    def _stranger_tools(self, ctx: TurnContext) -> Any:
+        """What somebody else's WhatsApp message may use: the skill runner, which
+        holds them to the weather (skill_translation), and the eyes when they
+        sent a picture. Not files, a shell, messages or schedules: the skills'
+        allowlist never covered those (2026-12-24)."""
+        from nanobot.household.plan_steps import StepTools
+
+        reg = StepTools()
+        for name in ("exec", *(("describe_image",) if ctx.msg.media else ())):
+            tool = self.tools.get(name)
+            if tool is not None:
+                reg.register(tool)
+        return reg
 
     async def _household_build_turn(self, ctx: TurnContext) -> None:
         # A2: a runtime the caller chose (the API's profile/powerful, the

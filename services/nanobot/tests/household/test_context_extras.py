@@ -95,8 +95,8 @@ async def test_context_block_limit_applies_to_the_turn(tmp_path):
     RUNTIME.config = Config.model_validate({"agents": {"defaults": {
         "model": "cheap", "provider": "custom", "contextBlockLimit": 600}}})
     for i in range(8):
-        await loop.process_direct(f"message {i} " + "z" * 600, session_key="email:tomi@example.org",
-                                  channel="email", chat_id="tomi@example.org")
+        await loop.process_direct(f"message {i} " + "z" * 600, session_key="telegram:tomi",
+                                  channel="telegram", chat_id="tomi")
     assert len(sent[-1]) < len(sent[-2]) + 2 and len(sent[-1]) <= 4
 
 

@@ -62,11 +62,18 @@ object FamilyStore {
 
     @Synchronized
     fun queue(ctx: Context, clientId: String, thread: String, text: String, urgent: Boolean,
-              replyName: String = "", replyText: String = "") {
+              replyName: String = "", replyText: String = "", smsSent: Boolean = false) {
         val a = load(ctx, OUTBOX)
         a.put(JSONObject().put("client_id", clientId).put("thread", thread).put("text", text).put("urgent", urgent)
-            .put("reply_name", replyName).put("reply_text", replyText))
+            .put("reply_name", replyName).put("reply_text", replyText).put("sms_sent", smsSent))
         save(ctx, OUTBOX, a)
+    }
+
+    /** Whether this one has not reached the portal yet. */
+    @Synchronized
+    fun waiting(ctx: Context, clientId: String): Boolean {
+        val a = load(ctx, OUTBOX)
+        return (0 until a.length()).any { a.optJSONObject(it)?.optString("client_id") == clientId }
     }
 
     /** Send what was texted while offline to the portal, once it answers. Off the main thread. */
@@ -81,7 +88,9 @@ object FamilyStore {
             val ok = FamilyApi.post("/family-chat/api/send", JSONObject()
                 .put("thread", o.optString("thread")).put("text", o.optString("text"))
                 .put("urgent", o.optBoolean("urgent")).put("client_id", o.optString("client_id"))
-                .put("sms_sent", true)
+                // Only when it really went by SMS: it tells the portal not to
+                // text it again. (An item from before this was noted: as before.)
+                .put("sms_sent", o.optBoolean("sms_sent", true))
                 .apply {
                     if (o.optString("reply_text").isNotBlank()) put("reply", JSONObject()
                         .put("name", o.optString("reply_name")).put("text", o.optString("reply_text")))

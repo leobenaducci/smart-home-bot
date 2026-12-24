@@ -18,8 +18,11 @@ checkout in markup; omp at the same window, thinking off, ran the same model
 cleanly. Go turns stay on OpenCode -- see docs/opencode-programmer.md.
 
 API (basic auth, user `omp`, password OMP_SERVE_PASSWORD):
-  POST /v1/turn   {key, text, [model]} -> NDJSON, one normalised frame a line, ending
-                                  with {"type": "end", "status": ...}
+  POST /v1/turn   {key, text, [model], [project], [images]} -> NDJSON, one normalised
+                                  frame a line, ending with {"type": "end", "status": ...};
+                                  an image is {"mimeType", "data": base64}
+  POST /v1/steer  {key, text, [images]} -> {"ok": bool}: said to the turn that is
+                                  running, read before its next step; false with none
   POST /v1/abort  {key, [fresh_next]} -> {"ok": bool}; with fresh_next the
                                   conversation's next turn starts a new session
   GET  /v1/last?key=           -> {"text": str, "busy": bool}
@@ -36,6 +39,7 @@ import hmac
 import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -70,7 +74,10 @@ if CLOUD_THINKING not in ("off", "minimal", "low", "medium", "high", "xhigh", "m
     CLOUD_THINKING = THINKING
 PERSONA = os.environ.get("OMP_PERSONA", "")
 GUARD = os.path.expanduser(os.environ.get("OMP_GUARD", ""))
-TOOLS = os.environ.get("OMP_TOOLS", "read,bash,edit,write,grep,glob,todo")
+TOOLS = os.environ.get("OMP_TOOLS", "read,bash,edit,write,grep,glob,todo,lsp")
+# The deployer's config.yml, given again as an overlay so that a project's own
+# `.omp/config.yml` cannot override it.
+SETTINGS = Path(os.environ.get("PI_CODING_AGENT_DIR", "")) / "config.yml"
 IDLE = float(os.environ.get("OMP_IDLE_SECONDS", "1200"))
 REAP_EVERY = float(os.environ.get("OMP_REAP_EVERY", "30"))
 # A turn that produces no frame for this long is over, whatever omp thinks: the
@@ -82,7 +89,10 @@ SILENCE = float(os.environ.get("OMP_SILENCE_SECONDS", "900"))
 TOOL_CAP = float(os.environ.get("OMP_TOOL_CAP_SECONDS", "3600"))
 # Tool results go to the portal as steps; it shows a few lines of each. The
 # whole output stays in omp's session, where the model reads it.
-RESULT_CAP = 20000
+RESULT_CAP = 60000
+# A running command's output so far: its end, and no more often than this.
+LIVE_CAP = 3000
+LIVE_EVERY = 1.0
 
 # What omp is given of this process's environment, and nothing else. The unit
 # runs as a person: their environment has whatever their login put there.
@@ -121,6 +131,23 @@ def _key_dir(key: str) -> Path:
     return STATE / "sessions" / hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
 
 
+def _workdir(project: str) -> str:
+    """Where a conversation on *project* works: its folder in this member's
+    checkouts once it is there, which is what makes omp read the project's own
+    AGENTS.md and find its language server; the checkouts' folder otherwise."""
+    if CWD and re.fullmatch(r"[\w-][\w.-]*", project):
+        path = Path(CWD, project)
+        if path.is_dir() and path.resolve().parent == Path(CWD).resolve():
+            return str(path)
+    return CWD
+
+
+def _images(given) -> list:
+    return [{"mimeType": i["mimeType"], "data": i["data"]} for i in given if isinstance(i, dict)
+            and str(i.get("mimeType", "")).startswith("image/") and isinstance(i.get("data"), str)][:10] \
+        if isinstance(given, list) else []
+
+
 def _text_of(result) -> str:
     """A tool result's text, whatever shape omp gave it."""
     if isinstance(result, dict):
@@ -129,6 +156,39 @@ def _text_of(result) -> str:
             return "".join(p.get("text", "") for p in parts if isinstance(p, dict))
         return str(parts)
     return "" if result is None else str(result)
+
+
+def _cut(text: str) -> str:
+    """*text*, or its start and its end: a command says how it went last."""
+    if len(text) <= RESULT_CAP:
+        return text
+    head = RESULT_CAP // 4
+    return (f"{text[:head]}\n\n… {len(text) - RESULT_CAP} characters left out …\n\n"
+            f"{text[head - RESULT_CAP:]}")
+
+
+def _details(frame: dict) -> dict:
+    """What omp says about a call beside its text: the diff of each file it
+    edited, the file it wrote, the to-do list as it stands."""
+    d = (frame.get("result") or {}).get("details") if isinstance(frame.get("result"), dict) else None
+    if frame.get("isError") or not isinstance(d, dict):
+        return {}
+    name = frame.get("toolName")
+    if name == "todo":
+        return {"todo": [{"content": str(t.get("content") or ""), "status": str(t.get("status") or "")}
+                         for p in d.get("phases") or [] if isinstance(p, dict)
+                         for t in p.get("tasks") or [] if isinstance(t, dict)]}
+    if name == "write" and d.get("resolvedPath"):
+        return {"edits": [{"path": _shown_path(d["resolvedPath"]), "op": "write"}]}
+    files = [f for f in d.get("perFileResults") or [d] if isinstance(f, dict)
+             and f.get("path") and (f.get("diff") or f.get("op") == "delete")]
+    return {"edits": [{"path": _shown_path(f["path"]), "op": str(f.get("op") or "update"),
+                       "diff": _cut(str(f.get("diff") or ""))} for f in files]} if files else {}
+
+
+def _shown_path(path) -> str:
+    path = str(path)
+    return os.path.relpath(path, CWD) if CWD and path.startswith(CWD.rstrip("/") + "/") else path
 
 
 def normalise(frame: dict) -> dict | None:
@@ -156,7 +216,7 @@ def normalise(frame: dict) -> dict | None:
     if ty == "tool_execution_end":
         return {"type": "result", "id": frame.get("toolCallId"), "name": frame.get("toolName"),
                 "error": bool(frame.get("isError")),
-                "output": _text_of(frame.get("result"))[:RESULT_CAP]}
+                "output": _cut(_text_of(frame.get("result"))), **_details(frame)}
     if ty == "turn_end":
         # One model step ended. The portal draws the text of the next one apart.
         return {"type": "step"}
@@ -164,7 +224,9 @@ def normalise(frame: dict) -> dict | None:
         return {"type": "notice", "kind": ty,
                 "message": str(frame.get("message") or frame.get("errorMessage") or "")[:400]}
     if ty == "prompt_result":
-        return {"type": "end", "status": frame.get("status") or "completed"}
+        end = {"type": "end", "status": frame.get("status") or "completed"}
+        why = (frame.get("error") or {}).get("message") if isinstance(frame.get("error"), dict) else None
+        return {**end, "message": str(why)[:400]} if why else end
     if ty == "response" and frame.get("command") == "prompt" and frame.get("success") is False:
         return {"type": "end", "status": "error", "message": str(frame.get("error") or "")[:400]}
     return None
@@ -173,19 +235,22 @@ def normalise(frame: dict) -> dict | None:
 class Child:
     """One omp process, one conversation."""
 
-    def __init__(self, key: str, model: str = ""):
+    def __init__(self, key: str, model: str = "", cwd: str = ""):
         self.key = key
+        self.cwd = cwd or CWD
         self.model = model or MODEL
         self.dir = _key_dir(key)
         self.dir.mkdir(parents=True, exist_ok=True)
         resume = any(self.dir.glob("*.jsonl"))
         thinking = CLOUD_THINKING if self.model in EXTRA_MODELS else THINKING
-        cmd = [BIN, "--mode", "rpc", "--no-title", "--no-skills", "--no-extensions", "--no-lsp",
+        cmd = [BIN, "--mode", "rpc", "--no-title", "--no-skills", "--no-extensions",
                "--thinking", thinking, "--session-dir", str(self.dir), "--tools", TOOLS]
         if self.model:
             cmd += ["--model", self.model]
-        if CWD:
-            cmd += ["--cwd", CWD]
+        if SETTINGS.is_file():
+            cmd += ["--config", str(SETTINGS)]
+        if self.cwd:
+            cmd += ["--cwd", self.cwd]
         if PERSONA:
             cmd += ["--append-system-prompt", PERSONA]
         if GUARD:
@@ -197,14 +262,19 @@ class Child:
         self.err_from = self.err.stat().st_size if self.err.exists() else 0
         self.proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=open(self.err, "ab"), cwd=CWD or None, env=_child_env(),
+            stderr=open(self.err, "ab"), cwd=self.cwd or None, env=_child_env(),
             text=True, bufsize=1, preexec_fn=_own_group)
         self.ready = threading.Event()
         self.lock = threading.Lock()          # one turn at a time
         self.wlock = threading.Lock()         # one writer on omp's stdin
         self.busy = False
         self.sink: queue.Queue | None = None  # the running turn's frames
+        self.plock = threading.Lock()
+        self.prompts: set[str] = set()        # said to the running turn, not answered yet
+        self.pending = False                  # a command it left running will wake it again
+        self.stopped = False                  # told to stop before it had started
         self.replies: dict[str, queue.Queue] = {}
+        self.live: dict[str, str] = {}        # a running command's output, not passed on yet
         self.last_used = time.time()
         self.seq = 0
         self.tools: dict[str, float] = {}     # running tool call -> started at
@@ -251,21 +321,87 @@ class Child:
                 continue
             if ty == "tool_execution_start":
                 self.tools[str(frame.get("toolCallId") or "")] = time.time()
+            elif ty == "tool_execution_update":
+                if frame.get("toolName") == "bash":
+                    self._live(str(frame.get("toolCallId") or ""), _text_of(frame.get("partialResult")))
+                continue
             elif ty == "tool_execution_end":
                 self.tools.pop(str(frame.get("toolCallId") or ""), None)
+                self.live.pop(str(frame.get("toolCallId") or ""), None)
             elif ty == "agent_end":
                 self.tools.clear()
+            out = normalise(frame)
+            if out is not None and out["type"] == "end" and not self._ended(rid, out, frame):
+                out = {"type": "step"}      # there is more to come
+            elif ty == "session_settled" and self._settled():
+                out = {"type": "end", "status": "completed"}
             sink = self.sink
-            if sink is not None:
-                out = normalise(frame)
-                if out is not None:
-                    sink.put(out)
+            if sink is not None and out is not None:
+                sink.put(out)
         code = self.proc.wait()
         log(f"omp for {self.key[:40]} exited ({code})")
         self.ready.set()
         if self.sink is not None:
             self.sink.put({"type": "end", "status": "error",
                            "message": f"omp exited ({code}) part way through"})
+
+    def _live(self, call: str, text: str) -> None:
+        """Pass a running command's output on, at most once in LIVE_EVERY and
+        always the last of it."""
+        waiting = call in self.live
+        self.live[call] = text[-LIVE_CAP:]
+        if not waiting:
+            t = threading.Timer(LIVE_EVERY, self._live_send, [call])
+            t.daemon = True
+            t.start()
+
+    def _live_send(self, call: str) -> None:
+        text, sink = self.live.pop(call, ""), self.sink
+        if text.strip() and sink is not None:
+            sink.put({"type": "progress", "id": call, "output": text})
+
+    def say(self, text: str, images: list, steer: bool = False) -> bool:
+        """The turn's prompt, or with *steer* something more for the one that is
+        running; False when that one is over. omp answers each with a
+        `prompt_result`, and the turn ends with the last of them -- or later,
+        when a command it put in the background is still to report: omp does
+        that with whatever is running when it is told something."""
+        cmd = {"type": "prompt", "message": text}
+        if images:
+            cmd["images"] = [{"type": "image", **i} for i in images]
+        with self.plock:
+            if steer and not self.prompts and not self.pending:
+                return False
+            # A command left behind by a turn that was stopped can wake omp by
+            # itself; a new message then waits for that instead of being refused.
+            cmd["streamingBehavior"] = "steer" if steer else "followUp"
+            if not steer:
+                self.prompts.clear()
+                self.pending = False
+            self.prompts.add(self._write(cmd))
+        return True
+
+    def _ended(self, rid: str, end: dict, frame: dict) -> bool:
+        with self.plock:
+            self.prompts.discard(rid)
+            if end["status"] != "completed":
+                self.prompts.clear()
+                self.pending = False
+                return True
+            self.pending = frame.get("sessionSettled") is False
+            return not self.prompts and not self.pending
+
+    def _settled(self) -> bool:
+        with self.plock:
+            over, self.pending = self.pending and not self.prompts, False
+            return over
+
+    def abort(self) -> None:
+        if not self.prompts and not self.pending:
+            self.stopped = True      # omp is still starting: the turn looks at this first
+            return
+        # Something said to the turn and not read yet would start another one.
+        self.send({"type": "abort_and_restore_queue" if len(self.prompts) > 1 else "abort"})
 
     def _write(self, cmd: dict, reply: queue.Queue | None = None) -> str:
         with self.wlock:
@@ -338,14 +474,18 @@ def retire_if_stale(key: str) -> bool:
     return True
 
 
-def child_for(key: str, start: bool = True, model: str = "") -> Child | None:
+def child_for(key: str, start: bool = True, model: str = "", project: str = "") -> Child | None:
     with children_lock:
         c = children.get(key)
+        cwd = _workdir(project)
+        if c is not None and start and not c.busy and c.cwd != cwd:
+            c.stop()     # the project was checked out since: resume the session in its folder
+            c.proc.wait()
         if c is not None and not c.alive():
             children.pop(key, None)
             c = None
         if c is None and start:
-            c = children[key] = Child(key, model)
+            c = children[key] = Child(key, model, cwd)
         return c
 
 
@@ -419,29 +559,34 @@ class Handler(BaseHTTPRequestHandler):
                 mark_stale(key)
             c = child_for(key, start=False)
             if c is not None and c.busy:
-                c.send({"type": "abort"})
+                c.abort()
                 return self._json(200, {"ok": True})
             return self._json(200, {"ok": False})
+        text, images = str(body.get("text") or ""), _images(body.get("images"))
+        if url.path == "/v1/steer":
+            c = child_for(key, start=False)
+            return self._json(200, {"ok": bool((text.strip() or images) and c is not None and c.busy
+                                               and c.say(text, images, steer=True))})
         if url.path == "/v1/turn":
             model = str(body.get("model") or "").strip()
             if model and model != MODEL and model not in EXTRA_MODELS:
                 return self._json(400, {"error": f"model {model!r} is not one this server runs"})
-            return self._turn(key, str(body.get("text") or ""), model)
+            return self._turn(key, text, model, str(body.get("project") or ""), images)
         return self._json(404, {"error": "no such route"})
 
-    def _turn(self, key: str, text: str, model: str = "") -> None:
-        if not text.strip():
+    def _turn(self, key: str, text: str, model: str = "", project: str = "", images: list = ()) -> None:
+        if not text.strip() and not images:
             return self._json(400, {"error": "nothing to say"})
         try:
             retire_if_stale(key)
-            c = child_for(key, model=model)
+            c = child_for(key, model=model, project=project)
         except OSError as e:
             return self._json(503, {"error": f"omp would not start: {e}"})
         if not c.lock.acquire(blocking=False):
             return self._json(409, {"error": "this conversation already has a turn running"})
         sink: queue.Queue = queue.Queue()
         try:
-            c.busy = True
+            c.busy, c.stopped = True, False
             if not c.ready.wait(60) or not c.alive():
                 return self._json(503, {"error": "omp did not become ready"})
             failed = c.fence_failed()
@@ -452,7 +597,10 @@ class Handler(BaseHTTPRequestHandler):
                 c.stop()
                 return self._json(503, {"error": f"the guard did not load, so no turn runs: {failed}"})
             c.sink = sink
-            c.send({"type": "prompt", "message": text})
+            if c.stopped:
+                sink.put({"type": "end", "status": "aborted"})
+            else:
+                c.say(text, images)
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
             self.send_header("Cache-Control", "no-store")
@@ -464,9 +612,9 @@ class Handler(BaseHTTPRequestHandler):
                     frame = sink.get(timeout=SILENCE)
                 except queue.Empty:
                     oldest = min(c.tools.values(), default=None)
-                    if oldest is not None and time.time() - oldest < TOOL_CAP:
-                        continue            # a tool is still at work
-                    c.send({"type": "abort"})
+                    if oldest is not None and time.time() - oldest < TOOL_CAP or c.pending:
+                        continue            # a tool is still at work, with a timeout of its own
+                    c.abort()
                     why = (f"a tool ran for more than {int(TOOL_CAP)}s" if oldest is not None
                            else f"no word from omp in {int(SILENCE)}s")
                     frame = {"type": "end", "status": "error", "message": why}

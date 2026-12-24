@@ -467,24 +467,37 @@ section of `app.py` and `local/backup_data/tasks.db` (`init_tasks_db`).
   *Avisar antes* (`remind_before`) / *Recordar cada* / *Hasta*. Each row has a
   **Duplicar** button (clones into the form as a new item). Lists are sorted by
   `time_start` (ORDER BY in the templates + list endpoints) — no manual sort.
-- **Nothing waits forever** (`_tasks_auto_resolve`, every worker tick). A task
-  in `review` for `TASKS_AUTO_APPROVE_DAYS` (2) **approves itself and grants
-  the points** — the kid did the chore and was waiting on an adult's inbox,
-  which is the system punishing them for somebody else. A `pending` task
-  `TASKS_AUTO_EXCUSE_DAYS` (2) past its due date **closes itself as
-  `excused`**; reminders had already stopped at the end of its day, so it was
-  only accumulating as a reproach. Both sweeps are idempotent and the ledger's
-  partial unique index on `(ref_type, ref_id)` is what actually stops a double
-  grant — the sweep runs every five minutes. Auto-approvals are stamped
-  `reviewed_by = 'sistema'` and auto-excuses carry `TASKS_AUTO_EXCUSE_NOTE`, so
-  neither is ever mistaken for a person's decision. The kid is told (they
-  earned points); the adults are not, because a 07:00 push about a chore they
-  did not look at is noise — that lands in the weekly report instead.
+- **Only a person takes points** (household decision, 2026-12-24). A task in
+  `review` for `TASKS_AUTO_APPROVE_DAYS` (2) still **approves itself and grants
+  the points** (`_tasks_auto_resolve`, every worker tick; stamped `reviewed_by =
+  'sistema'`, the kid is told, the adults read it in the weekly report). The
+  other direction is gone: an overdue task used to close itself as `excused`
+  after two days and cost half its points. Rows closed that way carry
+  `TASKS_AUTO_EXCUSE_NOTE` and are left as they are.
+- **Waiting for an answer** (`_tasks_mark_waiting`). When a task's time is up
+  (`time_end` passed, or its day did) it stays `pending` and gets
+  `waiting_since`; the API says `waiting: true`. A later copy of the same
+  recurring task whose time is up too is counted into the one waiting
+  (`times_due`) and its row removed; `task_folds` keeps its id, so a button on
+  an older notification still answers. `_tasks_ask_waiting` asks "did you do
+  it?" when the time is up and every 4 h (3 a day, once a day after two days, 30
+  min between two questions to one person, 6 a day per person, 08:00-22:00 house
+  time) until it is answered: done goes to review as always, "not yet" puts the
+  next one off 4 h, "I couldn't" is an excuse. The numbers are the `TASKS_ASK_*`
+  constants. The push is tagged `alarm_clock` (rings where the phone's owner
+  chose that for reminders) and `confirm` (the app keeps it on screen), with no
+  ntfy priority: 4 is the app's "urgent", on by default for parents.
+- **A parent ends it**: `/tasks/api/close` with `charge: true` or without, from
+  the review list (page and chat panel, `waiting` in `/review-queue`) or by
+  asking Alfred (`close_chore`). The only charge
+  nobody presses is an excuse left unreviewed for `TASKS_PENALTY_UNREVIEWED_DAYS`. The parents' morning digest says
+  what is waiting, in the same single push. Pinned by
+  `local/test_tasks_waiting.py` and `local/test_task_penalty.py`.
 - **Weekly report** (`_tasks_send_weekly_report`): Sunday at/after
   `TASKS_NOTIFY_HOUR`, to `ADVANCED_USERS` only, covering the seven days ending
   **yesterday** so it is about the week that finished. Per person: approved,
-  points, how many approved *by themselves*, excused vs timed out, still
-  pending, still waiting review. Numbers are computed in Python and the prompt
+  points, how many approved *by themselves*, excused vs timed out, unconfirmed,
+  still pending, still waiting review. Numbers are computed in Python and the prompt
   tells Alfred not to change them — a report whose figures drift is worse than
   none. Once per day via `tasks_meta.last_weekly_report`, stamped *before*
   delivery like `last_reminder_at`, since each send is a slow Alfred turn.
@@ -754,8 +767,27 @@ linking the account is the consent, and the point of the link is that "how much
 was the bill Jana sent?" has an answer — defaulting it off would mean
 muting a hundred chats before anything worked. Muting one stops it being stored
 at all (older messages stay; muting is not deleting). `reply_mode` defaults
-**`off`** for every chat and always will: `off` / `ask` / `auto`, and it is
-re-read here on every message rather than trusted from a prompt.
+**`off`** for every chat and always will: `off` / `ask` / `urgent` / `cover` /
+`auto`, and it is re-read here on every message rather than trusted from a
+prompt. His assistant may ask for a mode (`set_reply_mode`): a stricter one is
+set, a freer one becomes a Yes / No card (`_wa_mode_ask`) whose tap saves it from
+the person's own session, so nothing anybody writes can loosen a chat.
+
+**What Alfred sends is kept too** (`wa_log.alfred`, written by the gate as it lets
+a message out: `_wa_keep_sent`), and every reader names who wrote a line (`from`).
+Until 2026-12-24 neither was so: he answered "which summary?" about the one he had
+just sent, and a message he had answered still looked unanswered to everything
+that checked.
+
+**`cover` answers for the user** (`_wa_cover_pass`, household decision
+2026-12-24): named, like `auto`; and in a one-to-one chat, when the other person
+has been quiet for `WA_COVER_WAIT_S` and the user has not answered, the local
+model says whether what they wrote *needs* an answer and writes it. All else is
+decided in code: who spoke last, each message judged once (`wa_cover`), at most
+`WA_COVER_PER_DAY` a chat, and nothing goes out if anybody has written since
+(`_wa_cover_take`). The turn has no tools, no skills and no memory
+(`REPLY_SCOPES` in nanobot). A scheduled job of Alfred's own did this first, and
+sent a friend the same line three times. Pinned by `local/test_wa_cover.py`.
 
 **The scout** (`start_wa_scout`, a thread started at boot; `WA_SCOUT=0` turns
 it off) reads each chat's new messages once they have been quiet for two
@@ -798,7 +830,7 @@ this page plus native helpers — there is no native settings screen — so this
 ships with a HomeCore deploy and needs no APK. It is deliberately the same
 furniture as `#notif-panel` beside it, because it asks the same two questions
 about a different source: what may Alfred see, and what may he say. One row per
-conversation, a `leer` checkbox, and three buttons for `reply_mode` — a
+conversation, a `leer` checkbox, and a button for each `reply_mode` — a
 checkbox has nowhere to put `preguntar`, which is the state that makes the
 feature usable. Pinned by `local/test_whatsapp_panel.py`, which checks the ends
 meet: a `data-app` nothing dispatches, a panel id the JS never looks up, and a

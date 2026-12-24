@@ -39,6 +39,9 @@ dst = os.path.join(tmp, "local")
 shutil.copytree(SRC, dst, ignore=shutil.ignore_patterns(
     "__pycache__", "backup_data", "history", "certs"))
 os.makedirs(os.path.join(dst, "backup_data"), exist_ok=True)
+_repo_i18n = os.path.join(SRC, "..", "..", "..", "i18n")
+if not os.path.isdir(os.path.join(dst, "i18n")) and os.path.isdir(_repo_i18n):
+    shutil.copytree(_repo_i18n, os.path.join(dst, "i18n"))
 os.chdir(dst)
 PROXY_SECRET = "p" * 32
 os.environ.update(SECRET_KEY="t" * 32, PROXY_SHARED_SECRET=PROXY_SECRET,
@@ -139,7 +142,7 @@ fake_post.cancelled = False
 code, out = cancel(tid4)
 check("still recorded as stopped", A._bgtask_get(USER1, tid4)['status'] == 'cancelled', out)
 check("and the trace says so honestly",
-      any('already finished' in (e.get('text') or '')
+      any('ya había terminado' in (e.get('text') or '')
           for e in A._bgtask_events(USER1, tid4)), A._bgtask_events(USER1, tid4)[-2:])
 fake_post.cancelled = True
 
@@ -158,9 +161,9 @@ check("404", code == 404, (code, out))
 print("\nand the panel offers what each state can actually do")
 page = open(os.path.join(SRC, "templates", "chat.html"), encoding="utf-8").read()
 check("«Stop» only while it runs", "t.status === 'running'" in page
-      and "'Stop'" in page)
+      and "t('chat.stop')" in page)
 check("«Copy result» only when there is one", "if (t.result) {" in page
-      and 'Copy the result' in page)
+      and "t('chat.bg.copy')" in page)
 # Every path that posts to /cancel must ask first — there are two of them (the
 # row and the detail header) and losing hours of work to a mis-tap is exactly
 # the mistake a confirm exists for. Checked per call site rather than "the word
