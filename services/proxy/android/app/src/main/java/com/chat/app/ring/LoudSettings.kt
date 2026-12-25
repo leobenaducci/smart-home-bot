@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import com.chat.app.R
 import com.chat.app.casa.CasaText
 
 /** The "suenan en silencio" part of the device's settings. [pick] opens the phone's contacts. */
@@ -36,6 +37,8 @@ class LoudSettings(ctx: Context, private val pick: () -> Unit) : LinearLayout(ct
         groups = EditText(ctx).apply { hint = CasaText.t("devices.loud_groups"); setText(FamilyPeople.groups(ctx)) }
         who.addView(groups)
         addView(who)
+        label(ctx.getString(R.string.first_rule, SoundLater.WAIT_MS / 1000))
+        label(ctx.getString(R.string.night_rule, NightQuiet.FROM, NightQuiet.UNTIL))
         who.visibility = if (family.isChecked) View.VISIBLE else View.GONE
         family.setOnCheckedChangeListener { _, on -> who.visibility = if (on) View.VISIBLE else View.GONE }
         draw()

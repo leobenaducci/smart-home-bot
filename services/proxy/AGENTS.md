@@ -248,3 +248,29 @@ The root [`README.md`](../../README.md) and [`CLAUDE.md`](../../CLAUDE.md) have
 the machine map and stack conventions;
 HomeCore's [`AGENTS.md`](../home-core/AGENTS.md) documents everything on the other
 side of the tunnel.
+
+## Night: only what is urgent sounds
+
+From 22:00 to 7:00, by the phone's own clock, the app makes a sound or vibrates
+only for an ntfy priority of 4 or more, a family message flagged urgent and a
+family call (`ring/NightQuiet.kt`, household rule of 2026-12-25). Everything
+else is posted on the silent `alfred_night` channel, and something not urgent
+that is ringing at 22:00 stops. A new sender that has to be heard at night sends
+priority 4 (`ntfy-send --urgent`); a wake-up does, and SOUL.md tells the
+assistants so. "Find my phone" is a person asking now and
+always rings.
+
+## Not urgent: it vibrates first
+
+By day, a pushed notification under priority 4 is posted on `alfred_first`
+(vibration, no sound) and an alarm looks again 10 s later
+(`ring/SoundLater.kt`, household rule of 2026-12-25). If it is still on screen
+and the phone is not unlocked and in use, the same notification is posted again
+on the ordinary channel, with its sound. A reminder that rings on a silenced
+phone (`LoudAlert`) also vibrates for those 10 s before its alarm tone, and it
+keeps on until it is answered. Urgent ones sound at once. The notice that an
+app update is ready only vibrates.
+
+An OkHttp client with a `callTimeout` over 10 s needs a `readTimeout` too: the
+library's own is 10 s, and it is the one that ends a call whose server is
+silent while it works. Voice messages were lost at 10 s under a 45 s limit.

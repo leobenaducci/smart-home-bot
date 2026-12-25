@@ -78,7 +78,10 @@
     <string name="sending_what">Enviando «%1$s»…</string>
     <string name="ch_service">%1$s: conexión para los avisos</string>
     <string name="ch_messages">%1$s: mensajes</string>
-    <string name="ch_updates">%1$s: actualizaciones de la app</string>
+    <string name="ch_first">Vibra primero</string>
+    <string name="first_rule">Lo que no es urgente vibra primero. Si a los %1$d segundos no lo has visto, suena.</string>
+    <string name="ch_night">Silencio de noche</string>
+    <string name="night_rule">Entre las %1$d:00 y las %2$d:00 solo suenan las alertas urgentes, los mensajes urgentes de la familia y sus llamadas. Lo demás llega en silencio.</string>
     <string name="update_ready">Hay una versión nueva de la app</string>
     <string name="update_tap">Toca para instalarla</string>
     <string name="service_on">%1$s: avisos activados</string>

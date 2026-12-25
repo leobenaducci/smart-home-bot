@@ -117,7 +117,10 @@ class AssistActivity : Activity() {
         private const val ERR_CANNOT_CHECK_SUPPORT = 14
         private const val ERR_CANNOT_LISTEN_TO_DOWNLOAD_EVENTS = 15
 
-        private val http = OkHttpClient.Builder().callTimeout(45, TimeUnit.SECONDS).build()
+        // The read timeout too: OkHttp's own is 10 s of silence, and the server says
+        // nothing while it transcribes, so a slow one lost the message at 10 s.
+        private val http = OkHttpClient.Builder().callTimeout(45, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build()
         // The text path is ~50 bytes and the server no longer waits for Alfred's
         // LLM turn before answering, so 45 s would only ever hide a real failure.
         private val httpText = http.newBuilder().callTimeout(15, TimeUnit.SECONDS).build()

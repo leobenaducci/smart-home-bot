@@ -59,7 +59,8 @@ class NotifyActionReceiver : BroadcastReceiver() {
         // each id once (`_sent_once`), so pressing again is safe.
         const val EXTRA_CLIENT_ID = "client_id"
         private const val TAG = "AlfredNotifyAction"
-        private val http = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
+        private val http = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS).build()
 
         /**
          * The only paths a push is allowed to make us POST to. Exact matches,
@@ -103,6 +104,7 @@ class NotifyActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val notifId = intent.getIntExtra(EXTRA_NOTIF_ID, 0)
         com.chat.app.ring.LoudAlert.stop(context.applicationContext, "push:$notifId")
+        com.chat.app.ring.SoundLater.seen(context.applicationContext, notifId)
         val label = intent.getStringExtra(EXTRA_LABEL).orEmpty()
         val original = Original(
             intent.getStringExtra(EXTRA_TITLE).orEmpty(),

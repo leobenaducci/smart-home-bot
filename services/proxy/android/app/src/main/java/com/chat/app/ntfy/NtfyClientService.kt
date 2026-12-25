@@ -41,6 +41,7 @@ import com.chat.app.AppLog
 import com.chat.app.geo.GeofenceManager
 import com.chat.app.geo.LocationReporter
 import com.chat.app.notif.NotificationRelayService
+import com.chat.app.ring.NightQuiet
 import com.chat.app.ring.PhoneRinger
 import org.json.JSONArray
 import org.json.JSONObject
@@ -64,7 +65,6 @@ class NtfyClientService : Service() {
         // channel, so this needs a new id (the old "ntfy_service" is deleted).
         private const val CHANNEL_SERVICE = "ntfy_service2"
         private const val CHANNEL_MESSAGES = AlertNotification.CHANNEL_MESSAGES
-        private const val CHANNEL_UPDATES = "ntfy_updates"
         private const val NOTIF_ID_SERVICE = 1
         private const val NOTIF_ID_UPDATE = 2
         private const val PREFS_NAME = "ntfy_cache"
@@ -131,11 +131,8 @@ class NtfyClientService : Service() {
                     CHANNEL_MESSAGES, context.getString(R.string.ch_messages, context.getString(R.string.assistant_name)), NotificationManager.IMPORTANCE_HIGH,
                 )
             )
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_UPDATES, context.getString(R.string.ch_updates, context.getString(R.string.assistant_name)), NotificationManager.IMPORTANCE_HIGH,
-                )
-            )
+            // The update notice goes on the one that only vibrates (SoundLater).
+            runCatching { nm.deleteNotificationChannel("ntfy_updates") }
             PhoneRinger.ensureChannel(context)
         }
     }
@@ -548,7 +545,7 @@ class NtfyClientService : Service() {
         // about instead of a blank new chat.
         postAlertNotification(title, body, json.optJSONArray("actions"), json.optString("click"),
             com.chat.app.ring.LoudAlert.wanted(applicationContext, tags, json.optInt("priority", 3)),
-            keep = KEEP_MARK in tags)
+            keep = KEEP_MARK in tags, urgent = json.optInt("priority", 3) >= 4)
     }
 
     // ---------------------------------------------------------------------
@@ -582,7 +579,9 @@ class NtfyClientService : Service() {
         val pending = PendingIntent.getActivity(
             this, 2, installIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val notif = NotificationCompat.Builder(this, CHANNEL_UPDATES)
+        val night = NightQuiet.now()
+        if (night) NightQuiet.ensureChannel(this) else com.chat.app.ring.SoundLater.ensureChannel(this)
+        val notif = NotificationCompat.Builder(this, if (night) NightQuiet.CHANNEL else com.chat.app.ring.SoundLater.CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_ntfy)
             .setContentTitle(getString(R.string.update_ready))
             .setContentText(getString(R.string.update_tap))
@@ -603,6 +602,7 @@ class NtfyClientService : Service() {
         click: String = "",
         loud: Boolean = false,
         keep: Boolean = false,
+        urgent: Boolean = false,
     ) {
         // One per chore: a repeat replaces the last one, cancelled first so it
         // is heard again (the builder alerts once per notification).
@@ -612,7 +612,7 @@ class NtfyClientService : Service() {
         // this exact notification back after a button press — see it for why.
         AlertNotification.post(
             this, id,
-            title, body, click, actions?.toString(), loud = loud, keep = keep,
+            title, body, click, actions?.toString(), loud = loud, keep = keep, urgent = urgent,
         )
     }
 
