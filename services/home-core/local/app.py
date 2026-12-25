@@ -295,24 +295,16 @@ def files_link():
 
 
 def _ntfy_header(value: str) -> str:
-    """An ntfy header value, encoded if HTTP cannot carry it as it stands.
+    """An ntfy header value, encoded unless it is plain ASCII.
 
-    HTTP header values are ISO-8859-1 (RFC 7230) and `requests` encodes them as
-    latin-1 -- so "Ubicación" is fine (ó is latin-1) and "📍 Recordatorio"
-    raises UnicodeEncodeError *client-side*, before anything is sent. ntfy
-    never sees it, `send_ntfy` catches the exception, and the notification is
-    simply never delivered.
-
-    RFC 2047 encoded-words are what ntfy documents for this, and it decodes
-    them back: the title arrives as "📍 Recordatorio". Applied only when
-    needed, so an ordinary title stays readable in a packet capture.
+    `requests` sends a header as latin-1. An emoji cannot be, and raises before
+    anything is sent; an accent can, and ntfy, which reads headers as UTF-8,
+    shows "c\ufffdmara". RFC 2047 encoded-words are what ntfy documents for
+    this, and it decodes them back. An ASCII title goes as it is.
     """
-    try:
-        value.encode('latin-1')
+    if value.isascii():
         return value
-    except UnicodeEncodeError:
-        return ('=?UTF-8?B?'
-                + base64.b64encode(value.encode('utf-8')).decode('ascii') + '?=')
+    return '=?UTF-8?B?' + base64.b64encode(value.encode('utf-8')).decode('ascii') + '?='
 
 
 def send_ntfy(topic, message, title=None, tags=None, click=None, actions=None, priority=None):
@@ -358,7 +350,8 @@ def send_ntfy(topic, message, title=None, tags=None, click=None, actions=None, p
             if title:
                 headers['Title'] = _ntfy_header(title)
             if tags:
-                headers['Tags'] = _ntfy_header(tags)
+                # A list too, as the JSON path takes: the header is comma-separated.
+                headers['Tags'] = _ntfy_header(tags if isinstance(tags, str) else ','.join(tags))
             if click:
                 headers['Click'] = _ntfy_header(click)
             if priority:

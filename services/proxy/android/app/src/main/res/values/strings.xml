@@ -80,7 +80,10 @@
     <string name="sending_what">Sending “%1$s”…</string>
     <string name="ch_service">%1$s: connection for notifications</string>
     <string name="ch_messages">%1$s: messages</string>
-    <string name="ch_updates">%1$s: app updates</string>
+    <string name="ch_first">Vibrates first</string>
+    <string name="first_rule">Anything that is not urgent vibrates first. If %1$d seconds later you have not seen it, it makes its sound.</string>
+    <string name="ch_night">Quiet at night</string>
+    <string name="night_rule">Between %1$d:00 and %2$d:00 only urgent alerts, urgent family messages and family calls make a sound. The rest arrives in silence.</string>
     <string name="update_ready">There is a new version of the app</string>
     <string name="update_tap">Tap to install it</string>
     <string name="service_on">%1$s: notifications on</string>

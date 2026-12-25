@@ -52,7 +52,7 @@ object FamilyWatch {
         if (n.category == Notification.CATEGORY_CALL) {
             // Ringing asks for the whole screen; answered, it no longer does.
             if (n.fullScreenIntent != null && ours(ctx, n, title)) {
-                if (calls.add(key)) LoudAlert.ringFor(ctx, key, "📞 $title", CasaText.t("devices.loud_calling"), n.contentIntent)
+                if (calls.add(key)) LoudAlert.ringFor(ctx, key, "📞 $title", CasaText.t("devices.loud_calling"), n.contentIntent, urgent = true)
             } else if (calls.remove(key)) LoudAlert.stop(ctx, key)
             return
         }
@@ -91,6 +91,8 @@ object FamilyWatch {
     fun due(ctx: Context, key: String, title: String, text: String) {
         if (key !in showing) return
         rung[key] = newest[key].orEmpty()
-        LoudAlert.ringFor(ctx, key, "💬 $title", text, showing[key])
+        // Said above as if it had rung: a newer one, in the morning, rings.
+        if (NightQuiet.now()) return
+        LoudAlert.ringFor(ctx, key, "💬 $title", text, showing[key], urgent = false)
     }
 }

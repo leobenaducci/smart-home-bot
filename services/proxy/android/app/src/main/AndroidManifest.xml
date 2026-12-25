@@ -277,6 +277,9 @@
         <receiver
             android:name=".ring.LoudAlert$Receiver"
             android:exported="false" />
+        <receiver
+            android:name=".ring.SoundLater$Receiver"
+            android:exported="false" />
         <!-- A family message arriving as an SMS. Exported, and guarded by the
              permission only the system's SMS provider holds. -->
         <receiver

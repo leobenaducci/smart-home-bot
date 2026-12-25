@@ -15,6 +15,7 @@ import com.chat.app.AppLog
 import com.chat.app.R
 import com.chat.app.ring.AlarmSound
 import com.chat.app.ring.LoudAlert
+import com.chat.app.ring.NightQuiet
 import org.json.JSONObject
 
 /**
@@ -26,6 +27,7 @@ import org.json.JSONObject
  *
  * One vibration for however many threads are alerting, and one sound for the
  * urgent ones among them; a notification per thread, with Ver and Posponer.
+ * At night ([NightQuiet]) only an urgent one does that; the rest is shown.
  * "Seen" arrives from the portal (family_stop) when the thread is opened on
  * any of this person's devices, or is set here when it is opened on this one.
  */
@@ -41,6 +43,8 @@ object FamilyAlert {
 
     private val handler = Handler(Looper.getMainLooper())
     private val active = linkedMapOf<String, Alert>()
+    /** Threads shown without a sound because it is night. */
+    private val hushed = mutableSetOf<String>()
     private val snoozed = mutableMapOf<String, Runnable>()
 
     fun ensureChannel(ctx: Context) {
@@ -64,7 +68,15 @@ object FamilyAlert {
         snoozed.remove(a.thread)?.let { handler.removeCallbacks(it) }
         active[a.thread] = a
         AppLog.log(ctx, TAG, "alert ${a.thread}" + if (a.urgent) " (urgent)" else "")
+        if (!a.urgent && NightQuiet.now()) {
+            hushed += a.thread
+            settle(ctx)
+            post(ctx, a)
+            return
+        }
+        hushed -= a.thread
         AlarmSound.vibrate(ctx, TAG)
+        if (!a.urgent) LoudAlert.hushAtNight(ctx.applicationContext, DUE)
         if (active.values.any { it.urgent }) AlarmSound.ring(ctx, TAG, full = true)
         // From the first one: neither another message nor a re-push puts it off.
         // An alarm: this phone's own timers stop while it sleeps.
@@ -111,11 +123,20 @@ object FamilyAlert {
     }
 
     private fun settle(ctx: Context) {
-        if (active.isEmpty()) {
+        hushed.retainAll(active.keys)
+        if (hushed.size == active.size) {
             LoudAlert.cancelDue(ctx.applicationContext, DUE)
+            LoudAlert.cancelHush(ctx.applicationContext, DUE)
             waiting = false
             AlarmSound.stop(ctx, TAG)
         } else if (active.values.none { it.urgent }) AlarmSound.quiet(ctx, TAG)
+    }
+
+    /** The night starts: what is not urgent stops sounding, and stays on screen. */
+    @Synchronized
+    fun nightFalls(ctx: Context) {
+        hushed += active.values.filter { !it.urgent }.map { it.thread }
+        settle(ctx)
     }
 
     /** Vibrating and still not seen after a while: it rings, if this phone asked for that and is silenced. */
@@ -124,7 +145,7 @@ object FamilyAlert {
 
     @Synchronized
     fun unanswered(ctx: Context) {
-        if (active.isNotEmpty() && LoudAlert.on(ctx, LoudAlert.FAMILY) && LoudAlert.silenced(ctx))
+        if (active.size > hushed.size && LoudAlert.on(ctx, LoudAlert.FAMILY) && LoudAlert.silenced(ctx))
             AlarmSound.ring(ctx, TAG, full = false)
     }
 
@@ -143,7 +164,9 @@ object FamilyAlert {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val title = (if (a.urgent) "‼ " + ctx.getString(R.string.urgent_caps) + " · " else "👪 ") + a.threadName
-        val n = NotificationCompat.Builder(ctx, CHANNEL)
+        val quiet = a.thread in hushed
+        if (quiet) NightQuiet.ensureChannel(ctx)
+        val n = NotificationCompat.Builder(ctx, if (quiet) NightQuiet.CHANNEL else CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_ntfy)
             .setContentTitle(title)
             .setContentText("${a.fromName}: ${a.text}")

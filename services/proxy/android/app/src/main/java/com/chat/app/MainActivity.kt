@@ -902,6 +902,7 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         // Its notification tapped with the chat already in front: onStart does not run again.
         com.chat.app.ring.LoudAlert.stopPushed(applicationContext)
+        com.chat.app.ring.SoundLater.seenAll(applicationContext)
         if (intent.getBooleanExtra(EXTRA_DEEP_LINK, false)) {
             pendingChatReload = true
             pendingChatUrl = deepLinkUrl(intent.getStringExtra(EXTRA_OPEN_URL))
@@ -942,6 +943,7 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         networkWatch.start()
         com.chat.app.ring.LoudAlert.stopPushed(applicationContext)
+        com.chat.app.ring.SoundLater.seenAll(applicationContext)
         // elapsedRealtime, never wall time: a lock whose timeout is measured
         // on a clock the user can set is a lock the user can set open.
         val needsAuth = lock.needsAuthOnForeground(SystemClock.elapsedRealtime())

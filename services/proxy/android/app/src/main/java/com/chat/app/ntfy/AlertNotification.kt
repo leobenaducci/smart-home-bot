@@ -8,6 +8,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import com.chat.app.MainActivity
 import com.chat.app.R
+import com.chat.app.ring.NightQuiet
+import com.chat.app.ring.SoundLater
 import org.json.JSONArray
 
 /**
@@ -39,7 +41,9 @@ object AlertNotification {
      * when expanded; [withActions] false drops the buttons for the brief
      * in-flight state, so the same option can't be fired twice. [keep] holds
      * it on screen until a button or a tap answers it; it goes by itself after
-     * [KEEP_MS], in case it was answered somewhere else.
+     * [KEEP_MS], in case it was answered somewhere else. Not [urgent]: it makes
+     * no sound at night ([NightQuiet]), and by day it vibrates first: [unseen] is
+     * the second post, with the sound ([SoundLater]).
      */
     fun post(
         context: Context,
@@ -52,6 +56,8 @@ object AlertNotification {
         withActions: Boolean = true,
         loud: Boolean = false,
         keep: Boolean = false,
+        urgent: Boolean = false,
+        unseen: Boolean = false,
     ) {
         if (notifId == 0) return
         val tapIntent = PendingIntent.getActivity(
@@ -63,8 +69,14 @@ object AlertNotification {
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val quiet = !loud && !urgent && NightQuiet.now()
+        if (quiet) NightQuiet.ensureChannel(context)
+        // Not for the states after a button: those are being looked at.
+        val first = !loud && !urgent && !quiet && !unseen && statusLine == null && SoundLater.applies(context)
+        if (first) SoundLater.ensureChannel(context)
         val builder = NotificationCompat.Builder(context,
-            if (loud) com.chat.app.ring.LoudAlert.CHANNEL else CHANNEL_MESSAGES)
+            if (loud) com.chat.app.ring.LoudAlert.CHANNEL else if (quiet) NightQuiet.CHANNEL
+            else if (first) SoundLater.CHANNEL else CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.ic_stat_ntfy)
             .setContentTitle(title.ifBlank { context.getString(R.string.assistant_name) })
             .setContentText(statusLine ?: body)
@@ -74,7 +86,7 @@ object AlertNotification {
             // Every state after the first is a replacement of a notification
             // the user is already looking at — buzzing again on each one would
             // punish them for pressing the button.
-            .setOnlyAlertOnce(true)
+            .setOnlyAlertOnce(!unseen)
         if (keep) builder.setOngoing(true).setTimeoutAfter(KEEP_MS)
         if (statusLine != null) {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText("$body\n\n$statusLine"))
@@ -83,10 +95,11 @@ object AlertNotification {
             // Rings until it is opened, answered with a button or swiped away.
             com.chat.app.ring.LoudAlert.ensureChannel(context)
             builder.setDeleteIntent(com.chat.app.ring.LoudAlert.stopIntent(context, "push:$notifId"))
-            com.chat.app.ring.LoudAlert.ring(context, "push:$notifId")
+            com.chat.app.ring.LoudAlert.ring(context, "push:$notifId", urgent)
         }
         if (withActions) addActions(context, builder, notifId, title, body, click, actionsJson)
         runCatching { NotificationManagerCompat.from(context).notify(notifId, builder.build()) }
+        if (first) SoundLater.schedule(context, notifId, title, body, click, actionsJson, keep)
     }
 
     /**

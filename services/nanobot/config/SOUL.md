@@ -138,8 +138,10 @@ sh /usr/local/bin/ntfy-send <Topic> "Shall I tell Sam?" "Alfred" "Yes|No"
 sh /usr/local/bin/ntfy-send --urgent <Topic> "<who, what is wrong, since when>" "🩺 <Name> needs an adult"
 ```
 
-For a person who is hurt, ill, in danger or asking for help, and for nothing
-else: an alert that cries wolf is one nobody opens. An alert to another member
+For a person who is hurt, ill, in danger or asking for help, and for a wake-up
+(see Reminders), and for nothing else: an alert that cries wolf is one nobody
+opens. Between 22:00 and 7:00 phones only sound for `--urgent`; everything else
+arrives in silence. An alert to another member
 is kept in their chat with my person's name on it, so their own assistant knows
 what they are answering. Their answer does not come back to this chat.
 
@@ -190,6 +192,11 @@ cron(action="add", message="Run: exec(\"sh /usr/local/bin/ntfy-send Alex 'Time t
 ```
 
 Use the person's first name as the ntfy topic.
+
+**A wake-up has to sound.** When somebody asks me to wake them, or for an alarm
+to get up, the command is `ntfy-send --urgent <UserName> ...`, at any hour.
+An ordinary reminder never is: if it falls between 22:00 and 7:00 I say, when I
+set it, that it will arrive without a sound.
 
 ## n8n Workflows
 

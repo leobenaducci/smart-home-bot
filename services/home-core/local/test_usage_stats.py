@@ -537,6 +537,7 @@ check("a row that does not say its provider stays unknown", rows[3][3] is None, 
 # --- What one person may spend in a month --------------------------------------
 print("\na monthly limit per person: a warning, a pause, an approval")
 import hashlib  # noqa: E402
+from unittest import mock  # noqa: E402
 import json  # noqa: E402
 
 pushed = []
@@ -675,6 +676,15 @@ code, titles = health(problems=[cam], over=True)
 check("  and one when it is over, still saying what", len(titles) == ADMINS and 'Patio' in pushed[0][2], pushed)
 code, titles = health(problems=[cam] * 5)
 check("many at once are one push", len(titles) == ADMINS and '5' in titles[0], titles)
+# Every check above stops at the stub; for a day the real push failed on the tags.
+sent = []
+with mock.patch.object(A, 'NTFY_BASE_URL', 'http://ntfy.invalid'), mock.patch.object(
+        A.requests, 'post', lambda url, **kw: sent.append(kw) or mock.Mock(ok=True)):
+    said = [A.send_ntfy('Tomi', 'x', tags=t) for t in (['warning'], 'bell', ['warning', 'bell'])]
+    A.send_ntfy('Tomi', 'x', title='cámara')
+check("an accented title is one the server can read", sent.pop()['headers']['Title'] == '=?UTF-8?B?Y8OhbWFyYQ==?=')
+check("tags may be a list or a string, and reach ntfy as one header",
+      said == [True] * 3 and [k['headers']['Tags'] for k in sent] == ['warning', 'bell', 'warning,bell'], (said, sent))
 check("only the watcher's own texts can be sent",
       health(problems=[{**cam, 'what': 'spend.hard_title'}]) == (400, []) and health(problems='x') == (400, [])
       and health() == (400, []))

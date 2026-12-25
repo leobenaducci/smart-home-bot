@@ -51,7 +51,8 @@ class ShareActivity : Activity() {
         private const val TAG = "AlfredShare"
         private const val MAX_BYTES = 20L * 1024 * 1024   // matches DOC_MAX_UPLOAD
         private const val MAX_FILES = 5                   // matches DOC_MAX_PER_MESSAGE
-        private val http = OkHttpClient.Builder().callTimeout(120, TimeUnit.SECONDS).build()
+        private val http = OkHttpClient.Builder().callTimeout(120, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS).writeTimeout(120, TimeUnit.SECONDS).build()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

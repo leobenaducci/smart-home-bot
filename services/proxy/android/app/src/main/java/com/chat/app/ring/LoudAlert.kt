@@ -36,6 +36,8 @@ object LoudAlert {
     const val FAMILY = "family"
     private const val ACTION_STOP = "com.chat.app.ring.LOUD_STOP"
     private const val ACTION_DUE = "com.chat.app.ring.LOUD_DUE"
+    private const val ACTION_NIGHT = "com.chat.app.ring.LOUD_NIGHT"
+    private const val ACTION_SOUND = "com.chat.app.ring.LOUD_SOUND"
     private const val EXTRA_KEY = "key"
     /** How long a family message waits for an answer before it rings. */
     const val WAIT_MS = 5 * 60_000L
@@ -79,19 +81,35 @@ object LoudAlert {
 
     /** Whether a notification pushed by the house, with these tags, should ring now. */
     fun wanted(ctx: Context, tags: Collection<String>, priority: Int): Boolean =
-        ((priority >= 4 && on(ctx, URGENT)) || ("alarm_clock" in tags && on(ctx, REMINDERS))) && silenced(ctx)
+        chosen(tags, priority, on(ctx, URGENT), on(ctx, REMINDERS), NightQuiet.now()) && silenced(ctx)
 
+    /** A reminder does not ring at night ([NightQuiet]); an urgent alert does. */
+    internal fun chosen(tags: Collection<String>, priority: Int, urgent: Boolean, reminders: Boolean, night: Boolean): Boolean =
+        (priority >= 4 && urgent) || ("alarm_clock" in tags && reminders && !night)
+
+    /** Not [urgent]: it only vibrates for the first [SoundLater.WAIT_MS], and goes
+     *  quiet by itself when the night starts, staying on screen. */
     @Synchronized
-    fun ring(ctx: Context, key: String) {
+    fun ring(ctx: Context, key: String, urgent: Boolean) {
         active += key
+        if (!urgent) hushAtNight(ctx, key)
         AppLog.log(ctx, TAG, "ringing for ${key.substringBefore(':')}")
         AlarmSound.vibrate(ctx, key)
-        AlarmSound.ring(ctx, key, full = false)
+        if (urgent) AlarmSound.ring(ctx, key, full = false)
+        else wakeIn(ctx, SoundLater.WAIT_MS, broadcast(ctx, ACTION_SOUND, key))
+    }
+
+    /** It vibrated and nobody answered it. */
+    @Synchronized
+    private fun sound(ctx: Context, key: String) {
+        if (key in active && !NightQuiet.now()) AlarmSound.ring(ctx, key, full = false)
     }
 
     @Synchronized
     fun stop(ctx: Context, key: String) {
         cancelDue(ctx, key)
+        cancelHush(ctx, key)
+        unwake(ctx, broadcast(ctx, ACTION_SOUND, key))
         if (!active.remove(key)) return
         AlarmSound.stop(ctx, key)
         if (!key.startsWith("push:")) NotificationManagerCompat.from(ctx).cancel(key, 0)
@@ -111,13 +129,30 @@ object LoudAlert {
 
     /** Ring for [key] in [WAIT_MS] unless [stop] comes first. An alarm, not a timer: a phone lying still sleeps. */
     fun ringLater(ctx: Context, key: String, title: String = "", text: String = "") {
+        wakeIn(ctx, WAIT_MS, broadcast(ctx, ACTION_DUE, key) { putExtra("title", title); putExtra("text", text) })
+    }
+
+    internal fun wakeIn(ctx: Context, ms: Long, pi: PendingIntent) =
+        wake(ctx, AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + ms, pi)
+
+    internal fun unwake(ctx: Context, pi: PendingIntent) {
+        ctx.getSystemService(AlarmManager::class.java)?.cancel(pi)
+    }
+
+    /** What is not urgent stops sounding when the night starts. */
+    fun hushAtNight(ctx: Context, key: String) =
+        wake(ctx, AlarmManager.RTC_WAKEUP, NightQuiet.nextStart(), broadcast(ctx, ACTION_NIGHT, key))
+
+    fun cancelHush(ctx: Context, key: String) {
+        ctx.getSystemService(AlarmManager::class.java)?.cancel(broadcast(ctx, ACTION_NIGHT, key))
+    }
+
+    private fun wake(ctx: Context, type: Int, at: Long, pi: PendingIntent) {
         val am = ctx.getSystemService(AlarmManager::class.java) ?: return
-        val pi = broadcast(ctx, ACTION_DUE, key) { putExtra("title", title); putExtra("text", text) }
-        val at = SystemClock.elapsedRealtime() + WAIT_MS
         val exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
         runCatching {
-            if (exact) am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
-            else am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+            if (exact) am.setExactAndAllowWhileIdle(type, at, pi)
+            else am.setAndAllowWhileIdle(type, at, pi)
         }
     }
 
@@ -126,7 +161,7 @@ object LoudAlert {
     }
 
     /** Ring for something another app showed, with a notification of its own to stop it from. */
-    fun ringFor(ctx: Context, key: String, title: String, text: String, open: PendingIntent?) {
+    fun ringFor(ctx: Context, key: String, title: String, text: String, open: PendingIntent?, urgent: Boolean) {
         if (!on(ctx, FAMILY) || !silenced(ctx)) return
         ensureChannel(ctx)
         val stop = stopIntent(ctx, key)
@@ -141,7 +176,7 @@ object LoudAlert {
             .setContentIntent(open ?: stop)
             .addAction(0, CasaText.t("devices.loud_silence"), stop)
             .build()
-        ring(ctx, key)
+        ring(ctx, key, urgent)
         runCatching { NotificationManagerCompat.from(ctx).notify(key, 0, n) }
     }
 
@@ -151,6 +186,8 @@ object LoudAlert {
             val key = intent.getStringExtra(EXTRA_KEY) ?: return
             when (intent.action) {
                 ACTION_STOP -> stop(ctx, key)
+                ACTION_SOUND -> sound(ctx, key)
+                ACTION_NIGHT -> if (key == FamilyAlert.DUE) FamilyAlert.nightFalls(ctx) else AlarmSound.stop(ctx, key)
                 ACTION_DUE -> if (key == FamilyAlert.DUE) FamilyAlert.unanswered(ctx) else FamilyWatch.due(ctx, key,
                     intent.getStringExtra("title").orEmpty(), intent.getStringExtra("text").orEmpty())
             }
