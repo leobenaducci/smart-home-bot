@@ -62,3 +62,22 @@ async def test_an_unreadable_answer_falls_back_the_same_way():
 def test_attachments_still_skip_the_model():
     got = TurnClassifier(_Provider(), "m").fast_path("mirá esto", attachments=1)
     assert got is not None and got.label == "complex"
+
+
+async def test_the_classifier_alone_asks_the_houses_own_server_not_to_think(monkeypatch):
+    monkeypatch.setenv("NANOBOT_HOUSEHOLD", "1")
+    from types import SimpleNamespace
+
+    from nanobot.household.compat_retries import LOCAL_EFFORT_NONE, sends_effort_none
+
+    local, cloud = SimpleNamespace(name="programmer_local"), SimpleNamespace(name="custom")
+    seen = []
+
+    class Provider:
+        async def chat(self, **kw):
+            seen.append((sends_effort_none(local), sends_effort_none(cloud)))
+            return SimpleNamespace(content='{"label": "action", "reason": "x"}')
+
+    got = await TurnClassifier(Provider(), "m").classify("prende la luz")
+    assert got.source == "model" and seen == [(True, False)]
+    assert not sends_effort_none(local) and LOCAL_EFFORT_NONE.get() is False

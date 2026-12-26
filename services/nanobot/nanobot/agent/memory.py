@@ -1037,6 +1037,9 @@ class MemoryArchiver:
             session_summary=session_summary,
             workspace=workspace,
         )
+        # household: this prompt is not the one the turns were sent (no persona block), so Claude refuses
+        # their thinking and the call goes twice; a summary has no use for it.
+        history_messages = [{k: v for k, v in m.items() if k != "thinking_blocks"} for m in history_messages]
         tools = self._get_tool_definitions()
         return await self.archive(
             messages,

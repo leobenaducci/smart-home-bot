@@ -11,6 +11,13 @@ from nanobot.providers.anthropic_provider import AnthropicProvider
 
 
 
+@pytest.fixture(autouse=True)
+def _nothing_refused_yet():
+    AnthropicProvider._refused_thinking.clear()
+    yield
+    AnthropicProvider._refused_thinking.clear()
+
+
 def _final_message_stub(text: str) -> SimpleNamespace:
     return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)], stop_reason="end_turn",
                            usage=SimpleNamespace(input_tokens=3, output_tokens=2, cache_creation_input_tokens=None,
@@ -103,3 +110,37 @@ async def test_chat_stream_retries_once_and_other_errors_are_not_retried() -> No
     provider._client.messages.stream = MagicMock(return_value=other)
     r = await provider.chat_stream(messages=list(HISTORY))
     assert r.finish_reason == "error" and provider._client.messages.stream.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_what_was_refused_is_not_sent_again_and_newer_thinking_stays() -> None:
+    provider = AnthropicProvider(api_key="sk-test")
+    provider._client = MagicMock()
+    ok = _final_message_stub("ok")
+    provider._client.messages.create = AsyncMock(side_effect=[Exception(REFUSAL), ok, ok])
+    await provider.chat(messages=list(HISTORY))
+    # the history still holds s1 and s2; s3 was signed for one without them
+    later = [*HISTORY, {"role": "assistant", "content": "You're welcome",
+                        "thinking_blocks": [{"type": "thinking", "thinking": "c", "signature": "s3"}]},
+             {"role": "user", "content": "and tomorrow?"}]
+    await provider.chat(messages=later)
+    sent = [c.kwargs["messages"] for c in provider._client.messages.create.await_args_list]
+    assert len(sent) == 3                                       # one call, not a refusal and a retry
+    assert [name for _, name in _thinking(sent[2])] == ["s3"]
+    assert "Good morning, sunny today." in str(sent[2])         # only the thinking goes
+    assert later[1]["thinking_blocks"][0]["signature"] == "s1"  # the history is left as it is
+
+
+def test_the_log_says_what_changed() -> None:
+    from loguru import logger
+
+    lines: list[str] = []
+    sink = logger.add(lambda m: lines.append(str(m)), level="WARNING", format="{message}")
+    try:
+        for tail in ("", " That setting requires the `x` value in the `anthropic-beta` header. The `system` prompt differs."):
+            kwargs = {"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "a", "signature": "s1"}, {"type": "text", "text": "ok"}]}]}
+            AnthropicProvider._without_unbound_thinking(kwargs, Exception(REFUSAL.replace(".'}}", "." + tail + "'}}")))
+    finally:
+        logger.remove(sink)
+    assert "(no reason given)" in lines[0] and "(The `system` prompt differs.)" in lines[1]

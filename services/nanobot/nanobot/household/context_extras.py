@@ -11,34 +11,45 @@ ContextBuilder:
   prompt** for that turn instead (system prompts are rebuilt, never stored).
   A turn that brings none (a finished background task, a cron turn) reuses
   the last copy remembered on the session, as the fork did.
-- **Recent History**: this session's not-yet-dreamt history summaries, put in
-  front of the current user message only (never persisted; volatile text
-  after the stable prefix, the fork's cache rule). Entries match on upstream's
-  ``session_key`` or the fork's older ``session`` tag.
+- **Recent History**: this session's not-yet-dreamt history summaries, after
+  the standing context. Entries match on upstream's ``session_key`` or the
+  fork's older ``session`` tag.
 - **contextBlockLimit**: the most conversation history (tokens, system
   prompt excluded) a turn may carry; older messages are dropped at a legal
-  boundary. Upstream removed the setting in favour of ContextGovernor and
-  compaction; ``null`` (the default) leaves upstream's behaviour alone.
+  boundary, a quarter of the limit at a time. Upstream removed the setting in
+  favour of ContextGovernor and compaction; ``null`` (the default) leaves
+  upstream's behaviour alone.
+
+**What was sent stays as it was sent.** Claude ties each thinking block to all
+that came before it (system, tools, earlier messages) and refuses it once any
+of that changes, so a running conversation only grows at its end. Four things
+here broke that until 2026-12-26: a chat an event had opened got its persona in
+the system prompt with the person's first message; the plan note and Recent
+History were put in a message and gone from it the next turn; and the limit
+dropped one more old message every turn. Hence ``Standing`` (a block that
+changes mid-chat goes with that turn's message and stays there), the note kept
+with its message, Recent History in the system prompt, and the limit in steps.
 """
 
 from __future__ import annotations
 
 import contextvars
+from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
 
 from nanobot.household import standing_context
 
-STANDING_KEY = "household_standing_context"
+STANDING_KEY = "household_standing_context"  # the newest block this chat was sent
+PINNED_KEY = "household_standing_pinned"  # the one its system prompt carries
+UPDATE_SOURCE = "household_standing_update"
+NOTE_SOURCE = "household_turn_note"
 MAX_RECENT_HISTORY = 50
 MAX_HISTORY_CHARS = 32_000
 
 TURN_STANDING: contextvars.ContextVar[str] = contextvars.ContextVar("household_standing", default="")
 TURN_RECENT: contextvars.ContextVar[str] = contextvars.ContextVar("household_recent", default="")
-# A per-turn instruction for the model (plans: "this request takes several
-# steps"), in front of this turn's message only, never persisted.
-TURN_NOTE: contextvars.ContextVar[str] = contextvars.ContextVar("household_turn_note", default="")
 
 # A turn driven by somebody else's WhatsApp message: the prompt is built without
 # the owner's memory, profile and family. The frame tells Alfred not to share
@@ -46,13 +57,56 @@ TURN_NOTE: contextvars.ContextVar[str] = contextvars.ContextVar("household_turn_
 TURN_STRANGER: contextvars.ContextVar[bool] = contextvars.ContextVar("household_turn_stranger", default=False)
 
 
-def take_standing(session: Any, content: Any) -> tuple[Any, str]:
-    """(content to persist and route, standing text for the system prompt)."""
+@dataclass(frozen=True)
+class Standing:
+    """Where this turn's standing context goes."""
+
+    system: str = ""  # in the system prompt
+    update: str = ""  # with this turn's message, and kept there
+
+
+_UPDATE_HEAD = "[Standing instructions for this conversation from here on, set by the house]"
+
+
+def _update_text(text: str) -> str:
+    return f"{_UPDATE_HEAD}\n{text.strip()}"
+
+
+def _last_update(messages: list[dict[str, Any]]) -> str:
+    """The newest message in *messages* that carries a standing update, or ""."""
+    for message in reversed(messages):
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "\n".join(str(b.get("text") or "") for b in content if isinstance(b, dict))
+        if message.get("role") == "user" and isinstance(content, str) and _UPDATE_HEAD in content:
+            return content
+    return ""
+
+
+def take_standing(session: Any, content: Any, limit: int | None = None) -> tuple[Any, Standing]:
+    """(content to persist and route, where the standing context goes).
+
+    A chat keeps the block its system prompt began with; a different one goes
+    with the message that brought it. With nothing to replay (a new chat, or
+    one just compacted) the newest block is the one it begins with."""
+    before = newest = session.metadata.get(STANDING_KEY, "") or ""
     if isinstance(content, str) and (block := standing_context.extract(content)):
-        if session.metadata.get(STANDING_KEY) != block:
-            session.metadata[STANDING_KEY] = block
-        return standing_context.for_history(content), standing_context.for_prompt(block)
-    return content, standing_context.for_prompt(session.metadata.get(STANDING_KEY, "") or "")
+        newest = block
+        content = standing_context.for_history(content)
+    replayed = _within(session.get_text_history(), limit)
+    pinned = session.metadata.get(PINNED_KEY)
+    if not any(m.get("role") == "assistant" for m in replayed):
+        pinned = newest
+    elif pinned is None:  # a chat from before blocks were pinned
+        pinned = before
+    if session.metadata.get(STANDING_KEY, "") != newest:
+        session.metadata[STANDING_KEY] = newest
+    if (newest or pinned) and session.metadata.get(PINNED_KEY) != pinned:
+        session.metadata[PINNED_KEY] = pinned
+    want = standing_context.for_prompt(newest)
+    last = _last_update(replayed)
+    in_force = _update_text(want) in last if last else newest == pinned
+    return content, Standing(standing_context.for_prompt(pinned), "" if in_force else _update_text(want))
 
 
 def recent_history(memory: Any, session_key: str | None) -> str:
@@ -74,22 +128,32 @@ def recent_history(memory: Any, session_key: str | None) -> str:
 
 
 def limit_history(history: list[dict[str, Any]], limit: int | None) -> list[dict[str, Any]]:
+    kept = _within(history, limit)
+    if kept is not history:
+        logger.info("contextBlockLimit {}: history {} -> {} messages", limit, len(history), len(kept))
+    return kept
+
+
+def _within(history: list[dict[str, Any]], limit: int | None) -> list[dict[str, Any]]:
     if not limit or not history:
         return history
     from nanobot.utils.helpers import estimate_message_tokens, find_legal_message_start
 
-    total, start = 0, len(history)
-    for i in range(len(history) - 1, -1, -1):
-        total += estimate_message_tokens(history[i])
-        if total > limit:
-            break
-        start = i
+    # The cut moves in steps, measured from the front of the history: dropping
+    # one more message each turn changed what every later one was said after.
+    sizes = [estimate_message_tokens(m) for m in history]
+    over = sum(sizes) - limit
+    if over <= 0:
+        return history
+    step = max(1, limit // 4)
+    drop, start = -(-over // step) * step, 0
+    while start < len(history) and drop > 0:
+        drop -= sizes[start]
+        start += 1
     if start == 0:
         return history
     kept = history[start:]
-    kept = kept[find_legal_message_start(kept):]
-    logger.info("contextBlockLimit {}: history {} -> {} messages", limit, len(history), len(kept))
-    return kept
+    return kept[find_legal_message_start(kept):]
 
 
 def install(loop: Any) -> None:
@@ -107,7 +171,7 @@ def install(loop: Any) -> None:
 
     def current_message(current: str, **kwargs: Any) -> dict[str, Any]:
         message = build_current_message(current, **kwargs)
-        recent = "\n\n".join(p for p in (TURN_RECENT.get(), TURN_NOTE.get()) if p)
+        recent = TURN_RECENT.get()
         if recent and message.get("role") == "user":
             content = message.get("content")
             if isinstance(content, str):
@@ -120,5 +184,5 @@ def install(loop: Any) -> None:
     context.build_current_message = current_message
 
 
-__all__ = ["STANDING_KEY", "TURN_NOTE", "TURN_RECENT", "TURN_STANDING", "TURN_STRANGER", "install", "limit_history",
-           "recent_history", "take_standing"]
+__all__ = ["NOTE_SOURCE", "PINNED_KEY", "STANDING_KEY", "Standing", "TURN_RECENT", "TURN_STANDING", "TURN_STRANGER",
+           "UPDATE_SOURCE", "install", "limit_history", "recent_history", "take_standing"]

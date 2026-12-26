@@ -151,6 +151,12 @@ landed:
 The classifier alone, on the 28 labelled cases in `bench/cases.json`:
 `complex` 5/5, every miss a chat↔action swap (same tier), median 397 ms.
 
+On the house's own model server (`programmer-local:`) the classifier's request
+says not to think, and only that one: with thinking on, 23 turns of 24 got no
+label, each after up to `timeout_s` (2026-12-26). On the 49 labelled
+runs, Qwen4 scored 42 without thinking against 36 with it. The first call after
+another prompt used the server is slower, and can still time out.
+
 ## Watching it
 
 Every usage record carries `tier`, `label` and `route_source`
@@ -169,3 +175,26 @@ docker exec nanobot-user1 python /app/bench/model_bench.py --classify-only --mod
 
 The `routing` list in `bench/cases.json` is the labelled set; today's failed
 chats are the right thing to add to it.
+
+## A running chat only grows at its end
+
+Claude ties each of its thinking blocks to everything that came before it --
+system prompt, tools, earlier messages -- and refuses the request (a 400, "bound
+to a different conversation") once any of that has changed. So what a turn sent
+stays as it was sent, and anything new goes with the newest message:
+
+- **The persona block** the portal sends stays in the system prompt as the chat
+  began with it. A different one -- or the first one, in a chat an event opened
+  -- goes with the message that brought it and is kept there. After a
+  compaction the newest one moves to the system prompt.
+- **The note to plan** is kept with its message. The chat page, summaries and
+  memory never show it.
+- **Recent History** is in the system prompt, not in the message.
+- **`contextBlockLimit`** drops old messages a quarter of the limit at a time,
+  not one more each turn.
+
+A deploy, an edited memory or a new skill still changes the system prompt. The
+request is then sent once more without the refused thinking, and the
+assistant's log says what Claude found changed. Measured 2026-12-26 on Haiku
+5.5 with an invented chat of six turns: three were refused before, none after.
+`tests/household/test_context_extras.py` holds it.

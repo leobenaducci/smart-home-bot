@@ -40,6 +40,9 @@ os.environ.update(SECRET_KEY="t" * 32, PROXY_SHARED_SECRET="p" * 32, DEBUG_API_K
                   HOMECORE_MEMBERS="user1,user2", HOMECORE_ADMIN_MEMBERS="user1,user2",
                   HOMECORE_MEMBER_FOLDERS="user1:tomi,user2:mora", FAMILY_FILE=os.path.join(dst, "family.json"),
                   HOME_STACK_DEFAULT_LOCALE="es", HOME_STACK_LOCALES="es,en")
+# It is midday in this house whenever this runs: a message is made two hours old
+# below, and shortly after midnight that is yesterday's, not in today's history.
+os.environ["TASKS_TZ"] = "Etc/GMT%+d" % (time.gmtime().tm_hour - 12)
 with open("family.json", "w", encoding="utf-8") as f:
     json.dump({"people": [{"person": "tomi", "member": "user1", "display_name": "Tomi"},
                           {"person": "mora", "member": "user2", "display_name": "Mora"}],
