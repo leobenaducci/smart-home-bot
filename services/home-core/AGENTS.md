@@ -1610,6 +1610,12 @@ Alfred's turn on it in the background, same as `/chat/voice`. The question is
 quoted into the message because a push can sit unread for an hour and a bare
 "Yes" three messages later is a guess.
 
+A question from the WhatsApp or email reader posts `{ask: <id>, answer}` instead
+(`note` when it was typed in the notification). It is answered once, by the
+reader that asked and on the Private profile's local model (`_ask_take`,
+`reader_asks` in `whatsapp.db`), never in the conversation on screen: what it
+quotes is somebody's WhatsApp or email.
+
 ## Backup dashboard
 `/backups` + `/api/backup-history*` only **display** backup runs reported by an
 external job (POSTed to the backup-ingest server). The actual backup job (what

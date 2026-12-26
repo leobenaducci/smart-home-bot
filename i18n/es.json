@@ -2870,6 +2870,7 @@
   "chat.see_product": "Ver el producto",
   "chat.open_profession": "Abrir {name}",
   "chat.ask_other": "Otra cosa…",
+  "chat.ask_failed": "Alfred no pudo hacer nada con tu respuesta «{answer}»: el modelo de la casa no responde. Tócala de nuevo en un rato.",
   "chat.copy_failed": "No se pudo copiar",
   "chat.attached_image": "imagen adjunta",
   "chat.other_branch": "Ver la otra continuación",

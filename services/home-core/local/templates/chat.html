@@ -1230,6 +1230,8 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     .ask-opt.ask-big { font-size:1.5rem; line-height:1; padding:9px 22px; text-align:center; }
     .ask-q[hidden], .ask-opts[hidden] { display:none; }
     .ask-other { background:transparent; color:var(--ink-soft); }
+    .ask-write { flex:1; min-width:150px; font:inherit; font-size:.88rem; padding:7px 12px;
+                 border:1px solid var(--line); border-radius:999px; background:var(--paper2); color:var(--ink); }
     /* Answered: it stays legible in the transcript but stops inviting a tap. */
     .ask-card.spent { border-left-color:var(--line); }
     .ask-card.spent .ask-other { display:none; }
@@ -2416,7 +2418,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       addMessage(m.text || '', m.role, null, m.ts,
                  { interrupted: m.interrupted, fromParent: m.from_parent, feedback: m.feedback,
                    waDraft: m.wa_draft, waDraftState: m.wa_draft_state, retry: m.retry,
-                   waMode: m.wa_mode, waModeState: m.wa_mode_state });
+                   waMode: m.wa_mode, waModeState: m.wa_mode_state, ask: m.ask_card });
       if (work && (work.files || []).length) messagesEl.appendChild(filesCard(work));
     });
     markFixConversation(msgs);
@@ -4622,7 +4624,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     if (last < text.length) appendInlineMarkdown(textSpan, text.slice(last));
     // Alfred's own replies only (addMessage marks them), and only when he did
     // not already draw a card for it.
-    if (textSpan._bot && !textSpan._waDraft && !textSpan._waMode && !blocks.some(function (b) { return b.type === 'ask' || b.type === 'sino'; })
+    if (textSpan._bot && !textSpan._waDraft && !textSpan._waMode && !textSpan._ask && !blocks.some(function (b) { return b.type === 'ask' || b.type === 'sino'; })
         && yesNoTail(text)) {
       var yn = parseYesNoBlock('');
       textSpan.appendChild(buildAskEl({ q: '', opts: yn.opts, values: yn.values, big: true }));
@@ -4707,6 +4709,62 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     return box;
   }
 
+  /* A question from the WhatsApp or email reader, with its likely answers. The
+     tap goes to the portal and back to the reader that asked, on the house's
+     own model -- not into this conversation, which runs on another. The same
+     buttons are on the notification; the first one pressed is the answer. */
+  var ASK_FAILED_T = {{ t('chat.not_saved_short') | tojson }};
+  function buildReaderAskEl(card) {
+    var box = document.createElement('div'); box.className = 'ask-card';
+    var note = document.createElement('div'); note.className = 'ask-q';
+    var list = document.createElement('div'); list.className = 'ask-opts';
+    function show(c, failed) {
+      var open = c.state === 'pending';
+      note.textContent = failed ? ASK_FAILED_T : open ? '' : (c.state === 'done' ? '✓ ' : '⏳ ') + c.answer;
+      note.hidden = !note.textContent;
+      list.hidden = !open;
+      box.classList.toggle('spent', !open);
+    }
+    async function answer(text) {
+      show({ state: 'answering', answer: text });
+      var now = null;
+      try {
+        var r = await fetch('/chat/ask-answer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN },
+          body: JSON.stringify({ ask: card.id, answer: text }) });
+        if (r.ok) now = (await r.json()).card;
+      } catch (e) {}
+      if (!now) { show(card, true); return; }
+      // Repaints of this same page draw from here, not from the server.
+      allMsgs.forEach(function (m) { if (m.ask === card.id) m.ask_card = now; });
+      show(now);
+      // What came of it is written to the chat, and nothing announces it here.
+      [6, 15, 30, 60, 120, 240].forEach(function (s) { setTimeout(catchUp, s * 1000); });
+    }
+    function option(label, go, extra) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'ask-opt' + (extra || ''); b.textContent = label;
+      b.addEventListener('click', go);
+      list.appendChild(b);
+      return b;
+    }
+    card.options.forEach(function (label) { option(label, function () { answer(label); }); });
+    var other = option('✎ ' + {{ t('chat.ask_other')|tojson }}, function () {
+      var input = document.createElement('input');
+      input.type = 'text'; input.maxLength = 300; input.className = 'ask-write';
+      input.setAttribute('aria-label', {{ t('chat.ask_other')|tojson }});
+      function go() { if (input.value.trim()) answer(input.value.trim()); }
+      input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+      list.replaceChild(input, other);
+      option({{ t('chat.wa.draft_send') | tojson }}, go);
+      input.focus();
+    }, ' ask-other');
+    box.appendChild(note); box.appendChild(list);
+    show(card);
+    return box;
+  }
+
   var CHAT_INTERRUPTED_T = {{ t('chat.interrupted') | tojson }};
 
   // `ts` is the message's own timestamp — history has to render with the time
@@ -4727,9 +4785,11 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     textSpan._bot = role === 'bot';
     textSpan._waDraft = !!opts.waDraft;   // has its own buttons, below
     textSpan._waMode = !!opts.waMode;
+    textSpan._ask = !!opts.ask;
     if (textContent) renderMessageContent(textSpan, textContent);
     if (opts.waDraft) textSpan.appendChild(buildWaDraftEl(opts.waDraft, opts.waDraftState));
     if (opts.waMode) textSpan.appendChild(buildWaModeEl(opts.waMode, opts.waModeState));
+    if (opts.ask) textSpan.appendChild(buildReaderAskEl(opts.ask));
     div.appendChild(textSpan);
     var timeSpan = document.createElement('span'); timeSpan.className = 'msg-time'; timeSpan.textContent = formatTime(now);
     timeSpan.title = formatDayFull(now) + ' · ' + formatTime(now);
@@ -7083,7 +7143,12 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         // Only repaint when something actually changed: paintMessages resets
         // scroll position, and doing that on every glance at the phone would
         // be its own kind of annoying.
-        if (next.length !== allMsgs.length || entryId !== curSessionId) {
+        // An answered question changes without a new message: its buttons may
+        // have been pressed on the notification.
+        var answered = next.some(function (m, i) {
+          return m.ask_card && ((allMsgs[i] || {}).ask_card || {}).state !== m.ask_card.state;
+        });
+        if (next.length !== allMsgs.length || entryId !== curSessionId || answered) {
           allMsgs = next;
           paintMessages(allMsgs);
           if (!pinnedConv && entry) {
