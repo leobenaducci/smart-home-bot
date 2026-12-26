@@ -346,7 +346,7 @@ def _spawned(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_long_turn_is_told_to_plan_and_history_keeps_only_the_words(tmp_path):
+async def test_a_long_turn_is_told_to_plan_and_only_the_model_sees_the_note(tmp_path):
     seen: list[str] = []
 
     def reply(**_kw):
@@ -362,8 +362,13 @@ async def test_a_long_turn_is_told_to_plan_and_history_keeps_only_the_words(tmp_
     loop.provider.chat_with_retry = loop.provider.chat_stream_with_retry = loop.provider.chat = chat
     await loop.process_direct("cruzá las luces con HA", session_key="cli:x")
     assert "Mode: this request takes several steps" in seen[-1]
-    users = [m["content"] for m in loop.sessions.get_or_create("cli:x").messages if m["role"] == "user"]
-    assert users and all("Mode:" not in str(u) for u in users)
+    # Kept with its message -- taken out next turn, it changed what was already
+    # sent -- and never in what a person, a summary or the memory reads.
+    from nanobot.runtime_context import public_history_messages
+
+    users = [m for m in loop.sessions.get_or_create("cli:x").messages if m["role"] == "user"]
+    assert len(users) == 1 and "Mode: this request" in str(users[0]["content"])
+    assert "Mode:" not in str(public_history_messages(users))
 
 
 @pytest.mark.asyncio

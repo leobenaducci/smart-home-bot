@@ -19419,6 +19419,7 @@ LOGIN_KEYED_TABLES = (
     ('profiles.db', 'nanobot_profiles', 'username'),
     ('mail.db', 'mail_archive', 'username'),
     ('whatsapp.db', 'call_recordings', 'username'),
+    ('whatsapp.db', 'wa_unseen', 'username'),
     ('themes.db', 'themes', 'username'),
     # The projects registry. `_projects_visible_to` ends its WHERE with
     # `OR p.created_by = ?` against the name the session carries, and
@@ -23533,6 +23534,11 @@ def init_wa_db():
     # anybody, and the reply is not sent. 0 for every other draft.
     if 'after_id' not in {r[1] for r in conn.execute('PRAGMA table_info(wa_drafts)')}:
         conn.execute('ALTER TABLE wa_drafts ADD COLUMN after_id INTEGER NOT NULL DEFAULT 0')
+    # A picture the scout could not look at when it came, the card being lent
+    # (_wa_unseen_pass): which message, and when to try again.
+    conn.execute("CREATE TABLE IF NOT EXISTS wa_unseen (username TEXT NOT NULL, chat_id TEXT NOT NULL, "
+                 "msg_id INTEGER NOT NULL, created INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, "
+                 "next_try INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (username, msg_id))")
     # A picture sent on WhatsApp, waiting to be looked at. state: pending |
     # document (judged one, not filed yet) | filed | other | failed. The row
     # stays after the file goes, so a redelivered message is not judged twice.
@@ -24315,7 +24321,9 @@ def _wa_scout_transcript(rows, owner_ids):
             who = sender_name
         else:
             who = f'…{sender.split("@")[0][-4:]}' if sender else 'Someone'
-        out.append(f'[{when}] {who}: {body[:600]}')
+        if len(body) > 600:              # the words are cut, never where a picture is
+            body = WA_IMAGE_TAG_RE.sub('', body)[:600] + ''.join(WA_IMAGE_TAG_RE.findall(body))
+        out.append(f'[{when}] {who}: {body}')
     return '\n'.join(out)
 
 
@@ -24404,6 +24412,184 @@ def _wa_scout_prompt(chat, is_group, transcript, today, urgent_chat_id='', is_se
     ])
 
 
+# --- Pictures the card could not look at yet ------------------------------------
+#
+# The vision model shares its card with whatever borrows it, for an hour at a
+# time. A picture that came then was given up on after two minutes and its
+# message marked as read: 7 in one evening (2026-12-25). Now the words are read
+# at once, so an alert does not wait for the card, and the picture is put by
+# and looked at when the card is back (_wa_unseen_pass).
+
+VISION_HOLDER = 'Vision'         # what the vision gate reserves the card as (deploy/host/vision-gate.py)
+VISION_WARM_S = 100              # the card asked for, the server started, the model loaded
+# In line for the card this long at a time: the gate gives up at 600 s.
+WA_UNSEEN_WAIT_S = 660
+WA_UNSEEN_EVERY_S = 60
+WA_UNSEEN_BATCH = 4              # pictures in one turn; each takes a look of its own
+WA_UNSEEN_ASKS = 3               # times he is asked to look before his answer is taken without it
+_WA_SEEN_RE = re.compile(r'\W*SEEN:\s*\w', re.I)
+_WA_SEEN_ANSWER_RE = re.compile(r'\b(?:ALERT|CREATED|ADDED|ASK):.*', re.S)
+WA_IMAGE_TAG_RE = re.compile(r'\n?\[image: [^\]\n]*\]')
+# What the bridge writes when a picture has no words with it.
+WA_IMAGE_BARE_RE = re.compile(r'\A\s*(?:\[Image\]\s*)?\Z')
+WA_IMAGE_LATER = '[a picture: it cannot be looked at right now and will be read later; do not ask about it]'
+
+
+def _vision_lent():
+    """Is the card the pictures are looked at on reserved by somebody else?
+    False when it cannot be known: then a picture is tried, as ever."""
+    if not (WA_IMAGES and STUDIO_URL and STUDIO_SECRET):
+        return False
+    try:
+        r = requests.get(f'{STUDIO_URL}/api/gpu', timeout=(3, 10), headers={
+            'X-Studio-Secret': STUDIO_SECRET, 'X-Studio-User': 'home', 'X-Studio-Name': 'home'})
+        return r.ok and any(x.get('state') == 'granted' and x.get('holder') != VISION_HOLDER
+                            for x in r.json().get('reservations') or [])
+    except (requests.RequestException, ValueError, AttributeError):
+        return False
+
+
+def _vision_warm(timeout):
+    """Have the vision model up: one word asked of it, which waits in line for
+    the card. The gate then keeps it for some minutes. True when it answered."""
+    try:
+        r = requests.post(STUDIO_VISION_URL, timeout=(5, timeout),
+                          headers={'Authorization': f'Bearer {STUDIO_VISION_KEY}'} if STUDIO_VISION_KEY else {},
+                          json={'model': STUDIO_VISION_MODEL, 'stream': False, 'max_tokens': 1,
+                                'reasoning_effort': 'none', 'messages': [{'role': 'user', 'content': 'ok'}]})
+        return r.ok
+    except requests.RequestException:
+        return False
+
+
+def _vision_ready():
+    """Would a picture be looked at now? Always yes when the household's vision
+    model is not on its own card: there is no line to wait in."""
+    return not WA_IMAGES or (not _vision_lent() and _vision_warm(VISION_WARM_S))
+
+
+def _wa_without_pictures(rows):
+    """The same messages for a turn that cannot look: the words, and a note
+    where each picture is. One that was only a picture is left out."""
+    out = []
+    for r in rows:
+        if '[image:' in r[2]:
+            words = WA_IMAGE_TAG_RE.sub('', r[2])
+            if WA_IMAGE_BARE_RE.match(_wa_own_words(words)):
+                continue
+            r = (*r[:2], f'{words}\n{WA_IMAGE_LATER}', *r[3:])
+        out.append(r)
+    return out
+
+
+def _wa_unseen_add(conn, username, chat_id, rows):
+    now = int(time.time())
+    conn.executemany('INSERT OR IGNORE INTO wa_unseen (username, chat_id, msg_id, created) VALUES (?,?,?,?)',
+                     [(username, chat_id, r[0], now) for r in rows if '[image:' in r[2]])
+
+
+def _wa_unseen_batch(conn, now):
+    """The next pictures to look at, all of one chat: (username, chat_id, name,
+    is_group, is_self, message ids, times tried) or None. What nobody should look at any
+    more -- too old, its message gone, its chat muted -- is dropped here."""
+    conn.execute('DELETE FROM wa_unseen WHERE created < ? OR NOT EXISTS (SELECT 1 FROM wa_log l JOIN wa_chats c '
+                 'ON c.username = l.username AND c.chat_id = l.chat_id AND c.can_read = 1 '
+                 'WHERE l.id = wa_unseen.msg_id AND l.username = wa_unseen.username '
+                 'AND l.chat_id = wa_unseen.chat_id)', (now - WA_SCOUT_MAX_AGE_S,))
+    first = conn.execute('SELECT u.username, u.chat_id, c.name, c.is_group, c.is_self FROM wa_unseen u JOIN wa_chats c '
+                         'ON c.username = u.username AND c.chat_id = u.chat_id WHERE u.next_try <= ? '
+                         'ORDER BY u.tries, u.msg_id LIMIT 1', (now,)).fetchone()
+    if not first:
+        return None
+    rows = conn.execute('SELECT msg_id, tries FROM wa_unseen WHERE username = ? AND chat_id = ? '
+                        'AND next_try <= ? ORDER BY tries, msg_id LIMIT ?',
+                        (first[0], first[1], now, WA_UNSEEN_BATCH)).fetchall()
+    return (*first, [r[0] for r in rows], rows[0][1])
+
+
+def _wa_unseen_read(username, chat_id, chat, is_group, is_self, ids, tries=0):
+    """Look at pictures put by. True when done with, False to try again."""
+    columns = 'SELECT id, sender, body, ts, sender_name, from_me, alfred FROM wa_log WHERE username = ? AND chat_id = ? '
+    conn = _wa_conn()
+    try:
+        rows = conn.execute(columns + f'AND id IN ({",".join("?" * len(ids))}) ORDER BY id',
+                            (username, chat_id, *ids)).fetchall()
+        before = conn.execute(columns + 'AND id < ? ORDER BY id DESC LIMIT ?',
+                              (username, chat_id, min(ids), WA_SCOUT_CONTEXT)).fetchall()[::-1]
+    finally:
+        conn.close()
+    if not rows:
+        return True
+    owner_ids = _wa_scout_owner_ids(username)
+    context = _wa_scout_transcript(_wa_without_pictures(before), owner_ids)
+    shown = ('(You read the words of these messages when they came, and could not look at their pictures then. '
+             'Now you can: open EVERY picture under "(the pictures)" with describe_image before anything else, '
+             'also one the user sent. Your answer has two lines. The first: "SEEN: " and, in a few words, what each '
+             'picture shows. The second: the answer asked for below, only for what the PICTURES show and nothing '
+             'again for the words.)\n'
+             + (f'(earlier, for context)\n{context}\n' if context else '')
+             + f'(the pictures)\n{_wa_scout_transcript(rows, owner_ids)}')
+    # Never a reply written for the user: it would come hours late.
+    reply = _alfred_notify(username, _wa_scout_prompt(chat, is_group, shown,
+                                                      datetime.now(TASKS_TZ).strftime('%A %Y-%m-%d %H:%M'),
+                                                      '', is_self),
+                           persist=False, scope=WA_SCOUT_SCOPE, profile=WA_SCOUT_PROFILE, timeout=420)
+    if reply is None or reply.strip().startswith(WA_SCOUT_LOCAL_DOWN) or _vision_lent():
+        return False
+    # One of the first seven was answered for without being opened. What it
+    # shows is the one thing that cannot be said without looking.
+    seen = _WA_SEEN_RE.match(reply)
+    if not seen and tries < WA_UNSEEN_ASKS:
+        app.logger.info('wa pictures: a chat of %s answered for without looking, asked again later', username)
+        return False
+    answer = _WA_SEEN_ANSWER_RE.search(reply)
+    verdict = _wa_scout_deliver(username, chat, answer.group(0) if answer else WA_SCOUT_SILENT)
+    app.logger.info('wa pictures: %d read late in a chat of %s, %s', len(rows), username, verdict)
+    return True
+
+
+def _wa_unseen_pass():
+    """One chat's pictures at a time, while there are any and the card is ours."""
+    while True:
+        now = int(time.time())
+        conn = _wa_conn()
+        try:
+            batch = _wa_unseen_batch(conn, now)
+        finally:
+            conn.close()
+        # Asked for before every batch: it is what keeps the card meanwhile.
+        if not batch or not _vision_warm(WA_UNSEEN_WAIT_S):
+            return
+        username, chat_id, chat, is_group, is_self, ids, tries = batch
+        try:
+            done = _wa_unseen_read(username, chat_id, chat, bool(is_group), bool(is_self), ids, tries)
+        except Exception:                                          # noqa: BLE001
+            app.logger.exception('wa pictures: a chat of %s', username)
+            done = False
+        conn = _wa_conn()
+        try:
+            for i in ids:
+                if done:
+                    conn.execute('DELETE FROM wa_unseen WHERE username = ? AND msg_id = ?', (username, i))
+                else:
+                    # 5 minutes, 10, 20... an hour: whatever is wrong is not asked every minute.
+                    conn.execute('UPDATE wa_unseen SET next_try = ? + MIN(3600, 300 * (1 << MIN(tries, 8))), '
+                                 'tries = tries + 1 WHERE username = ? AND msg_id = ?',
+                                 (int(time.time()), username, i))
+        finally:
+            conn.close()
+
+
+def _wa_unseen_loop():
+    time.sleep(90)
+    while True:
+        try:
+            _wa_unseen_pass()
+        except Exception:                                          # noqa: BLE001
+            app.logger.exception('wa pictures pass')
+        time.sleep(WA_UNSEEN_EVERY_S)
+
+
 def _call_stretch(conn, username, chat_id, last, since):
     """The next pieces of ONE call, from its beginning: a long one takes several
     passes, and two calls with the same person are not read as one."""
@@ -24458,6 +24644,10 @@ def _wa_scout_chat(username, name, chat_id, chat, is_group, owner_ids):
              and not (not is_call and _WA_ALFRED_RE.search(_wa_own_words(r[2]))
                       and not (mode == 'urgent' and not r[5] and r[1] not in owner_ids))
              and not r[2].startswith('[Voice Message')]
+    pictures, unseen = [r for r in fresh if '[image:' in r[2]], []
+    if pictures and not _vision_ready():
+        fresh, before, unseen, pictures = _wa_without_pictures(fresh), _wa_without_pictures(before), pictures, []
+        app.logger.info('wa scout: %d pictures put by in a chat of %s, the card is lent', len(unseen), username)
     verdict = 'nothing'
     if fresh:
         transcript = _wa_scout_transcript(fresh, owner_ids)
@@ -24488,6 +24678,8 @@ def _wa_scout_chat(username, name, chat_id, chat, is_group, owner_ids):
                 # where moving on would lose a date nobody else will see.
                 app.logger.info('wa scout: Alfred unreachable, %s kept for the next pass', chat_id)
                 return
+            if pictures and _vision_lent():
+                unseen = pictures        # lent while he was at it: he may not have seen them
             sent = False
             to_send = _wa_urgent_split(reply)
             if to_send:
@@ -24505,6 +24697,7 @@ def _wa_scout_chat(username, name, chat_id, chat, is_group, owner_ids):
         _wa_scout_init(conn)
         conn.execute('INSERT OR REPLACE INTO wa_scout (username, chat_id, last_id) VALUES (?,?,?)',
                      (username, chat_id, new[-1][0]))
+        _wa_unseen_add(conn, username, chat_id, unseen)
     finally:
         conn.close()
     if verdict != 'nothing':
@@ -24793,6 +24986,12 @@ def _wa_cover_chat(username, chat_id, chat):
     if not found:
         return None
     before, waiting = found
+    last_id = waiting[-1][0]
+    if any('[image:' in r[2] for r in before + waiting) and _vision_lent():
+        # He would wait minutes on each and answer without them all the same.
+        before, waiting = _wa_without_pictures(before), _wa_without_pictures(waiting)
+        if not waiting:
+            return None                  # only pictures: nothing asked in words
     reply = _alfred_notify(username, _wa_cover_prompt(_tasks_display_name(username), chat or 'Someone',
                                                       before, waiting, now),
                            persist=False, scope=WA_COVER_SCOPE, profile=WA_SCOUT_PROFILE, timeout=420)
@@ -24801,13 +25000,13 @@ def _wa_cover_chat(username, chat_id, chat):
     to_send = _wa_cover_answer(username, reply, before)
     state = 'nothing'
     if to_send:
-        state = _wa_cover_send(username, chat_id, chat or chat_id, to_send[0], waiting[-1][0])
+        state = _wa_cover_send(username, chat_id, chat or chat_id, to_send[0], last_id)
         if state == 'stale':
             return state                 # they wrote again, or the user did: judged as it is then
     conn = _wa_conn()
     try:
         conn.execute('INSERT OR REPLACE INTO wa_cover (username, chat_id, last_id) VALUES (?,?,?)',
-                     (username, chat_id, waiting[-1][0]))
+                     (username, chat_id, last_id))
     finally:
         conn.close()
     app.logger.info('wa cover: %s in a chat of %s', state, username)
@@ -24853,6 +25052,8 @@ def start_wa_scout():
     if WA_SCOUT:
         threading.Thread(target=_wa_scout_loop, daemon=True, name='wa-scout').start()
         threading.Thread(target=_wa_cover_loop, daemon=True, name='wa-cover').start()
+        if WA_IMAGES:
+            threading.Thread(target=_wa_unseen_loop, daemon=True, name='wa-pictures').start()
     return WA_SCOUT
 
 

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import inspect
 import re
+from contextvars import ContextVar
 from typing import Any, Awaitable, Callable
 
 from loguru import logger
@@ -158,7 +159,17 @@ def household_on() -> bool:
     return household_enabled()
 
 
+# Set around a call that must not think on this machine's own llama server either
+# (the turn classifier). Only that call: notifications, events and the heartbeat ask
+# for "none" too, but were measured on that server while it still thought.
+LOCAL_EFFORT_NONE: ContextVar[bool] = ContextVar("local_effort_none", default=False)
+_LOCAL_SERVERS = ("programmer_local", "everyday_local")
+
+
 def sends_effort_none(spec: Any) -> bool:
-    """An Ollama server (local or ollama.com) given reasoning_effort "none"."""
+    """An Ollama server (local or ollama.com) given reasoning_effort "none", or the
+    house's own model server when the caller set LOCAL_EFFORT_NONE."""
     name = getattr(spec, "name", "") or ""
+    if name in _LOCAL_SERVERS:
+        return household_on() and LOCAL_EFFORT_NONE.get()
     return household_on() and (name == "ollama" or name.startswith("ollama_"))

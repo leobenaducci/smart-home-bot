@@ -6,9 +6,9 @@ import json
 import re
 import secrets
 import string
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Iterable
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from loguru import logger
 
@@ -747,6 +747,33 @@ class AnthropicProvider(LLMProvider):
         r"messages\.(\d+)\.content\.(\d+): Invalid `signature` in `thinking` block\. "
         r"The block is bound to a different conversation")
 
+    # What was refused stays out of the next requests too. The history still holds it, and sent again it is
+    # refused again; worse, the answer to the retry was signed for a history without it, so putting it back
+    # breaks that one as well. One chat went from 2 refused blocks to 9 in half an hour, every call sent twice
+    # (2026-12-26). In memory: after a restart the first call of such a chat is refused once more.
+    _refused_thinking: ClassVar[OrderedDict[str, None]] = OrderedDict()
+    _REFUSED_KEPT = 5000
+
+    @staticmethod
+    def _thinking_id(block: Any) -> str:
+        """What names a thinking block: its signature (or its sealed text). "" for any other block."""
+        if not isinstance(block, dict) or block.get("type") not in ("thinking", "redacted_thinking"):
+            return ""
+        return str(block.get("signature") or block.get("data") or "")
+
+    @classmethod
+    def _without_refused_thinking(cls, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """kwargs without the thinking blocks an earlier request had refused."""
+        if not cls._refused_thinking:
+            return kwargs
+        msgs = []
+        for msg in kwargs.get("messages") or []:
+            content = msg.get("content") if isinstance(msg, dict) else None
+            if isinstance(content, list) and any(cls._thinking_id(b) in cls._refused_thinking for b in content):
+                msg = {**msg, "content": [b for b in content if cls._thinking_id(b) not in cls._refused_thinking]}
+            msgs.append(msg)
+        return {**kwargs, "messages": msgs}
+
     @classmethod
     def _without_unbound_thinking(cls, kwargs: dict[str, Any], e: Exception) -> dict[str, Any] | None:
         """kwargs with the refused thinking block and every one after it removed, or None if *e* is not
@@ -765,11 +792,19 @@ class AnthropicProvider(LLMProvider):
                     if not (isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking")
                             and (i > n or j >= c))]
             dropped += len(content) - len(kept)
+            for b in content:
+                if b not in kept and (name := cls._thinking_id(b)):
+                    cls._refused_thinking[name] = None
             msgs.append({**msg, "content": kept})
         if not dropped:
             return None
+        while len(cls._refused_thinking) > cls._REFUSED_KEPT:
+            cls._refused_thinking.popitem(last=False)
+        # The rest of the message can name what changed (system, tools, a message): kept for the log.
+        why = re.split(r"to \\*[\"']drop_block\\*[\"']\.?", str(e))[-1] if "drop_block" in str(e) else ""
+        why = re.sub(r"That setting requires .*? header\.", "", why.split("'}")[0])
         logger.warning("thinking blocks from messages.{} on were signed for another prefix; "
-                       "dropped {} and retrying once", n, dropped)
+                       "dropped {} and retrying once ({})", n, dropped, why.strip(" '\"}")[:300] or "no reason given")
         return {**kwargs, "messages": msgs}
 
     @staticmethod
@@ -793,6 +828,7 @@ class AnthropicProvider(LLMProvider):
             await prepare_message_images(messages), tools, model, max_tokens, temperature,
             reasoning_effort, tool_choice,
         )
+        kwargs = self._without_refused_thinking(kwargs)
         try:
             try:
                 response = cast(Any, await self._client.messages.create(**kwargs))
@@ -838,6 +874,7 @@ class AnthropicProvider(LLMProvider):
             await prepare_message_images(messages), tools, model, max_tokens, temperature,
             reasoning_effort, tool_choice,
         )
+        kwargs = self._without_refused_thinking(kwargs)
         idle_timeout_s = resolve_stream_idle_timeout_s()
         kwargs["timeout"] = idle_timeout_s
         try:

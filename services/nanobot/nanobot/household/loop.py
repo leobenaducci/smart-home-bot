@@ -35,6 +35,7 @@ from nanobot.household import delegate, turn_router
 from nanobot.household import plan as household_plan
 from nanobot.household.classify import continuation_messages
 from nanobot.household.runtime import RUNTIME
+from nanobot.runtime_context import RuntimeContextBlock
 from nanobot.session.history_visibility import HIDDEN_HISTORY_META
 
 ROUTE_ATTR = "household_route"
@@ -132,22 +133,27 @@ class HouseholdAgentLoop(AgentLoop):
     async def _build_turn(self, ctx: TurnContext) -> None:
         from nanobot.household import context_extras, private, private_memory
 
+        limit = RUNTIME.config.agents.defaults.context_block_limit if RUNTIME.config is not None else None
         if ctx.session is not None:
             session = ctx.session
-            content, standing = context_extras.take_standing(session, ctx.msg.content)
+            content, standing = context_extras.take_standing(session, ctx.msg.content, limit)
             if content is not ctx.msg.content:
                 ctx.msg.content = content  # the session keeps no copy of the region
-            ctx.attributes[context_extras.STANDING_KEY] = standing
-            ctx.attributes["household_recent"] = (
-                context_extras.recent_history(getattr(self.context, "memory", None), ctx.session_key)
-                if ctx.kind is TurnKind.USER else "")
-            if private.in_private_chat() and ctx.kind is TurnKind.USER:
+            ctx.attributes[context_extras.UPDATE_SOURCE] = standing.update
+            recent = context_extras.recent_history(getattr(self.context, "memory", None), ctx.session_key)
+            private_chat = private.in_private_chat()
+            # In the system prompt, on every kind of turn: it changes when the
+            # chat is compacted or dreamt, not with each message.
+            ctx.attributes[context_extras.STANDING_KEY] = "\n\n".join(
+                p for p in (standing.system, "" if private_chat else recent) if p)
+            ctx.attributes["household_recent"] = ""
+            if private_chat and ctx.kind is TurnKind.USER:
                 # Both memories: the ordinary one is in the system prompt as
                 # for any turn; the private one only ever reaches this one --
                 # not the turns that read other people's messages, which are
                 # private too and write what goes back to them.
                 ctx.attributes["household_recent"] = "\n\n".join(
-                    p for p in (private_memory.prompt_block(), ctx.attributes["household_recent"]) if p)
+                    p for p in (private_memory.prompt_block(), recent) if p)
         standing_token = context_extras.TURN_STANDING.set(ctx.attributes.get(context_extras.STANDING_KEY, ""))
         recent_token = context_extras.TURN_RECENT.set(ctx.attributes.get("household_recent", ""))
         stranger = _someone_elses_whatsapp(ctx.session_key)
@@ -160,13 +166,24 @@ class HouseholdAgentLoop(AgentLoop):
             context_extras.TURN_STRANGER.reset(stranger_token)
             context_extras.TURN_STANDING.reset(standing_token)
             context_extras.TURN_RECENT.reset(recent_token)
-        limit = RUNTIME.config.agents.defaults.context_block_limit if RUNTIME.config is not None else None
         if limit and ctx.transcript_input is not None:
             import dataclasses
 
             ctx.transcript_input = dataclasses.replace(
                 ctx.transcript_input,
                 history=context_extras.limit_history(list(ctx.transcript_input.history), limit))
+
+    async def _resolve_runtime_context_for_turn(self, ctx: TurnContext) -> list[RuntimeContextBlock]:
+        """What the house adds to this message, saved and replayed with it: a
+        standing block that changed mid-chat, and the note to plan (A4)."""
+        from nanobot.household import context_extras
+
+        blocks = await super()._resolve_runtime_context_for_turn(ctx)
+        for source, text in ((context_extras.UPDATE_SOURCE, ctx.attributes.get(context_extras.UPDATE_SOURCE)),
+                             (context_extras.NOTE_SOURCE, ctx.attributes.get(NOTE_ATTR))):
+            if text:
+                blocks.append(RuntimeContextBlock(source=source, content=text))
+        return blocks
 
     def _ensure_describe_image(self) -> bool:
         """D6: register ``describe_image`` once a vision model is configured."""
@@ -277,7 +294,6 @@ class HouseholdAgentLoop(AgentLoop):
 
         standing_token = context_extras.TURN_STANDING.set(ctx.attributes.get(context_extras.STANDING_KEY, ""))
         recent_token = context_extras.TURN_RECENT.set(ctx.attributes.get("household_recent", ""))
-        note_token = context_extras.TURN_NOTE.set(ctx.attributes.get(NOTE_ATTR, ""))
         try:
             with PROFILER.span("turn", ctx.session_key, channel=ctx.msg.channel or "",
                                chat_id=ctx.msg.chat_id or "",
@@ -308,7 +324,6 @@ class HouseholdAgentLoop(AgentLoop):
         finally:
             context_extras.TURN_STANDING.reset(standing_token)
             context_extras.TURN_RECENT.reset(recent_token)
-            context_extras.TURN_NOTE.reset(note_token)
 
     async def _deliver_left_out_files(self, ctx: TurnContext) -> None:
         """A file a tool produced and the reply left out goes as its own

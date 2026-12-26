@@ -37,6 +37,8 @@ from typing import Any, Iterable
 
 from loguru import logger
 
+from nanobot.household.compat_retries import LOCAL_EFFORT_NONE
+
 # Five kinds, three places (2026-09-24). `complex` is a hard question somebody
 # is waiting on -- the powerful model, in the chat, the only turns it gets.
 # `long` is work of several steps done now: the everyday model in the chat,
@@ -231,6 +233,10 @@ class TurnClassifier:
         # household (v0.4.1): upstream providers have no `routed`; an outage
         # detour belongs to D1's fallback wrapper around this provider.
         provider, model = self.provider, self.model
+        # Asked for a line, a model that thinks first spends its 80 tokens or the
+        # whole timeout on the thinking: on the house's own server 23 turns of 24
+        # got no label, each three seconds late (2026-12-26).
+        quiet = LOCAL_EFFORT_NONE.set(True)
         try:
             response = await asyncio.wait_for(
                 provider.chat(
@@ -250,6 +256,8 @@ class TurnClassifier:
             ms = (time.monotonic() - started) * 1000
             logger.warning("Turn classifier failed ({}); defaulting", e)
             return self._fallback(text, f"classifier error: {e}"[:120], ms)
+        finally:
+            LOCAL_EFFORT_NONE.reset(quiet)
         ms = (time.monotonic() - started) * 1000
         parsed = parse_label(getattr(response, "content", None))
         if parsed is None:
