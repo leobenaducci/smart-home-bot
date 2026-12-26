@@ -2870,6 +2870,7 @@
   "chat.see_product": "See the product",
   "chat.open_profession": "Open {name}",
   "chat.ask_other": "Something else…",
+  "chat.ask_failed": "Alfred could not act on your answer “{answer}”: the house’s own model is not responding. Press it again in a while.",
   "chat.copy_failed": "Could not copy",
   "chat.attached_image": "attached image",
   "chat.other_branch": "See the other continuation",

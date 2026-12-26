@@ -2753,7 +2753,7 @@ def append_user_history(username, msg, day=None, space=None):
         # are on this copy: never taken for a repeat of an earlier one.
         # A commission's result and a finished picture are filed once too, and
         # two may end in the same words. So may two questions left unanswered.
-        key = '' if (msg.get('wa_draft') or msg.get('wa_mode') or msg.get('retry')
+        key = '' if (msg.get('wa_draft') or msg.get('wa_mode') or msg.get('retry') or msg.get('ask')
                      or msg.get('ev') in ('ev-dlg', 'ev-studio')) else _dedup_key(msg.get('text'))
         for prev in reversed(msgs[-10:]):
             # What a person sent twice they said twice: "publish", again, after
@@ -2804,6 +2804,9 @@ def get_chat_history():
     msgs = [{**m, 'wa_draft_state': (drafts.get(m['wa_draft']) or (None, 'expired'))[1]}
             if isinstance(m, dict) and m.get('wa_draft') else m for m in msgs]
     msgs = _wa_mode_states(session['user'], msgs)
+    asks = _ask_rows(session['user'], [m.get('ask') for m in msgs if isinstance(m, dict)])
+    msgs = [{**m, 'ask_card': asks[m['ask']]} if isinstance(m, dict) and m.get('ask') in asks else m
+            for m in msgs]
     return jsonify(msgs)
 
 
@@ -4500,10 +4503,19 @@ def chat_ask_answer():
     behind a notification button.
     """
     data = request.get_json(silent=True) or {}
+    username = session['user']
+    if data.get('ask') is not None:
+        # One of the WhatsApp or email reader's questions: answered by the
+        # reader, on this house's own model, never in the conversation on
+        # screen. `note` is what was typed in the notification's own box.
+        answer = str(data.get('note') or data.get('answer') or '').strip()[:300]
+        if type(data['ask']) is not int or not answer:
+            return jsonify(error='ask and answer are required'), 400
+        card = _ask_take(username, data['ask'], answer)
+        return jsonify(ok=True, card=card) if card else (jsonify(error=t('err.expired')), 404)
     answer = str(data.get('answer') or '').strip()[:MAX_ASK_ANSWER_CHARS]
     if not answer:
         return jsonify(error='sin respuesta'), 400
-    username = session['user']
     question = str(data.get('question') or '').strip()[:300]
     text = t_for(username, 'push.ask_answer', answer=answer, question=question) if question else answer
     day = _tasks_today().isoformat()
@@ -7867,6 +7879,7 @@ def _event_context_block(username, content, space=None, now_ms=None):
         return ''
     lines = []
     drafts = _wa_draft_rows(username, [m.get('wa_draft') for m in found])
+    asks = _ask_rows(username, [m.get('ask') for m in found])
     for m in reversed(found):
         when = datetime.fromtimestamp(int(m.get("ts") or 0) / 1000, TASKS_TZ).strftime("%H:%M")
         kind = EVENT_KINDS.get(re.sub(r'-\d+$', '', m.get('ev') or ''), 'background message')
@@ -7889,6 +7902,9 @@ def _event_context_block(username, content, space=None, now_ms=None):
                      'and the new text, which will be held for their yes in turn.]')
         elif state:
             text += f' [That WhatsApp reply is no longer waiting: {state}.]'
+        if (asks.get(m.get('ask')) or {}).get('answer'):
+            text += (f' [They already answered this with a button: "{asks[m["ask"]]["answer"]}". '
+                     'It is dealt with: do not do it again.]')
         if m.get('wa_mode'):
             text += ' [Only their tap on Yes there changes it. Never do it any other way.]'
         lines.append(f'- {when} ({kind}): {text}')
@@ -15730,8 +15746,11 @@ def _with_reply_language(prompt, username):
     Spanish.
     """
     language = _reply_language(username)
+    # The app speaks to people as "tú", and so does what it is told to say: the
+    # local model otherwise goes from "reconoces" to "reconocés" by itself.
+    tu = ' Trata a la persona de «tú» (tienes, puedes), nunca de «vos» ni de «usted».' if language.lower().startswith(('es', 'spanish')) else ''
     return (f'{prompt}\n\n[HomeCore system] Reply in {language}. '
-            f'Responde en {language}. The person reading this is not reading '
+            f'Responde en {language}.{tu} The person reading this is not reading '
             f'these instructions -- they read only your answer.')
 
 
@@ -19420,6 +19439,7 @@ LOGIN_KEYED_TABLES = (
     ('mail.db', 'mail_archive', 'username'),
     ('whatsapp.db', 'call_recordings', 'username'),
     ('whatsapp.db', 'wa_unseen', 'username'),
+    ('whatsapp.db', 'reader_asks', 'username'),
     ('themes.db', 'themes', 'username'),
     # The projects registry. `_projects_visible_to` ends its WHERE with
     # `OR p.created_by = ?` against the name the session carries, and
@@ -23539,6 +23559,13 @@ def init_wa_db():
     conn.execute("CREATE TABLE IF NOT EXISTS wa_unseen (username TEXT NOT NULL, chat_id TEXT NOT NULL, "
                  "msg_id INTEGER NOT NULL, created INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, "
                  "next_try INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (username, msg_id))")
+    # A question the WhatsApp or email reader asked, and what was answered
+    # (_ask_take). scope and day name the session that asked; state: pending |
+    # answering | done.
+    conn.execute("CREATE TABLE IF NOT EXISTS reader_asks (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                 "username TEXT NOT NULL, scope TEXT NOT NULL, day TEXT NOT NULL, source TEXT NOT NULL, "
+                 "question TEXT NOT NULL, options TEXT NOT NULL, created INTEGER NOT NULL, "
+                 "state TEXT NOT NULL DEFAULT 'pending', answer TEXT NOT NULL DEFAULT '')")
     # A picture sent on WhatsApp, waiting to be looked at. state: pending |
     # document (judged one, not filed yet) | filed | other | failed. The row
     # stays after the file goes, so a redelivered message is not judged twice.
@@ -24405,7 +24432,7 @@ def _wa_scout_prompt(chat, is_group, transcript, today, urgent_chat_id='', is_se
         ] if is_self else []),
         "(3) It might need one but you are not sure (no clear time, not clear it affects "
         'them, not clearly agreed): make nothing, and answer one short question starting "ASK:" '
-        "that the user can answer yes or no.",
+        + ASK_OPTIONS_RULE,
         f'(4) Anything else: answer exactly "{WA_SCOUT_SILENT}".',
         ("Never write in WhatsApp or to anybody but the user yourself, and never use the "
          "whatsapp or notifications skill here: this was not addressed to you."),
@@ -24704,9 +24731,224 @@ def _wa_scout_chat(username, name, chat_id, chat, is_group, owner_ids):
         app.logger.info('wa scout: %s in a chat of %s', verdict, username)
 
 
+# --- A reader's question, answered with one tap ----------------------------------
+#
+# "Do you recognise this purchase?" arrived as a notice to read and nothing to
+# press (2026-12-26). The reader now writes the likely answers with the question;
+# they are buttons on the push and on the message in the chat, and whichever is
+# pressed first is the answer.
+#
+# It goes back to the reader that asked -- same scope, same local model -- and
+# not into the conversation on screen: that one runs on the everyday model, and
+# what the question quotes is somebody's WhatsApp or email.
+
+ASK_OPTIONS_RULE = (
+    'and, on the next line, "OPTIONS: " and the two or three answers they are most likely to '
+    'give, the likeliest first, separated by " | ", in the language of the question. They are drawn as buttons and '
+    'one tap is the whole answer, so each is under 25 characters and says by itself what they '
+    'mean. To a question in Spanish: "OPTIONS: Sí, fui yo | No fui yo", "OPTIONS: La de las 11 | '
+    'La de las 12 | Ninguna"; to one in English: "OPTIONS: It was me | It was not me". '
+    'No "other": that button is always there.')
+ASK_KEEP_S = 30 * 86400
+ASK_RETRY_S = (60, 300)          # the local model busy or loading: asked again after these
+ASK_LABEL = 40
+ASK_MAX = 5                      # drawn in the chat; the push has room for three
+_ASK_OPTIONS_RE = re.compile(r'^[ \t*]*(?:OPTIONS|OPCIONES)[ \t*]*:[ \t*]*(.*)$', re.I | re.M)
+_ASK_ALTERNATIVE_RE = re.compile(
+    r'(?:^|[\s,])(?:o|u|or)(?=[\s,])|(?:^|[\s,¿(])(?:qué|cuál(?:es)?|cuándo|dónde|cómo|quién(?:es)?|'
+    r'cuánt[oa]s?|what|which|when|where|how|who|why)(?=[\s,?]|$)', re.I)
+
+
+_READER_ANSWER_RE = re.compile(r'^[ \t*]*((?:PHISHING|ALERT|CREATED|ADDED|ASK|DONE):.*)', re.M | re.S)
+
+
+def _reader_answer(text):
+    """A reader's answer without what it said before it. The model now and then
+    explains itself first, and an alert or a question that did not open the
+    reply was taken for "nothing" and lost (2026-12-26)."""
+    text = (text or '').strip()
+    if text.upper().startswith((WA_SCOUT_SILENT, 'REPLIED')):
+        return text
+    found = _READER_ANSWER_RE.search(text)
+    return found.group(1).strip() if found else text
+
+
+def _ask_split(username, text):
+    """(the text without its OPTIONS line, the answers to offer).
+
+    Without a usable line, yes and no -- unless the question offers alternatives
+    or asks for a fact, where they would answer nothing: then none, and only the
+    box to write in is left."""
+    found = _ASK_OPTIONS_RE.search(text)
+    clean = _ASK_OPTIONS_RE.sub('', text).strip()
+    options = []
+    for raw in (found.group(1).split('|') if found else []):
+        label = raw.strip().strip('*_"«»[]').strip()[:ASK_LABEL]
+        if label and label.casefold() not in [o.casefold() for o in options]:
+            options.append(label)
+    if len(options) >= 2:
+        return clean, options[:ASK_MAX]
+    question = clean[:clean.rfind('?')] if '?' in clean else clean
+    question = question[question.rfind('¿') + 1:] if '¿' in question else re.split(r'[.!:]\s+', question)[-1]
+    if _ASK_ALTERNATIVE_RE.search(question):
+        return clean, []
+    return clean, [t_for(username, 'common.yes'), t_for(username, 'common.no')]
+
+
+def _ask_new(username, scope, source, question, options):
+    """Keep a question until it is answered. Its id, or None: a question that
+    cannot be kept is still asked, without buttons."""
+    now = int(time.time())
+    try:
+        conn = _wa_conn()
+        try:
+            conn.execute('DELETE FROM reader_asks WHERE created < ?', (now - ASK_KEEP_S,))
+            return conn.execute(
+                'INSERT INTO reader_asks (username, scope, day, source, question, options, created) '
+                'VALUES (?,?,?,?,?,?,?)', (username, scope, _tasks_today().isoformat(), source or '',
+                                           question, json.dumps(options), now)).lastrowid
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        app.logger.exception('reader ask: not kept')
+        return None
+
+
+def _ask_actions(username, ask, options):
+    """The buttons on the push: the answers, and a box to write in while there
+    is room for it (ntfy and Android draw three). The rest are in the chat."""
+    url = f'{HOMECORE_PUBLIC_URL}/chat/ask-answer'
+
+    def button(label, **extra):
+        body = {'ask': ask} if extra else {'ask': ask, 'answer': label}
+        return {'action': 'http', 'label': label, 'method': 'POST', 'url': url,
+                'body': json.dumps(body), 'clear': True, **extra}
+
+    return ([button(o) for o in options]
+            + [button(t_for(username, 'chat.ask_other'), reply=True)])[:3]
+
+
+def _ask_rows(username, ids):
+    """{id: what the chat draws under it} for this user's questions among *ids*."""
+    ids = [i for i in ids if type(i) is int]
+    if not ids:
+        return {}
+    conn = _wa_conn()
+    try:
+        rows = conn.execute(f"SELECT id, options, state, answer FROM reader_asks WHERE username = ? "
+                            f"AND id IN ({','.join('?' * len(ids))})", (username, *ids)).fetchall()
+    finally:
+        conn.close()
+    return {r[0]: {'id': r[0], 'options': json.loads(r[1]), 'state': r[2], 'answer': r[3]} for r in rows}
+
+
+def _ask_take(username, ask, answer):
+    """The answer to a question, from whichever button came first. The row's
+    card afterwards, or None when there is no such question of theirs."""
+    conn = _wa_conn()
+    try:
+        took = conn.execute("UPDATE reader_asks SET state = 'answering', answer = ? "
+                            "WHERE id = ? AND username = ? AND state = 'pending'",
+                            (answer, ask, username)).rowcount
+    finally:
+        conn.close()
+    if took:
+        app.logger.info('reader ask: %s answered one', username)
+        threading.Thread(target=_ask_work, args=(ask,), daemon=True, name='reader-ask').start()
+    return _ask_rows(username, [ask]).get(ask)
+
+
+def _ask_prompt(source, question, answer, today):
+    return '\n'.join([
+        f'[HomeCore system] The user answered a question of yours. Now it is {today}.',
+        f'You had read something from {source or "their messages"} and asked them: "{question}"',
+        f'Their answer: "{answer}"',
+        'Do now what that answer asks for, with your own tools: usually a reminder, at the time '
+        'or a sensible time before it.',
+        SAME_REMINDER,
+        'Then answer one short line, in their language, starting "DONE:" saying what you did, or what '
+        'they should do themselves now if it is not something you can do (never say you did '
+        'something you did not: nothing is noted, pending or categorised unless a tool of yours just did it).',
+        'If you still miss one thing you cannot do it without (the day, the time), answer instead one '
+        'short question starting "ASK:" ' + ASK_OPTIONS_RULE,
+        f'If the answer leaves nothing to do, answer exactly "{WA_SCOUT_SILENT}".',
+        'Never write to anybody but the user, and never use the whatsapp or notifications skill here.',
+    ])
+
+
+def _ask_work(ask):
+    """Hand one answer back to the reader that asked, and tell what came of it."""
+    conn = _wa_conn()
+    try:
+        row = conn.execute("SELECT username, scope, day, source, question, answer FROM reader_asks "
+                           "WHERE id = ? AND state = 'answering'", (ask,)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return
+    username, scope, day, source, question, answer = row
+    reply = None
+    for wait in (0, *ASK_RETRY_S):
+        time.sleep(wait)
+        # The day it was asked: that session is the one that read the message.
+        reply = _alfred_notify(username, _ask_prompt(source, question, answer,
+                                                     datetime.now(TASKS_TZ).strftime('%A %Y-%m-%d %H:%M')),
+                               day, persist=False, scope=scope, profile=WA_SCOUT_PROFILE, timeout=420)
+        if reply is not None and not reply.strip().startswith(WA_SCOUT_LOCAL_DOWN):
+            break
+        reply = None
+    conn = _wa_conn()
+    try:
+        # Not done: its buttons come back, to press again.
+        conn.execute('UPDATE reader_asks SET state = ? WHERE id = ?', ('done' if reply else 'pending', ask))
+    finally:
+        conn.close()
+    if not reply:
+        app.logger.warning('reader ask: the local model did not take an answer of %s', username)
+        _reader_tell(username, scope, source, t_for(username, 'chat.ask_failed', answer=answer), 'Alfred')
+        return
+    text = _reader_answer(reply)
+    if text.upper().startswith(WA_SCOUT_SILENT) or _NOTIF_SILENT_RE.match(text):
+        return
+    text, options = _ask_split(username, text)
+    head = re.match(r'(ASK|DONE|CREATED|ADDED|ALERT)\s*:\s*', text, re.I)
+    line = text[head.end():].strip() if head else text
+    if head and head.group(1).upper() == 'ASK':
+        _reader_tell(username, scope, source, line, t_for(username, 'chat.wa_scout.asked'),
+                     'question', options=options)
+    elif line:
+        _reader_tell(username, scope, source, line, 'Alfred')
+
+
+def _reader_tell(username, scope, source, line, title, tags='speech_balloon', options=None,
+                 push=True, priority=None):
+    """One line from a reader: in the person's chat, and pushed when they are
+    not looking. *options* (a list, even empty) makes it a question to answer."""
+    ask = None if options is None else _ask_new(username, scope, source, line, options)
+    mark = '📧 ' if scope == MAIL_INTAKE_SCOPE else '💬 ' if source else ''
+    append_user_history(username, {'role': 'bot', 'text': mark + (f'{source}: ' if source else '') + line,
+                                   'ts': int(time.time() * 1000), 'ev': scope,
+                                   **({'ask': ask} if ask else {})})
+    topic = _ntfy_topic(username)
+    if push and topic and not _user_watching(username):
+        send_ntfy(topic, line[:200], title=title, tags=tags, click=chat_link(), priority=priority,
+                  **({'actions': _ask_actions(username, ask, options)} if ask else {}))
+
+
+def _asks_resume():
+    """Answers the portal was handling when it stopped."""
+    conn = _wa_conn()
+    try:
+        left = [r[0] for r in conn.execute("SELECT id FROM reader_asks WHERE state = 'answering'")]
+    finally:
+        conn.close()
+    for ask in left:
+        _ask_work(ask)
+
+
 def _wa_scout_deliver(username, chat, reply, sent=False):
     """Alfred's verdict: a reminder made, a question, an alert, a purchase added, or nothing."""
-    text = (reply or '').strip()
+    text = _reader_answer(reply)
     if sent and (not text or text.upper().startswith(WA_SCOUT_SILENT) or _NOTIF_SILENT_RE.match(text)):
         text = 'REPLIED: ' + t_for(username, 'chat.wa_scout.replied')
     if not text or text.upper().startswith(WA_SCOUT_SILENT) or _NOTIF_SILENT_RE.match(text):
@@ -24725,17 +24967,14 @@ def _wa_scout_deliver(username, chat, reply, sent=False):
         kind = 'alert'
     elif sent and kind != 'replied':
         kind, line = 'replied', line or t_for(username, 'chat.wa_scout.replied')
-    shown = f'💬 {chat}: {line}' if chat else line
-    append_user_history(username, {'role': 'bot', 'text': shown, 'ts': int(time.time() * 1000),
-                                   'ev': WA_SCOUT_SCOPE})
-    topic = _ntfy_topic(username)
-    if topic and not _user_watching(username):
-        title = t_for(username, f'chat.wa_scout.{kind}')
-        send_ntfy(topic, line[:200], title=f'{title} · {chat}' if chat else title,
-                  tags={'created': 'calendar', 'added': 'shopping_cart',
-                        'alert': 'warning', 'replied': 'speech_balloon'}.get(kind, 'question'),
-                  # Something that cannot wait: heard on a silenced phone too.
-                  click=chat_link(), priority=NTFY_HIGH if kind == 'alert' else None)
+    line, options = _ask_split(username, line)
+    title = t_for(username, f'chat.wa_scout.{kind}')
+    _reader_tell(username, WA_SCOUT_SCOPE, chat, line, f'{title} · {chat}' if chat else title,
+                 {'created': 'calendar', 'added': 'shopping_cart',
+                  'alert': 'warning', 'replied': 'speech_balloon'}.get(kind, 'question'),
+                 options=options if kind == 'asked' else None,
+                 # Something that cannot wait: heard on a silenced phone too.
+                 priority=NTFY_HIGH if kind == 'alert' else None)
     return kind
 
 
@@ -25049,6 +25288,7 @@ def start_wa_scout():
         return False
     _wa_scout_started = True
     threading.Thread(target=_calls_loop, daemon=True, name='calls').start()
+    threading.Thread(target=_asks_resume, daemon=True, name='reader-asks').start()
     if WA_SCOUT:
         threading.Thread(target=_wa_scout_loop, daemon=True, name='wa-scout').start()
         threading.Thread(target=_wa_cover_loop, daemon=True, name='wa-cover').start()
@@ -25461,8 +25701,9 @@ def _mail_intake_prompt(mail, how, filed, today):
         '(2) It clearly asks something of them at a known day and time (an appointment, '
         'a payment due date, a deadline, a delivery that needs them home): make it now with your reminder tool, at the time or a sensible time before it, and answer one '
         'short line starting "CREATED:" saying what and when.',
-        '(3) It might need one but you are not sure: make nothing, and answer one short '
-        'question starting "ASK:" that the user can answer yes or no.',
+        '(3) It might need one but you are not sure, or only they can say (whether a purchase '
+        'was theirs): make nothing, and answer one short question starting "ASK:" '
+        + ASK_OPTIONS_RULE,
         f'(4) Anything else: answer exactly "{WA_SCOUT_SILENT}".',
         *([
             'Some services of the house also take documents: '
@@ -25476,17 +25717,13 @@ def _mail_intake_prompt(mail, how, filed, today):
     ])
 
 
-def _mail_intake_tell(username, mail_from, line, kind, push=True, urgent=False):
+def _mail_intake_tell(username, mail_from, line, kind, push=True, urgent=False, options=None):
     """A line in the person's chat, and a push when they are not looking.
-    `urgent`: something that cannot wait, heard on a silenced phone too."""
-    shown = f'📧 {mail_from}: {line}' if mail_from else f'📧 {line}'
-    append_user_history(username, {'role': 'bot', 'text': shown, 'ts': int(time.time() * 1000),
-                                   'ev': MAIL_INTAKE_SCOPE})
-    topic = _ntfy_topic(username)
-    if push and topic and not _user_watching(username):
-        send_ntfy(topic, line[:200], title=t_for(username, f'chat.wa_scout.{kind}'),
-                  tags={'created': 'calendar', 'alert': 'warning'}.get(kind, 'question'),
-                  click=chat_link(), priority=NTFY_HIGH if urgent else None)
+    `urgent`: something that cannot wait, heard on a silenced phone too.
+    `options`: the answers to a question, as buttons."""
+    _reader_tell(username, MAIL_INTAKE_SCOPE, mail_from, line, t_for(username, f'chat.wa_scout.{kind}'),
+                 {'created': 'calendar', 'alert': 'warning'}.get(kind, 'question'),
+                 options=options, push=push, priority=NTFY_HIGH if urgent else None)
 
 
 def _mail_intake_deliver(username, mail, reply, filed):
@@ -25504,10 +25741,11 @@ def _mail_intake_deliver(username, mail, reply, filed):
                           line, 'alert')
         return kind
     if kind:
-        line = text.split(':', 1)[1].strip() if ':' in text else text
+        line, options = _ask_split(username, text.split(':', 1)[1].strip() if ':' in text else text)
         if filed:
             line += t_for(username, 'push.mail_docs', n=len(filed))
-        _mail_intake_tell(username, sender, line, kind, urgent=kind == 'alert')
+        _mail_intake_tell(username, sender, line, kind, urgent=kind == 'alert',
+                          options=options if kind == 'asked' else None)
         return kind
     if filed:
         # Nothing to do about it, but a document arrived: said in the chat,
@@ -25726,6 +25964,7 @@ def _mail_intake_message(conn, account_id, uid, raw, whitelist):
                      (reply, account_id, uid))
         conn.commit()
     reply_text, sends = _mail_intake_sends(reply, names)
+    reply_text = _reader_answer(reply_text)
     phishing = reply_text.strip().upper().startswith('PHISHING')
     filed = []
     if mail.attachments and not filed_before and not phishing:
