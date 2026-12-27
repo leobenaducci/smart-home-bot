@@ -81,6 +81,7 @@ container, and "Check now" looks at once.
 |---|---|
 | Services | The containers of everything enabled, plugins included: gone, dead, unhealthy, or restarted three times in half an hour. Then the manifest's own `verify:` checks, the ones that cost nothing (`http`, `https_resolve`, `mqtt_roundtrip`, `container_healthy`). Every member's assistant is asked, not just the first. |
 | Disks | Free space under `/`, config, state, media and backups. |
+| Memory | On a machine with error-correcting memory: more than `memory_errors_day` corrected errors in 24 hours, or a single one that could not be corrected (kept on the page for 30 days). Nothing on any other machine. |
 | The house's own models | That each local server a role points at lists that model, and that the Programmer's is loaded. A server loaded on demand, or whose card is lent, is not a problem. |
 | Hearing and speaking | A recorded sentence must come back as words, and a sentence the house speaks must be understood. Every half hour; every round while it fails. |
 | Cameras | The camera wall's state for each, and the registry's last word from the boards that announce themselves. |

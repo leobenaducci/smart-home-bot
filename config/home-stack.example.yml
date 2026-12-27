@@ -383,6 +383,7 @@ services:
       disk_urgent_gb: 8     # told at once; 4% of a small disk
       camera_hours: 3       # how long a camera is unreachable before a push
       backup_days: 0        # 0: two days more than backups.full_every_days
+      memory_errors_day: 10 # corrected memory errors in 24 h; 0: only uncorrected ones
   nanobot:
     enabled: true
     host: hub

@@ -44,7 +44,7 @@ MIN, HOUR, DAY = 60, 3600, 86400
 
 # `services.admin.health` in the site config; every one has a default.
 DEFAULTS = {"every_minutes": 5, "disk_warn_gb": 30, "disk_urgent_gb": 8,
-            "camera_hours": 3, "backup_days": 0}
+            "camera_hours": 3, "backup_days": 0, "memory_errors_day": 10}
 # How long each kind lasts before anybody's phone rings. Long enough not to be
 # a restart, a router reboot or a deploy; a full disk does not wait.
 WAIT = {"service_down": 10 * MIN, "service_loop": 5 * MIN,
@@ -52,7 +52,7 @@ WAIT = {"service_down": 10 * MIN, "service_loop": 5 * MIN,
         "model_down": 15 * MIN, "voice_silent": 10 * MIN, "voice_deaf": 10 * MIN,
         "voice_backup": HOUR, "camera": 3 * HOUR,
         "backup_none": 2 * DAY, "backup_old": HOUR, "backup_unverified": HOUR,
-        "provider_credit": 0, "provider_down": 0}
+        "provider_credit": 0, "provider_down": 0, "memory_worn": 0, "memory_broken": 0}
 RANK = {"": 0, "warn": 1, "urgent": 2}
 CLEAR_S = 15 * MIN          # gone this long before it is over: a flap is one problem
 SPEECH_EVERY_S = 30 * MIN   # it speaks and listens for real, so less often while it works
@@ -72,6 +72,12 @@ VOICE = ("home-voice", "faster-whisper", "audio-cpp")
 FAMILY = ("alfred-mcp", "audio-cpp", "cloud-proxy", "crawl4ai", "faster-whisper", "home-cameras", "home-core",
           "home-devices", "home-paperless", "home-search", "home-studio", "home-voice", "homeassistant",
           "local-proxy", "mqtt", "n8n", "nanobot", "nanobot-house", "nodered", "ntfy")
+
+
+# Where Linux counts the mistakes of error-correcting memory, and what says the
+# machine restarted, which sets those counts back to zero.
+EDAC, BOOT_ID = Path("/sys/devices/system/edac/mc"), Path("/proc/sys/kernel/random/boot_id")
+MEMORY_KEEP_S = 30 * DAY    # an error that could not be corrected is remembered this long
 
 
 class Unknown(Exception):
@@ -283,6 +289,46 @@ def check_disks(look) -> list[dict]:
                              params={"free": f"{d['free'] / 1e9:.1f}"},
                              detail=f"{d['path']} ({d['total'] / 1e9:.0f} GB)"))
     return found
+
+
+def check_memory(look) -> list[dict]:
+    """The machine's own memory, when it is the kind that corrects errors.
+
+    A few corrected ones a day can go on for years; many in a day is a module
+    wearing out, and one that could not be corrected is a module to replace. The
+    counters start at zero with the machine, so what they add is kept in `memo`.
+    A machine without such memory counts nothing and has nothing to report.
+    """
+    if not any(EDAC.glob("mc[0-9]*")):
+        return []
+    try:
+        fixed, lost = (sum(int(f.read_text()) for f in EDAC.glob(f"mc[0-9]*/{n}_count")) for n in ("ce", "ue"))
+        where = [f.with_name("dimm_label").read_text().strip() for f in sorted(EDAC.glob("mc[0-9]*/dimm*/dimm_[cu]e_count"))
+                 if int(f.read_text())]
+        boot = BOOT_ID.read_text().strip()
+    except (OSError, ValueError) as exc:
+        raise Unknown(f"the memory's error counters could not be read: {exc}") from None
+    was = look.memo.get("memory") or {}
+    # Not seen before: nobody knows over how long these add up, so only an
+    # error that was not corrected says something yet.
+    last = was if was.get("boot") == boot else {"fixed": 0 if was else fixed, "lost": 0}
+    days = [[at, n] for at, n in was.get("days") or [] if look.now - at < DAY]
+    if fixed > last["fixed"]:
+        days.append([look.now, fixed - last["fixed"]])
+    today, limit = sum(n for _at, n in days), look.conf["memory_errors_day"]
+    now = {"boot": boot, "fixed": fixed, "lost": lost, "days": days,
+           # Once it is a problem it stays one until it halves: a count that
+           # hovers around the limit is not news every day.
+           "high": bool(limit) and today >= (limit / 2 if was.get("high") else limit),
+           "lost_at": look.now if lost > last["lost"] else was.get("lost_at", 0),
+           "where": sorted({*where, *(was.get("where") or [])})}
+    look.memo["memory"] = now
+    detail = ", ".join(now["where"])
+    if now["lost_at"] and look.now - now["lost_at"] < MEMORY_KEEP_S:
+        return [problem("memory", "memory_broken", "urgent", since=now["lost_at"], detail=detail)]
+    if now["high"]:
+        return [problem("memory", "memory_worn", params={"n": today}, detail=detail)]
+    return []
 
 
 def check_models(look) -> list[dict]:
@@ -498,7 +544,7 @@ def check_providers(look) -> list[dict]:
         raise Unknown("the portal did not answer") from None
 
 
-CHECKS = {"service": check_services, "disk": check_disks, "model": check_models, "voice": check_speech,
+CHECKS = {"service": check_services, "disk": check_disks, "memory": check_memory, "model": check_models, "voice": check_speech,
           "camera": check_cameras, "backup": check_backups, "provider": check_providers}
 
 
