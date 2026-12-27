@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import threading
@@ -132,6 +133,7 @@ house["/n8n"] = WELL["/n8n"] = {"status": "ok"}
 sys.path.insert(0, str(HERE))
 import app as A  # noqa: E402
 import watch as W  # noqa: E402
+W.EDAC, W.BOOT_ID = tmp / "edac", tmp / "boot_id"
 
 NOW = time.time()
 W.RETRY_S = 0
@@ -266,6 +268,46 @@ broken("a disk with 0.29 GB", {"disk:system": "disk_full"})
 disk = Disk(10, total=64)
 broken("10 GB on a small disk is its share, not a problem", {})
 disk = Disk(500)
+
+# The memory's counters, as Linux lays them out. Never this machine's own.
+def memory(ce, ue=0, boot="b1"):
+    for name, n in (("ce_count", 0), ("ue_count", 0), ("dimm0/dimm_ce_count", 0)):
+        (W.EDAC / "mc0" / name).parent.mkdir(parents=True, exist_ok=True)
+        (W.EDAC / "mc0" / name).write_text(f"{n}\n")
+    (W.EDAC / "mc3" / "dimm1").mkdir(parents=True, exist_ok=True)
+    for name, n in (("ce_count", ce), ("ue_count", ue), ("dimm1/dimm_ce_count", ce), ("dimm1/dimm_ue_count", ue),
+                    ("dimm1/dimm_label", "SLOT_B1")):
+        (W.EDAC / "mc3" / name).write_text(f"{n}\n")
+    W.BOOT_ID.write_text(boot)
+
+
+class Mem:
+    memo, conf, now = {}, W.settings({}), NOW
+
+
+def mem(minutes, *a, **kw):
+    Mem.now += minutes * 60
+    memory(*a, **kw)
+    return [(p["kind"], p["params"].get("n"), p["detail"]) for p in W.check_memory(Mem)]
+
+
+check("a machine whose memory counts nothing has no problem", W.check_memory(Mem) == [] and Mem.memo == {})
+check("errors from before the first look are nobody's news", mem(0, 400) == [])
+check("  nor are a few a day, for days", all(mem(12 * 60, 400 + 4 * i) == [] for i in range(1, 9)))
+check("many in one day are, with the module's name", mem(5, 442) == [("memory_worn", 18, "SLOT_B1")], Mem.memo)
+check("  still while it is over half", mem(12 * 60, 448) == [("memory_worn", 20, "SLOT_B1")], Mem.memo)
+check("  over when it is not", mem(30 * 60, 449) == [], Mem.memo)
+check("a restart sets the counters back, not the day", mem(5, 9, boot="b2") == [("memory_worn", 10, "SLOT_B1")], Mem.memo)
+check("  and counts from there", mem(26 * 60, 9, boot="b2") == [])
+check("one error it could not correct is enough", mem(5, 9, 1, boot="b2") == [("memory_broken", None, "SLOT_B1")])
+check("  and a restart does not forget it", mem(60, 0, 0, boot="b3") == [("memory_broken", None, "SLOT_B1")])
+check("  for a month", mem(31 * 24 * 60, 0, 0, boot="b3") == [])
+Mem.memo = {}
+check("one from before the first look counts too", mem(5, 0, 1, boot="b3") == [("memory_broken", None, "SLOT_B1")])
+(W.EDAC / "mc3" / "ce_count").write_text("?")
+got, unk, _ = found()
+check("counters that cannot be read are not 'no errors'", "memory" in unk and "memory" not in got, (got, unk))
+shutil.rmtree(W.EDAC)
 
 broken("a model server without the role's model", {"model:main": "model_down"}, "/api/tags", {"models": []})
 broken("a model server that is down", {"model:main": "model_down"}, "/api/tags", (500, b"", {}))
