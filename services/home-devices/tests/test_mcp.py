@@ -408,6 +408,19 @@ def test_rooms_without_a_plan_come_from_the_devices(tmp_path):
     run(tmp_path, scenario)
 
 
+def test_rooms_gives_the_geometry_only_when_asked(tmp_path):
+    async def scenario(c):
+        out, _ = await call(c, "rooms", {})
+        assert all("outline" not in f for f in out["floors"])
+        out, err = await call(c, "rooms", {"outline": True})
+        assert not err
+        shape = out["floors"][0]["outline"]
+        assert shape["width_m"] > 0 and shape["depth_m"] > 0
+        xs = [x for ln in shape["lines"] for x, _ in ln]
+        assert min(xs) >= -0.01 and max(xs) <= shape["width_m"] + 0.01      # metres, from the corner
+    run_with_plans(tmp_path, scenario)
+
+
 def test_a_sketched_plan_says_which_rooms_a_door_joins(tmp_path):
     from home_devices.floorplan import PlanStore
     from test_floorplan import SKETCH
@@ -424,6 +437,9 @@ def test_a_sketched_plan_says_which_rooms_a_door_joins(tmp_path):
         assert rooms["Cocina"]["doors_to"] == ["Living"] and rooms["Living"]["doors_to"] == ["Cocina"]
         assert "doors_to" not in rooms["Bodega"]                  # a wall, no door
         assert (rooms["Cocina"]["area_m2"], rooms["Living"]["area_m2"]) == (12.0, 18.0)
+        shape = (await call(c, "rooms", {"outline": True}))[0]["floors"][0]["outline"]
+        assert {r["name"] for r in shape["sketch"]["rooms"]} == {"Cocina", "Living", "Bodega"}
+        assert all(r["id"] and len(r["poly"]) >= 3 for r in shape["sketch"]["rooms"]) and shape["sketch"]["doors"]
 
     async def go():
         async with TestClient(TestServer(app)) as client:

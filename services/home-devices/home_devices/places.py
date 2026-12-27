@@ -27,6 +27,7 @@ NEAR_M = 1.5
 # How far either side of a door a room is looked for: past the wall's
 # thickness, short of the room beyond the next one.
 DOOR_PROBE_M = 0.35
+OUTLINE_LINES = 600     # a drawn plan's lines handed to the assistant, at most
 UNIT_M = {"mm": 0.001, "cm": 0.01, "m": 1.0, "in": 0.0254, "ft": 0.3048}
 
 
@@ -175,6 +176,32 @@ class Places:
                 out[a].add(b)
                 out[b].add(a)
         return {k: sorted(v) for k, v in out.items()}
+
+    def outline(self, plan: dict) -> dict | None:
+        """The floor's geometry in metres, to draw it again to scale: a sketch's
+        own rooms and doors as they are kept, or a drawn plan's lines from its
+        lower-left corner. x grows to the right and y upwards."""
+        k = metres_per_unit(plan)
+        x0, y0, x1, y1 = plan.get("bounds") or (0, 0, 0, 0)
+
+        def at(x, y, unit):
+            return [round((x - x0) * unit, 2), round((y - y0) * unit, 2)]
+
+        out: dict = {"width_m": round((x1 - x0) * k, 2), "depth_m": round((y1 - y0) * k, 2)}
+        sketch = plan.get("sketch") or {}
+        if sketch.get("rooms"):         # a sketch is always in metres
+            # The same shape and the same coordinates the page saves: the
+            # assistants' floor-plan skill starts from it and changes it.
+            out["sketch"] = {"units": "m", "rooms": sketch["rooms"], "doors": sketch.get("doors", [])}
+        elif plan.get("lines"):
+            lines = plan["lines"]
+            out["lines"] = [[at(x, y, k) for x, y in (ln["pts"] + ln["pts"][:1] if ln.get("closed") else ln["pts"])]
+                            for ln in lines[:OUTLINE_LINES]]
+            if len(lines) > OUTLINE_LINES:
+                out["lines_left_out"] = len(lines) - OUTLINE_LINES
+        else:
+            return None
+        return out
 
     def labels_in(self, plan: dict) -> dict[str, list[str]]:
         """The labels drawn inside each room that are not a room's name

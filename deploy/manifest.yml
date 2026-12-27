@@ -255,6 +255,7 @@ services:
           CAMERAS_APP_URL: "http://{dns.cameras}:{services.home-cameras.web_port}"
           # The Studio, when it is on (docs/home-studio.md).
           STUDIO_URL: "{derived.studio_url}"
+          TRACKER_URL: "{derived.tracker_url}"
           NANOBOT_HOST: "{dns.assistant}"
           NANOBOT_API_PORT_BASE: "{services.nanobot.api_port_base}"
           NANOBOT_WEBSOCKET_PORT_BASE: "{services.nanobot.websocket_port_base}"
@@ -664,6 +665,10 @@ services:
             disable_skills: [searxng, vane]
             set:
               tools.web.search.provider: searxng
+          # The goals board: its skill is for a person, so the house's assistant
+          # keeps it off whatever this says.
+          tracker:
+            disable_skills: [goals]
           # Off unless the household asked for it. Removed from the config
           # rather than left with an empty token: nanobot dials whatever is
           # listed, and a failed MCP connect is paid on every message.
@@ -1944,6 +1949,38 @@ services:
         verify:
           - http: "http://127.0.0.1:{services.ntfy.port}/v1/health"
             expect_json: {healthy: true}
+            timeout: 60
+
+  tracker:
+    description: The goals board, where several of the assistant's professions work towards one thing.
+    # Off by default. On, the portal opens it at /tracker/, the assistants get
+    # the `goals` skill, and the professions can take tasks. docs/goals.md.
+    role: hub
+    # No tile: it is in the chat's Apps menu, and the portal is its only door.
+    tier: none
+    icon: "\U0001F3AF"
+    units:
+      - name: tracker
+        dir: deploy/units/tracker
+        compose: docker-compose.yml
+        # Built from upstream's source at a pinned commit: its pages have to be
+        # compiled for the path they are served under.
+        build: true
+        pull: false
+        env:
+          TRACKER_PORT: "{services.tracker.port}"
+          TRACKER_SECRET: "{derived.tracker_secret}"
+          TRACKER_PUBLIC_URL: "https://{dns.portal}/tracker/"
+        self_urls:
+          TRACKER_PUBLIC_URL: >
+            Its own address as a browser sees it, not somewhere it dials. Only
+            the path is used: the portal rewrites the name for whoever asks.
+        state:
+          - { path: "{paths.state}/tracker", mount: /db, env: TRACKER_STATE_DIR,
+              sqlite_backup: true }
+        verify:
+          - http: "http://127.0.0.1:{services.tracker.port}/api/v2/info"
+            expect_json: {webhooks_enabled: false}
             timeout: 60
 
   nodered:

@@ -3224,6 +3224,11 @@ def derive(cfg: dict, secrets: dict) -> dict:
         # has no name: an empty one hides the page and its menu entry, where an
         # address that answers nothing would offer a studio that is not there.
         "studio_url": studio_url(cfg),
+        # The goals board. Loopback: it only answers on the portal's machine.
+        "tracker_url": (f"http://127.0.0.1:{cfg['services']['tracker'].get('port', 21036)}"
+                        if ((cfg.get("services") or {}).get("tracker") or {}).get("enabled") else ""),
+        "tracker_secret": (derive_service_token(secrets["PROXY_SHARED_SECRET"], "tracker")
+                           if secrets.get("PROXY_SHARED_SECRET") else ""),
         # Pages the household's plugins ask the portal to carry (`mounts:`):
         # in full for the portal, which forwards to them; without where they
         # answer for the proxies, which only route the prefix and gate it.
@@ -6293,7 +6298,7 @@ def apply_model_choices(config_json: str, cfg: dict) -> str:
 
 ROTATION_ROLES = ("everyday", "planner", "powerful")
 # The professions home-core has personas for (home-core/local/personas/).
-KNOWN_PROFESSIONS = ("programmer", "teacher", "designer", "doctor", "legal")
+KNOWN_PROFESSIONS = ("programmer", "teacher", "designer", "doctor", "legal", "architect")
 
 
 def rotation_arms(cfg: dict, professions=()) -> dict[str, list[tuple[str, str]]]:
@@ -6670,6 +6675,8 @@ NEW_SERVICES = {
     # `{services.crawl4ai.port}`, and the whole run dies on "config has no
     # 'services.crawl4ai.port'" before a single service is touched.
     "crawl4ai": {"enabled": True, "host": "compute", "port": 11235},
+    # Off: a board nobody asked for. The assistants' wiring reads the block.
+    "tracker": {"enabled": False, "host": "hub", "port": 21036},
 }
 
 

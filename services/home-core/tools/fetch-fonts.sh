@@ -94,7 +94,8 @@ PY
 
 for dest in "${DESTS[@]}"; do
     mkdir -p "$dest"
-    rm -f "$dest"/*.woff2 "$dest"/house.css
+    # Only the house faces: the professions' (fetch-space-fonts.py) live beside them.
+    rm -f "$dest"/{Fraunces,IBMPlexMono,IBMPlexSans}-*.woff2 "$dest"/house.css
     cp "$WORK"/*.woff2 "$WORK/house.css" "$dest/"
     echo "→ $dest ($(du -sh "$dest" | cut -f1))"
 done

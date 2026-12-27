@@ -57,9 +57,8 @@ out there.
 
 ## 3. The services
 
-Sixteen are declared; eleven are on for a default install. The five that stay
-off (`home-search`, `homeassistant`, `n8n`, `nodered`, `registry`) wait until a
-household asks for them.
+Twenty-three are declared; twelve are on for a default install, and the rest
+wait until a household asks for them.
 
 | Service | Role | What it is |
 |---|---|---|
@@ -77,6 +76,7 @@ household asks for them.
 | `admin` | hub | The settings page. |
 | `crawl4ai` | compute | Reads a web page and hands back Markdown. On by default; the assistants reach it as an MCP server. |
 | `audio-cpp` | compute | One runtime for speech to text and text to speech, CPU or CUDA. **Off by default**, and nothing points at it — `TTS_ENGINE` stays `piper`, which is baked into the voice gateway's own image and is also the fallback. |
+| `tracker` | hub | The goals board (Vikunja), behind the portal at `/tracker/`. **Off by default**; see `goals.md`. |
 | `alfred-mcp`, `audio-cpp`, `browser-use`, `home-search`, `homeassistant`, `n8n`, `nodered`, `registry` | — | Off until asked for. |
 
 Published ports live in `21000–21499`, which is empty on a stock machine and
@@ -298,6 +298,7 @@ which changes far more slowly than any roster does:
 | `designer` | A whole HTML page in one answer | output |
 | `notifications` | The highest-volume turn in the house | input |
 | `doctor`, `legal` | Professions: read carefully, answer plainly | input |
+| `architect` | House plans drawn to scale — long output, exact numbers | output |
 | `subagent`, `subagent_powerful` | Background work, nobody waiting | input |
 | `vision` | Camera frames and photos — local by default | input |
 | `titles` | The portal's chat titler (home-core, not the assistant) — local | input |
@@ -378,7 +379,8 @@ overlays only ever add, and `null` in one deletes a key.
 mount is read-only.
 
 **Professions** are personas with their own model and their own prompt, living
-in `home-core/local/personas/`: programmer, teacher, designer, doctor, legal.
+in `home-core/local/personas/`: programmer, teacher, designer, doctor, legal,
+architect.
 `home-core` sends the *role name*, never a model, so changing what a profession
 runs on is one config line and a redeploy rather than a client change. A turn
 inside a profession does not fall through to `powerful` — each profession names

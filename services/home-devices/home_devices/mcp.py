@@ -153,12 +153,15 @@ TOOLS = [
             "'Cama', 'Sofá') and the devices in it with their state. Also rooms devices name that "
             "are on no plan, and the devices with no room at all. For 'what rooms are there', "
             "'what is in the office', 'how big is the living room', 'how do I get to the "
-            "kitchen'. Narrow with `room` or `floor`. To switch something, use `find` and `set`."),
+            "kitchen'. Narrow with `room` or `floor`. To switch something, use `find` and `set`. "
+            "`outline: true` adds each floor's geometry in metres (room corners, doors); to draw a "
+            "plan use the floor-plan skill, which reads it itself."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "room": {"type": "string", "description": "One room, as people say it"},
                 "floor": {"type": "string", "description": "A floor's name"},
+                "outline": {"type": "boolean", "description": "Add the geometry, in metres"},
             },
             "additionalProperties": False,
         },
@@ -260,7 +263,7 @@ class McpServer:
             return self.label(**{k: args.get(k) for k in ("device", "name", "room", "aliases", "ignore",
                                                           "same_as")})
         if name == "rooms":
-            return self.rooms(room=args.get("room"), floor=args.get("floor"))
+            return self.rooms(**{k: args.get(k) for k in ("room", "floor", "outline")})
         if name == "set":
             return await self.set(**{k: args.get(k) for k in ("device", "room", "floor", "kind", "action",
                                                                 "value", "rgb", "do")})
@@ -433,7 +436,7 @@ class McpServer:
         known = [{"room": r["name"]} for p in places.plans.values() for r in p.get("rooms", [])]
         return known + [{"room": d["room"]} for d in views if d.get("room")]
 
-    def rooms(self, room=None, floor=None) -> dict:
+    def rooms(self, room=None, floor=None, outline=None) -> dict:
         views = self._views()
         places = self._places()
         active = [d for d in views if d["status"] == "active"]
@@ -482,6 +485,8 @@ class McpServer:
                 rooms.append(entry)
             if rooms:
                 floors.append({"name": p["name"], "rooms": rooms})
+                if outline and (shape := places.outline(p)):
+                    floors[-1]["outline"] = shape
         out: dict = {}
         if floors:
             out["floors"] = floors

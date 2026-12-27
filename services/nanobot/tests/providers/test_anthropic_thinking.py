@@ -212,6 +212,14 @@ def test_opus_5_5_none_lowers_effort_instead_of_disabling() -> None:
     assert kw["output_config"] == {"effort": "low"}
 
 
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6"])
+def test_the_5_6_models_none_lowers_effort(model: str) -> None:
+    # Sonnet 5.6 refuses `between_tools`, which 5.5 took.
+    kw = _build(_make_provider(model), "none")
+    assert "thinking" not in kw
+    assert kw["output_config"] == {"effort": "low"}
+
+
 def test_sonnet_5_5_none_uses_between_tools() -> None:
     # `disabled` is a 400 on Sonnet 5.5; `between_tools` takes no other field.
     kw = _build(_make_provider("claude-sonnet-5-5"), "none")

@@ -160,7 +160,7 @@ check("the assistant's roles refuse one", not any(
     ("everyday", "powerful", "notifications", "events", "fallback")))
 check("and so do the professions it answers", not any(
     M.zero_cost_ok(r, _free) for r in
-    ("programmer", "teacher", "designer", "doctor", "legal")),
+    ("programmer", "teacher", "designer", "doctor", "legal", "architect")),
     "assistant.models.programmer is the *assistant's* Programmer -- the "
     "children's, and the rescue when opencode is down")
 check("a priced model is fine", all(

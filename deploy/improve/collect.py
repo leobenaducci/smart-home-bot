@@ -33,14 +33,14 @@ from typing import Iterator
 # files their turns under (CHAT_SPACES in the portal). A folder not listed is
 # read with its own name as the scope.
 SPACE_SCOPES = {"programmer": "dev", "teacher": "edu", "designer": "dsg",
-                "doctor": "sal", "legal": "ley"}
+                "doctor": "sal", "legal": "ley", "architect": "arq"}
 # The folders from before the professions were renamed, which the portal still
 # writes to when that is what exists (`_space_history_dirname`, and
 # CHAT_SPACE_ALIASES beside CHAT_SPACES). Read as their own name they filed a
 # Programmer turn under scope "programador", joined to no usage row at all.
 # `finanzas` is a profession that no longer exists, billed as `fin`.
 LEGACY_SPACES = {"programador": "programmer", "profesor": "teacher", "disenador": "designer",
-                 "medico": "doctor", "salud": "doctor"}
+                 "medico": "doctor", "salud": "doctor", "arquitecto": "architect"}
 RETIRED_SCOPES = {"finanzas": "fin"}
 
 

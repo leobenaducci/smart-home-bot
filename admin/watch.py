@@ -71,7 +71,7 @@ VOICE = ("home-voice", "faster-whisper", "audio-cpp")
 # (`admin.health.family.<name>`); any other is "whatever uses it".
 FAMILY = ("alfred-mcp", "audio-cpp", "cloud-proxy", "crawl4ai", "faster-whisper", "home-cameras", "home-core",
           "home-devices", "home-paperless", "home-search", "home-studio", "home-voice", "homeassistant",
-          "local-proxy", "mqtt", "n8n", "nanobot", "nanobot-house", "nodered", "ntfy")
+          "local-proxy", "mqtt", "n8n", "nanobot", "nanobot-house", "nodered", "ntfy", "tracker")
 
 
 # Where Linux counts the mistakes of error-correcting memory, and what says the

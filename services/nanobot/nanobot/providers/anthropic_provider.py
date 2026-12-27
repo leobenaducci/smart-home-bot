@@ -56,8 +56,8 @@ _THINKING_DISABLE_MIN_VERSIONS = {
 }
 # Where `disabled` itself is refused with a 400: Opus 5.5 cannot turn thinking
 # off at all (the nearest is effort low), and Sonnet 5.5 spells "off" as
-# `between_tools`.
-_THINKING_NO_DISABLE_MIN_VERSIONS = {"opus": (5, 5)}
+# `between_tools` -- which Sonnet 5.6 refuses again, like Opus.
+_THINKING_NO_DISABLE_MIN_VERSIONS = {"opus": (5, 5), "sonnet": (5, 6)}
 _THINKING_BETWEEN_TOOLS_MIN_VERSIONS = {"sonnet": (5, 5)}
 _SAMPLING_DEPRECATED_MODELS = {"claude-mythos-preview"}
 

@@ -36,7 +36,8 @@
         "notifications": "gpt-5.6-luna",
         "events": "gpt-5.6-luna",
         "doctor": "deepseek-v4-pro",
-        "legal": "deepseek-v4-pro"
+        "legal": "deepseek-v4-pro",
+        "architect": "gpt-5.6-luna"
       },
       "_comment_notifications": "Not a Profession — the notification triage turn, which HomeCore marks with this role because it is the highest-volume thing Alfred does by an order of magnitude (~300/day against a couple of dozen of everything else) and the smallest: two thirds of them answer SILENCIO in eight tokens. Asked for the cheapest model on 2026-08-17 and measured it: gpt-5.6-luna already is. On the gateway it is the cheapest of all 25 models on input ($0.10/M against mimo-v2.5's $0.14, deepseek-v4-flash's $0.22, kimi-k3's $3.00) and second-cheapest on cache_read, and input is what this turn spends. mimo-v2.5's much cheaper cache_read ($0.0028) does not save anything here because only the ~24k system prefix is cached and the rest of the prompt is not — swapping to it would raise the bill ~40%. So this entry changes nothing today and is written down anyway, because the question will be asked again and because the roster reads in one place. What the turn actually costs is not the model: a day of real usage on 2026-08-17 measured 86k prompt tokens on average for a 21-token answer, because the ev-notif session accumulates the whole day (652 messages, 132k tokens) and every notification re-sends it. Capping that history is worth ~10x what any model swap is.",
       "providerProfiles": {
@@ -47,7 +48,8 @@
         "notifications": "custom",
         "events": "custom",
         "doctor": "custom",
-        "legal": "custom"
+        "legal": "custom",
+        "architect": "custom"
       },
       "_comment_maxTokens": "Leaving this out is NOT the same as not setting a ceiling — that was the mistake this line corrects. There is no omit path (providers/openai_compat_provider.py always sends max_tokens / max_completion_tokens), so an absent key means the schema default, 8192 (config/schema.py AgentDefaults), silently applies. And on this gateway the models reason before they answer out of the same budget, so 8192 is not 8192 tokens of reply: measured on 2026-08-16, the same poster brief cost deepseek-v4-pro 5076 completion tokens uncapped (786 of them reasoning), and the identical request capped at 6000 spent all 6000 reasoning and returned an EMPTY message — which reaches the family as Alfred not answering, with nothing in the log that looks like an error. A Profession turn is the one that needs the room: a designed HTML page or a guide with its pauta is the long end of what this house asks for. 32768 is a ceiling, not an appetite — an ordinary turn is a few hundred tokens and costs the same as before. The one real cost is that agent/memory.py subtracts this from contextWindowTokens to decide when to consolidate, so Alfred now forgets at ~222k instead of ~247k.",
       "maxTokens": 32768,
@@ -154,6 +156,8 @@
         "HOMECORE_URL",
         "HOMECORE_USER_ID",
         "HOMECORE_PROXY_TOKEN",
+        "HOME_DEVICES_URL",
+        "HOME_DEVICES_TOKEN",
         "FINANCE_API_URL",
         "SEARXNG_BASE_URL",
         "VANE_BASE_URL",

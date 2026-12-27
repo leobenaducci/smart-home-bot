@@ -201,16 +201,7 @@
     #project-bar { display: contents; }
 
     /* ── Messages ── */
-    /* ── Per-profession paper ──
-       Each profession's conversation gets its own surface, so a glance at the
-       screen says which Alfred you are talking to — the header says it too,
-       but the header scrolls out of a phone's way and the paper does not.
-       Nothing is fetched: these are inline SVG data-URIs, a few hundred bytes
-       each, drawn over --plaster. They are deliberately at the edge of
-       visible; the text on top has to stay as readable as it is in the normal
-       chat, so the ink here is the palette's own --line, not a new colour.
-       `background-attachment: local` keeps the pattern with the messages
-       rather than letting it slide under them as the list scrolls. */
+    /* What a profession's conversation lies on is in static/spaces.css. */
     #messages {
       flex: 1; overflow-y: auto; overflow-x: hidden;
       padding: 20px 16px 8px;
@@ -221,65 +212,6 @@
     }
     #messages::-webkit-scrollbar { width: 4px; }
     #messages::-webkit-scrollbar-thumb { background: #d8ccb4; border-radius: 4px; }
-
-    /* Finanzas — ledger paper: a ruled column grid, the way an accounts book
-       is ruled. Vertical rules are sparser than horizontal ones, which is what
-       makes it read as a ledger rather than as graph paper. */
-    body[data-space="finanzas"] #messages {
-      background-image: url("data:image/svg+xml;utf8,\
-<svg xmlns='http://www.w3.org/2000/svg' width='120' height='28'>\
-<g fill='none' stroke='%23C6892B' stroke-opacity='.13' stroke-width='1'>\
-<path d='M0 27.5h120'/><path d='M89.5 0v28'/><path d='M104.5 0v28'/>\
-</g></svg>");
-    }
-    /* Programador — a faint dot grid, the background of every editor and
-       terminal theme, with one dot in four picked out. */
-    body[data-space="programmer"] #messages {
-      background-image: url("data:image/svg+xml;utf8,\
-<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24'>\
-<g fill='%2357633F' fill-opacity='.16'>\
-<circle cx='.8' cy='.8' r='.8'/><circle cx='12.8' cy='12.8' r='.55' fill-opacity='.09'/>\
-</g></svg>");
-    }
-    /* Profesor — a school notebook: ruled lines and the red margin. The margin
-       is one wide tile, so it lands once at the left and never repeats across. */
-    body[data-space="teacher"] #messages {
-      background-image: url("data:image/svg+xml;utf8,\
-<svg xmlns='http://www.w3.org/2000/svg' width='2400' height='26'>\
-<path d='M0 25.5h2400' fill='none' stroke='%236E665A' stroke-opacity='.13'/>\
-<path d='M38.5 0v26' fill='none' stroke='%23AC4B36' stroke-opacity='.16'/>\
-</svg>");
-    }
-    /* Designer — blueprint crosshatch: a light diagonal weave, the closest
-       thing to a cutting mat that stays this quiet. */
-    body[data-space="designer"] #messages {
-      background-image: url("data:image/svg+xml;utf8,\
-<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'>\
-<g fill='none' stroke='%237E8A61' stroke-opacity='.13' stroke-width='1'>\
-<path d='M0 32L32 0'/><path d='M-8 8L8 -8'/><path d='M24 40L40 24'/>\
-</g></svg>");
-    }
-    /* Salud — the trace off a monitor: a flat line with one beat in it. Wide
-       tile so the beat is occasional rather than a wallpaper of spikes, which
-       is the difference between a room with a monitor in it and an emergency. */
-    body[data-space="medico"] #messages {
-      background-image: url("data:image/svg+xml;utf8,\
-<svg xmlns='http://www.w3.org/2000/svg' width='360' height='40'>\
-<path d='M0 28h150l7-3 5 12 6-26 6 20 5-3h181' fill='none' \
-stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
-</svg>");
-    }
-    /* Legal — a legal pad: close ruling and the double red margin it is
-       actually printed with. Same one-wide-tile trick as Profesor, so the
-       margin lands once at the left. */
-    body[data-space="legal"] #messages {
-      background-image: url("data:image/svg+xml;utf8,\
-<svg xmlns='http://www.w3.org/2000/svg' width='2400' height='24'>\
-<path d='M0 23.5h2400' fill='none' stroke='%235B6472' stroke-opacity='.12'/>\
-<g fill='none' stroke='%23A03A3A' stroke-opacity='.15'>\
-<path d='M44.5 0v24'/><path d='M48.5 0v24'/>\
-</g></svg>");
-    }
 
     /* ── Bubble width ──
        760px, not 520. Long enough to stop wasting half a wide screen, short
@@ -322,7 +254,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     .msg-table thead th { background:var(--plaster); color:var(--ink); font-weight:700; white-space:nowrap;
                           border-bottom:1.5px solid var(--line); }
     .msg-table tbody tr:last-child td { border-bottom:none; }
-    .msg-table tbody tr:nth-child(even) td { background:rgba(239,233,220,.45); }
+    .msg-table tbody tr:nth-child(even) td { background:color-mix(in srgb, var(--plaster) 45%, transparent); }
     .msg-table td img { max-width:56px; max-height:56px; margin:0; border-radius:6px; }
     .msg-text a:not(.dl-btn):hover { color:var(--honey-word); }
     .msg-text code { background:rgba(87,99,63,.1); padding:1px 5px; border-radius:5px; font-family:var(--mono); font-size:.85em; }
@@ -1381,6 +1313,11 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
        which leaves The House exactly as it is. -->
   {% include '_readable.html' %}
   <link rel="stylesheet" href="/theme.css">
+  {# After the theme: inside a profession the room wins. Its palette is
+     SPACE_LOOKS in app.py; type and surface are spaces.css. #}
+  {% if space_look %}<link rel="stylesheet" href="/static/vendor/fonts/spaces.css">
+  <link rel="stylesheet" href="/static/spaces.css?v={{ build }}">
+  <style>{{ space_look|safe }}</style>{% endif %}
   <script>
     /* Pick up a theme Alfred set while this page was open. See /theme/version. */
     (function () {
@@ -1400,7 +1337,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
       function tellTheApp() {
         try {
           if (!window.AndroidTheme || !window.AndroidTheme.apply) return;
-          var css = getComputedStyle(document.documentElement);
+          var css = getComputedStyle(document.body);   // a profession's colours are on the body
           var wall = css.getPropertyValue('--wall').trim();
           var plaster = css.getPropertyValue('--plaster').trim();
           if (wall && plaster) window.AndroidTheme.apply(wall, plaster);
@@ -1452,12 +1389,12 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
          to reach Alfred and landed on the dashboard instead. Plain Alfred is
          the top of the chat, so from there back is the house. #}
       {% if not embed %}{% if space %}<a href="/chat"
-         title="{{ t('nav.space_alfred_hint') }}">&#8592; 🤵 Alfred</a>{% else %}<a
+         title="{{ t('nav.space_alfred_hint') }}" aria-label="Alfred">&#8592; <span class="back-word">🤵 Alfred</span></a>{% else %}<a
          href="/">&#8592; {{ site_name }}</a>{% endif %}{% endif %}
       {# The mode is part of the name here, not a detail in a panel: it decides
          what the answers look like, and someone reading the reply should be
          able to tell which Profesor produced it without opening anything. #}
-      <h1>{% if space %}{{ space_icon }} {{ space_title }}<span id="space-mode"{% if not space_mode_label %} hidden{% endif %}> · {{ space_mode_label }}</span>{% else %}🤵 Alfred{% endif %} <span style="font-size:.7rem;font-weight:400;color:var(--ink-soft);font-family:monospace;">{{ build }}</span><button id="app-update-btn" title="{{ t('chat.app_update_hint') }}">⬆ {{ t('chat.app_update') }}</button>{% if space %}<button id="persona-btn" title="{{ t('chat.persona.open', space=space_title) }}" aria-label="{{ t('chat.persona.open', space=space_title) }}">⚙</button>{% endif %}</h1>
+      <h1>{% if space %}<span class="space-name">{{ space_icon }} {{ space_title }}<span id="space-mode"{% if not space_mode_label %} hidden{% endif %}> · {{ space_mode_label }}</span></span>{% else %}🤵 Alfred{% endif %} <span class="build-tag" style="font-size:.7rem;font-weight:400;color:var(--ink-soft);font-family:monospace;">{{ build }}</span><button id="app-update-btn" title="{{ t('chat.app_update_hint') }}">⬆ {{ t('chat.app_update') }}</button>{% if space %}<button id="persona-btn" title="{{ t('chat.persona.open', space=space_title) }}" aria-label="{{ t('chat.persona.open', space=space_title) }}">⚙</button>{% endif %}</h1>
       {# Wrapped so a phone can move the three of them to a row of their own.
          `display: contents` on wide screens, so this changes nothing there --
          they stay direct children of the header's flex row exactly as before. #}
@@ -1489,6 +1426,7 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
   </a>
   {% endfor %}
 {% endmacro %}
+      {% if has_canvas %}<button id="canvas-btn" type="button" aria-expanded="false" aria-controls="canvas-pane" title="{{ t('chat.canvas.hint') }}" hidden>{{ t('chat.canvas.board') if space == 'architect' else t('chat.canvas.title') }} <span></span></button>{% endif %}
       {% if space != 'private' %}<button id="report-btn" type="button" title="{{ t('chat.report.hint') }}" aria-haspopup="dialog">⚑ <span class="report-label">{{ t('chat.report.button') }}</span></button>
       <dialog id="report-dlg" aria-labelledby="report-title">
         <form id="report-form" method="dialog">
@@ -2022,6 +1960,26 @@ stroke='%233E7D74' stroke-opacity='.15' stroke-width='1.2'/>\
     </div>
     {% endif %}
   </div>
+  {% if has_canvas %}
+  {# The piece itself, beside the talk about it. static/chat-canvas.js fills it
+     from the links in the answers. #}
+  <aside id="canvas-pane" aria-label="{{ t('chat.canvas.board') if space == 'architect' else t('chat.canvas.title') }}">
+    <div class="cv-bar">
+      <button type="button" data-cv="prev" title="{{ t('chat.canvas.prev') }}" aria-label="{{ t('chat.canvas.prev') }}">&#8249;</button>
+      <span class="cv-count"></span>
+      <button type="button" data-cv="next" title="{{ t('chat.canvas.next') }}" aria-label="{{ t('chat.canvas.next') }}">&#8250;</button>
+      <span class="cv-name"></span>
+      <button type="button" data-cv="mark" aria-pressed="false" title="{{ t('chat.canvas.mark_hint') }}">{{ t('chat.canvas.mark') }}</button>
+      <button type="button" data-cv="out" title="{{ t('chat.canvas.zoom_out') }}" aria-label="{{ t('chat.canvas.zoom_out') }}">&#8722;</button>
+      <button type="button" data-cv="fit">{{ t('chat.canvas.fit') }}</button>
+      <button type="button" data-cv="in" title="{{ t('chat.canvas.zoom_in') }}" aria-label="{{ t('chat.canvas.zoom_in') }}">+</button>
+      <a data-cv="builds" href="https://claude.ai/new/3d-builds" target="_blank" rel="noopener" title="{{ t('chat.canvas.builds_hint') }}" hidden>{{ t('chat.canvas.builds') }}</a>
+      <a data-cv="save" href="#">{{ t('chat.canvas.save') }}</a>
+      <button type="button" data-cv="close" title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">&#10005;</button>
+    </div>
+    <div class="cv-stage"></div>
+  </aside>
+  {% endif %}
 </div>
 
 <div id="lightbox"><img id="lightbox-img" src="" alt=""></div>
@@ -2767,7 +2725,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     sessionList.innerHTML = '';
     if (HAS_PROJECTS) { paintProjectGroups(sessions); return; }
     if (!sessions.length) {
-      sessionList.innerHTML = '<div style="padding:14px;font-size:.75rem;color:#9E7A5A;">' + {{ t('chat.no_history')|tojson }} + '</div>';
+      sessionList.innerHTML = '<div style="padding:14px;font-size:.75rem;color:var(--wall-dim);">' + {{ t('chat.no_history')|tojson }} + '</div>';
       return;
     }
     sessions.forEach(function(s) { sessionList.appendChild(sessionItem(s)); });
@@ -3178,6 +3136,10 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     if (ad) t.push(function () { closeApps(); });
     var so = openEl('sess-overlay');
     if (so) t.push(function () { so.classList.remove('open'); });
+    // Beside the chat on a wide screen, over it on a phone: only there is it
+    // something to go back from.
+    var cv = openEl('canvas-pane');
+    if (cv && window.matchMedia('(max-width: 1099px)').matches) t.push(function () { cv.classList.remove('open'); });
     // bg-detail before bg-panel: the trace sits above the list, so back walks
     // out the way the person walked in.
     ['bg-detail', 'bg-panel', 'notif-panel', 'wa-panel', 'files-panel',
@@ -9396,8 +9358,23 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     } catch (e) {}
   })();
 
+  /* The canvas covers the chat on a phone: back closes it. */
+  var canvasPane = document.getElementById('canvas-pane');
+  if (canvasPane) new MutationObserver(function () {
+    if (window.matchMedia('(min-width: 1100px)').matches) return;
+    if (canvasPane.classList.contains('open')) armBackGuard(); else dropBackGuard();
+  }).observe(canvasPane, { attributes: true, attributeFilter: ['class'] });
+
   inputEl.focus();
 })();
 </script>
+{% if has_canvas %}<script>
+  window.CANVAS_T = {
+    loading: {{ t('chat.canvas.loading')|tojson }}, failed: {{ t('chat.canvas.failed')|tojson }},
+    pdf: {{ t('chat.canvas.pdf')|tojson }}, spot: {{ t('chat.canvas.spot')|tojson }},
+    spot_near: {{ t('chat.canvas.spot_near')|tojson }}, spot_plan: {{ t('chat.canvas.spot_plan')|tojson }}, turn: {{ t('chat.canvas.turn')|tojson }}
+  };
+</script>
+<script src="/static/chat-canvas.js?v={{ build }}"></script>{% endif %}
 </body>
 </html>

@@ -176,6 +176,15 @@ answer.
   more yours than a generated chart image. For a real data chart, use the
   `document` skill's `chart`.
 
+## The canvas
+
+The page or picture you deliver appears by itself on a canvas beside the
+conversation, with its earlier versions. So send the piece, not a description of
+where to find it. A message may name a mark they put on it ("Mark 1 on
+invitation.html, by "Saturday" (40% from the left, 12% from the top)"): that is
+the spot they mean. Change that, leave the rest where it was, and send the whole
+piece again as the next version.
+
 ## Pieces for paper
 
 When you send the HTML yourself, **you write the print CSS too**:

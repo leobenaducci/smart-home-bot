@@ -2,6 +2,7 @@ import base64
 import collections
 import contextlib
 import errno
+import functools
 import json
 import logging
 import os
@@ -22,6 +23,7 @@ from datetime import datetime, timedelta, date, timezone
 from functools import wraps
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
+import goals
 import requests
 import websocket
 import io
@@ -735,7 +737,7 @@ def _inject_csrf_token():
 
 # The mounts this app serves another app under. `_csrf_ok` trusts the browser's
 # own same-origin claim only here; everywhere else a token is still required.
-_PROXIED_MOUNTS = ('/camaras/',)
+_PROXIED_MOUNTS = ('/camaras/', '/tracker/')
 # A form post carrying a CSRF token is a few hundred bytes. Anything larger is
 # not one, and must not be parsed just to discover that.
 _CSRF_FORM_MAX_BYTES = 64 * 1024
@@ -1676,6 +1678,12 @@ CHAT_SPACES = {
         'title': 'Legal', 'icon': '⚖️',
         'hint': 'Laws, contracts and paperwork — with the text in front of you',
     },
+    # Buildings, not software: the Programmer covers systems design.
+    'architect': {
+        'dir': 'architect', 'scope': 'arq', 'url': 'architect',
+        'title': 'Architect', 'icon': '📐',
+        'hint': 'House plans, renovations, materials and measurements, drawn to scale',
+    },
     # Fix request #10, docs/private-space.md. `local_only`: nothing of it
     # leaves the house. It is kept like any chat -- history here, a session
     # and its own memory in the assistant -- and runs on a model on this
@@ -1697,6 +1705,7 @@ CHAT_SPACE_ALIASES = {
     'programador': 'programmer', 'profesor': 'teacher', 'disenador': 'designer',
     # `medico` reads a value stored before the rename, like the three above.
     'medico': 'doctor', 'salud': 'doctor',
+    'arquitecto': 'architect',
 }
 CHAT_MODE_ALIASES = {'asistente': 'assistant'}
 CHAT_SCOPE_SPACES = {v['scope']: k for k, v in CHAT_SPACES.items()}
@@ -4928,6 +4937,10 @@ CHAT_APP_LINKS = [
     # off (_chat_external_links).
     {'name': 'Studio', 'url': '/studio', 'icon': '🎬',
      'description': "Video, pictures and songs, made on the house's own card", 'menu': 'casa'},
+    # The goals board (goals.py), listed for the same reason: the check has to
+    # see it. Hidden while the board is off.
+    {'name': 'Goals', 'url': '/tracker/_enter', 'icon': '🎯',
+     'description': 'What several of the professions are working on for you', 'menu': 'casa'},
     # opencode's own interface, on `dns.code`. A link and not a panel, because
     # it is a different origin -- it has to be, its assets and its API are
     # absolute from the origin root and `/api` collides with this app's.
@@ -5022,6 +5035,8 @@ def _chat_external_links():
         links = [link for link in links if link['name'] != 'Code']
     if not _studio_configured():
         links = [link for link in links if link['name'] != 'Studio']
+    if not GOALS:
+        links = [link for link in links if link['name'] != 'Goals']
     return [_link_in_language(link) for link in links + _extension_menu_links()['casa']]
 
 
@@ -5100,6 +5115,8 @@ def _render_chat(space=None):
                            # what printing the source gets you.
                            space_title=(_space_label(space) if space else ''),
                            space_icon=meta.get('icon', ''),
+                           space_look=_space_look_css(space),
+                           has_canvas=space in CANVAS_SPACES,
                            space_mode=mode or '',
                            space_mode_label=_space_mode_label(space, mode)
                            if mode else '',
@@ -5585,9 +5602,9 @@ def _caret_url(rgb):
             "{:02X}{:02X}{:02X}' d='M6 8L1 3h10z'/%3E%3C/svg%3E\")").format(*rgb)
 
 
-def _theme_css(tokens, backdrop_url=None, shape=None, strength=None):
-    """The override sheet: the roles the theme set, plus everything the pages
-    derive from them.
+def _theme_tokens(tokens):
+    """(declarations, colours): the roles a palette set, plus everything the
+    pages derive from them.
 
     The derived ones are computed here rather than asked for, so a theme cannot
     forget them and cannot get them wrong — `--ink-deep` is always darker than
@@ -5687,6 +5704,70 @@ def _theme_css(tokens, backdrop_url=None, shape=None, strength=None):
     # is inside a URL rather than in a property. Rebuilt here in the theme's
     # own `--ink-soft`, which is already held to 4:1 against the sheet.
     lines.append('  --caret: %s;' % _caret_url(rgb['ink-soft']))
+    return lines, rgb
+
+
+# --- What each profession's room looks like ----------------------------------
+# A profession is a different conversation with a different Alfred, and until
+# 2026-12-27 they all looked alike but for a pattern nobody noticed. Each has
+# its own palette here -- the same closed list of roles a household theme sets,
+# through the same derivation, so its text is held to the same contrast -- and
+# its type and its one signature detail in static/spaces.css.
+#
+# Scoped to the profession's page and written after /theme.css: inside a
+# profession the room wins over the person's own theme. The everyday chat has
+# no entry, because that one is theirs to theme.
+SPACE_LOOKS = {
+    # A cyanotype: white line on Prussian blue, notes on yellow tracing paper.
+    'architect': dict(plaster='#12395F', paper='#17446F', paper_2='#1C4E7D', ink='#EEF5FB', ink_soft='#B9D0E5',
+                      wall='#0B2743', wall_fg='#E3EEF7', wall_dim='#9DBBD4', olive='#8FC7D9', olive_2='#6FA6C0',
+                      honey='#F2D16B', honey_lt='#7C8F8A', clay='#F08A6C', line='#40709C'),
+    # The pasteboard around an artboard, in process colours.
+    'designer': dict(plaster='#D9DADF', paper='#F6F6F8', paper_2='#FFFFFF', ink='#15151A', ink_soft='#4F505A',
+                     wall='#15151A', wall_fg='#F2F2F4', wall_dim='#A3A4AE', olive='#00799E', olive_2='#39A9CC',
+                     honey='#D90F78', honey_lt='#F3B0D0', clay='#C9301A', line='#BFC0C8'),
+    # Squared paper, blue ink, a red pen, and the blackboard on the wall.
+    'teacher': dict(plaster='#F5FAFE', paper='#FFFFFF', paper_2='#FFFFFF', ink='#1E2F55', ink_soft='#54638A',
+                    wall='#21493B', wall_fg='#F0F4E8', wall_dim='#B2CBBD', olive='#2E7D5B', olive_2='#6BAF8E',
+                    honey='#D58A0C', honey_lt='#FBE08C', clay='#CB3535', line='#C4D7EA'),
+    # An amber terminal.
+    'programmer': dict(plaster='#1B1712', paper='#231E17', paper_2='#2B251C', ink='#F1E3C8', ink_soft='#BFAC8C',
+                       wall='#100D09', wall_fg='#EBD9B6', wall_dim='#A89675', olive='#8FB573', olive_2='#6E9157',
+                       honey='#FFB000', honey_lt='#7A5A1E', clay='#EE7C5C', line='#463B2B'),
+    # A quiet consulting room.
+    'doctor': dict(plaster='#E4F0EF', paper='#FBFEFD', paper_2='#FFFFFF', ink='#16363A', ink_soft='#48686B',
+                   wall='#0F5257', wall_fg='#E4F5F3', wall_dim='#A5D1CE', olive='#1F7A74', olive_2='#5BAFA8',
+                   honey='#0B7F7D', honey_lt='#A9DCD6', clay='#C03A39', line='#C2DCD9'),
+    # A yellow legal pad and an oxblood binding.
+    'legal': dict(plaster='#FAEFA6', paper='#FFFDF0', paper_2='#FFFEF8', ink='#1F1B16', ink_soft='#5A513D',
+                  wall='#4A1620', wall_fg='#F3E6D3', wall_dim='#D0AEA5', olive='#3A4E77', olive_2='#7C8DB3',
+                  honey='#7A1F2E', honey_lt='#E3B9A8', clay='#AD231B', line='#D8C981'),
+    # The curtains drawn and one candle.
+    'private': dict(plaster='#1D1524', paper='#281D31', paper_2='#30243B', ink='#F0E6EE', ink_soft='#BDAABF',
+                    wall='#120C18', wall_fg='#E8DAE8', wall_dim='#A690AA', olive='#B59AC9', olive_2='#8D739F',
+                    honey='#E0A458', honey_lt='#6B4A3A', clay='#EC7C88', line='#46354F'),
+}
+# The professions that make things to look at: the piece is shown beside the
+# conversation (static/chat-canvas.js).
+CANVAS_SPACES = ('designer', 'architect')
+
+
+@functools.lru_cache(maxsize=None)
+def _space_look_css(space):
+    """The palette of one profession's page, or '' for the ordinary chat."""
+    look = SPACE_LOOKS.get(space or '')
+    if not look:
+        return ''
+    tokens = {k.replace('_', '-'): v for k, v in look.items()}
+    dark = _luminance(_hex_rgb(tokens['plaster'])) < 0.2
+    return '\n'.join([f'body[data-space="{space}"] {{', *_theme_tokens(tokens)[0],
+                      f'  color-scheme: {"dark" if dark else "light"};', '}'])
+
+
+def _theme_css(tokens, backdrop_url=None, shape=None, strength=None):
+    """The override sheet for one person's theme: its palette (`_theme_tokens`),
+    the ground, the shape and the backdrop."""
+    lines, rgb = _theme_tokens(tokens)
     css = [':root {', *lines, '}']
 
     # The ground. Without a backdrop the pages keep their own two washes, which
@@ -6812,7 +6893,7 @@ _delegations_guard = threading.Lock()
 _delegate_running: dict = {}    # username -> commission id this process is running
 _delegate_events: dict = {}     # commission id -> Event, set when it is over
 _DELEGATE_COLS = ('id', 'username', 'target', 'caller', 'day', 'conv', 'project', 'brief', 'status',
-                  'attempts', 'created', 'started', 'finished', 'answer', 'error', 'told')
+                  'attempts', 'created', 'started', 'finished', 'answer', 'error', 'told', 'goal')
 
 
 def init_delegations_db():
@@ -6838,7 +6919,8 @@ def init_delegations_db():
                 finished INTEGER NOT NULL DEFAULT 0,
                 answer TEXT NOT NULL DEFAULT '',
                 error TEXT NOT NULL DEFAULT '',
-                told INTEGER NOT NULL DEFAULT 0    -- the profession that asked has had the result
+                told INTEGER NOT NULL DEFAULT 0,   -- the profession that asked has had the result
+                goal INTEGER NOT NULL DEFAULT 0    -- the task of a goal it is (goals.py), 0 for the rest
             );
             -- Pictures the Studio is still drawing for somebody who asked in a
             -- chat, and the conversation each goes back to.
@@ -6847,6 +6929,8 @@ def init_delegations_db():
                 conv INTEGER NOT NULL, space TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS idx_delegations_user ON delegations(username, created DESC);
         """)
+        if 'goal' not in {r[1] for r in conn.execute('PRAGMA table_info(delegations)')}:
+            conn.execute('ALTER TABLE delegations ADD COLUMN goal INTEGER NOT NULL DEFAULT 0')
         conn.commit()
     finally:
         conn.close()
@@ -6916,6 +7000,9 @@ def _delegate_prompt(row, again=False):
     asked_by = CHAT_SPACES[row['caller']]['title'] if row['caller'] in CHAT_SPACES else 'Alfred'
     resumed = ('[You had started on this and were cut off before answering. Your earlier work may '
                'still be there: finish it and deliver it, rather than starting over.]\n\n' if again else '')
+    if row.get('goal'):
+        who = '' if row['target'] == 'alfred' else _standing(_space_block(row['target'], row['username'])) + '\n\n'
+        return f'{who}{goals.WORKER_RULES}\n{resumed}{row["brief"]}'
     if row['target'] == 'alfred':
         return (
             f'[Request from {asked_by}]\n'
@@ -7029,6 +7116,11 @@ def _delegate_deliver(did):
     if not rows or rows[0]['told'] or rows[0]['status'] not in ('done', 'error'):
         return
     row = rows[0]
+    if row['goal']:                # the task it is of takes the answer, and says so
+        _delegation_set(did, told=1)
+        if GOALS:
+            GOALS.wake(row['username'])
+        return
     username, caller = row['username'], row['caller'] or None
     who = _delegate_title(row['target'])
     if row['status'] == 'done':
@@ -7292,6 +7384,239 @@ def chat_api_delegate_status():
                         (username, now - 24 * 3600), limit=10)
     return jsonify(ok=True, now=datetime.fromtimestamp(now, TASKS_TZ).strftime('%H:%M'),
                    commissions=[_delegation_public(r, now) for r in rows])
+
+
+# ---------------------------------------------------------------------------
+# Goals -- several professions working towards one thing (goals.py)
+# ---------------------------------------------------------------------------
+# The board is Vikunja, on this machine's loopback and nowhere else: this
+# portal is its only door. Off (TRACKER_URL empty) there is no skill, no menu
+# entry and no page.
+TRACKER_URL = os.environ.get('TRACKER_URL', '').rstrip('/')
+TRACKER_PREFIX = '/tracker'
+GOALS_EVERY_S = 45
+GOALS = None                       # goals.Goals, once start_goals() has run
+
+
+def _goal_link(text):
+    """`download:` links as this portal's own address: on the board they are
+    ordinary links, and only the chat knows the other kind."""
+    return re.sub(r'\]\(<?download:([^)>]+)>?\)',
+                  lambda m: f']({"/chat/download/" + quote(m.group(1).strip())})', text)
+
+
+def _goal_say(username, goal, head, text, push):
+    """One line of a goal in the conversation it was started from."""
+    if not find_user(username):
+        return
+    space = goal['space'] if goal['space'] in CHAT_SPACES else None
+    day = _conversation_day(username, _tasks_today().isoformat(), goal['conv'], space)
+    entry = {'role': 'bot', 'ts': int(time.time() * 1000), 'ev': 'ev-goal',
+             'text': f'🎯 **{goal["title"]}** — {head}' + (f'\n\n{text}' if text else '')}
+    if goal['conv']:
+        entry['conv'] = goal['conv']
+    append_user_history(username, entry, day, space)
+    if push and not _user_watching(username):
+        _notify_user(username, head, title=goal['title'], tags=['dart'],
+                     click=chat_link(date=day, space=space, conv=goal['conv'] or None))
+
+
+def _goal_enqueue(username, space, brief, task):
+    did = f'{DELEGATE_SCOPE}-{secrets.token_hex(6)}'
+    conn = _bgtask_conn()
+    try:
+        conn.execute('INSERT INTO delegations (id, username, target, brief, day, created, goal) VALUES (?,?,?,?,?,?,?)',
+                     (did, username, space, brief, _tasks_today().isoformat(), int(time.time()), task))
+        conn.commit()
+    finally:
+        conn.close()
+    threading.Thread(target=_delegate_pump, args=(username,), daemon=True).start()
+    return did
+
+
+def _goal_outcome(did):
+    rows = _delegations('id = ?', (did,))
+    return {k: rows[0][k] for k in ('status', 'answer', 'error')} if rows else None
+
+
+def _goal_may_spend(username):
+    conn = _usage_conn()
+    try:
+        return _spend_state(conn, username)['state'] != 'blocked'
+    finally:
+        conn.close()
+
+
+def make_goals(url, db_path=os.path.join('backup_data', 'goals.db')):
+    made = goals.Goals(goals.Tracker(url), db_path, goals.Hooks(
+        professions={'alfred': 'Alfred', **{k: _space_label(k) for k in CHAT_SPACES if k not in PRIVATE_SPACES}},
+        name_of=_tasks_display_name, handle_of=lambda u: FILES_FOLDERS.get(u, u),
+        language_of=lambda u: (_MEMBER_LOCALES.get(u) or _default_locale()).split('-')[0].split('_')[0],
+        timezone=str(TASKS_TZ), say=_goal_say, text=t_for, may_spend=_goal_may_spend, enqueue=_goal_enqueue,
+        outcome=_goal_outcome, link=_goal_link))
+    made.init_db()
+    return made
+
+
+def start_goals():
+    global GOALS
+    if not TRACKER_URL:
+        return
+    GOALS = make_goals(TRACKER_URL)
+
+    def look():
+        while True:
+            time.sleep(GOALS_EVERY_S)
+            try:
+                GOALS.tick_all()
+            except Exception:      # noqa: BLE001 -- a look that broke is not the end of looking
+                app.logger.exception('goals: could not look at the goals')
+    threading.Thread(target=look, daemon=True, name='goals').start()
+
+
+@app.route('/chat/api/goals', methods=['POST'])
+@api_login_required
+def chat_api_goals():
+    """What the `goals` skill asks for: {"action": "create", ...}."""
+    if not GOALS:
+        return jsonify(error='this house has no goals board'), 503
+    username, body = session['user'], request.get_json(silent=True) or {}
+    action, goal = str(body.get('action') or ''), body.get('goal')
+    origin = str(body.get('origin') or '')[:200]
+    parts = ('homeweb:' + origin.split('homeweb:', 1)[1]).split(':') if 'homeweb:' in origin else []
+    _conv, space = _chat_id_conv(parts) if parts else (None, None)
+    if space in PRIVATE_SPACES:
+        # What is said there stays with this machine's model, and the
+        # professions do not run on it.
+        return jsonify(error='goals are not made from the private chat: the professions that would '
+                             'work on it do not run on this machine. Say so and offer the ordinary chat.'), 400
+    try:
+        if f':{DELEGATE_SCOPE}-' in origin:
+            # A profession at work on a task: it reads its goal and adds to it.
+            at = GOALS.worker_goal(username)
+            if not at or action not in ('add', 'show'):
+                return jsonify(error='you are working on a task: you can `add` a task to its goal or `show` it, '
+                                     'nothing else'), 409
+            row = _delegations('id = ?', (at['commission'],))
+            by = row[0]['target'] if row else None
+            return jsonify(GOALS.add(username, at['project'], body.get('task'), by=by) if action == 'add'
+                           else GOALS.show(username, at['project']))
+        if action == 'list':
+            return jsonify(GOALS.list(username))
+        if action == 'show':
+            return jsonify(GOALS.show(username, goal))
+        if action in ('create', 'start'):
+            day, conv, _project = _delegate_origin(username, space, origin)
+            if action == 'start':
+                return jsonify(GOALS.start(username, goal, day, conv, space))
+            return jsonify(GOALS.create(username, body.get('title'), body.get('why') or '', body.get('tasks') or (),
+                                        day, conv, space or ''))
+        if action == 'add':
+            return jsonify(GOALS.add(username, goal, body.get('task')))
+        if action == 'pause':
+            return jsonify(GOALS.pause(username, goal))
+        if action == 'drop':
+            return jsonify(GOALS.drop(username, goal))
+        if action == 'answer':
+            return jsonify(GOALS.answer(username, goal, body.get('task'), body.get('text')))
+        if action == 'done':
+            return jsonify(GOALS.done(username, goal, body.get('task')))
+    except goals.TrackerDown as e:
+        return jsonify(error=str(e)), 502
+    except goals.GoalError as e:
+        return jsonify(error=str(e)), 400
+    return jsonify(error='`action` is one of create, start, pause, drop, list, show, add, answer, done'), 400
+
+
+# The board's own pages, under this app: the same sign-in, and the phone app
+# reaches them. Every request to its API goes out signed by this portal for
+# whoever is signed in here -- the token the page holds is only what makes it
+# think it is signed in -- so a tablet two people share never shows one the
+# other's goals.
+_TRACKER_CLOSED = re.compile(
+    r'api/v\d+/(login|register|auth/|oauth/|user/(password|settings/(email|totp)|deletion|export|logout)|admin|testing|mcp)')
+# Before the page's own code. Its live connection does not cross this portal
+# (nor the phone's proxy), and the answer "auth_required" is the one after which
+# it stops trying and asks every so often instead. The way back to the chat is
+# for the phone, where this page has no browser around it.
+_TRACKER_START = """<script>localStorage.setItem('hideAddToHomeScreenMessage','true');\
+window.WebSocket=function(){var s=this;s.readyState=0;s.send=s.close=function(){};setTimeout(function(){\
+s.onmessage&&s.onmessage({data:'{"error":"auth_required"}'})})};WebSocket.OPEN=1;WebSocket.CONNECTING=0;\
+addEventListener('DOMContentLoaded',function(){var a=document.createElement('a');a.href='/chat';a.textContent='\u2190 %s';\
+a.style.cssText='position:fixed;left:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:60;padding:10px 16px;\
+border-radius:22px;background:#1973ff;color:#fff;font-weight:600;text-decoration:none;box-shadow:0 2px 8px rgba(0,0,0,.3)';\
+document.body.appendChild(a)});if(!localStorage.getItem('token')||/\\/(login|register)$/.test(location.pathname))\
+location.replace('/tracker/_enter?to='+encodeURIComponent(/\\/(login|register)$/.test(location.pathname)?'/':\
+location.pathname.replace(/^\\/tracker/,'')));</script>"""
+
+
+@app.route('/tracker')
+@app.route('/tracker/_enter')
+@login_required
+def tracker_enter():
+    if not GOALS:
+        return redirect('/chat')
+    to = request.args.get('to') or '/'
+    if not re.fullmatch(r'/[A-Za-z0-9/_-]*', to) or to.startswith('//'):
+        to = '/'
+    try:
+        tok, _acc, _bots = GOALS.ready(session['user'])
+    except goals.GoalError as e:
+        app.logger.warning('goals: %s could not open the board: %s', session['user'], e)
+        return t('goals.down'), 502
+    # JSON inside a script: a JWT and a checked path, neither can close the tag.
+    return Response("<!doctype html><title>...</title><script>localStorage.removeItem('API_URL');"
+                    f"localStorage.setItem('token',{json.dumps(tok)});location.replace({json.dumps(TRACKER_PREFIX + to)})"
+                    '</script>', mimetype='text/html')
+
+
+@app.route('/tracker/', defaults={'path': ''}, methods=_PROXY_METHODS)
+@app.route('/tracker/<path:path>', methods=_PROXY_METHODS)
+@login_required
+def tracker_proxy(path):
+    if not GOALS:
+        return jsonify(error='no goals board here'), 404
+    username, api = session['user'], path.startswith('api/')
+    # Its service worker would keep serving a copy of the page this app checks.
+    if path in ('sw.js', 'service-worker.js') or '..' in path or (api and _TRACKER_CLOSED.match(path)):
+        return jsonify(message='not here'), 404
+    headers = {k: v for k, v in request.headers if k.lower() not in _PROXY_SKIP_HEADERS}
+    headers['Accept-Encoding'] = 'identity'
+    if api:
+        try:
+            fresh = re.fullmatch(r'api/v\d+/user/token(/refresh)?', path)
+            token = GOALS.tracker.token(username, GOALS.account(username)['handle'], lasting=3600 if fresh else 120)
+        except goals.GoalError as e:
+            return jsonify(message=str(e)), 502
+        if fresh:
+            return jsonify(token=token)
+        headers['Authorization'] = f'Bearer {token}'
+    if (request.content_length or 0) > HOUSE_PROXY_MAX_BYTES:
+        return jsonify(message=t('common.err_too_big')), 413
+    try:
+        up = requests.request(request.method, f'{TRACKER_URL}/{quote(path)}', headers=headers,
+                              params=request.query_string.decode('latin-1'), data=request.get_data(),
+                              stream=True, timeout=(10, 120), allow_redirects=False)
+    except requests.RequestException as e:
+        app.logger.warning('goals: the board is not answering: %s', e)
+        return jsonify(message=t('goals.down')), 502
+    out = {k: v for k, v in up.headers.items() if k.lower() not in _PROXY_SKIP_HEADERS}
+    kind = (up.headers.get('Content-Type') or '').lower()
+    if api:
+        # A file somebody attached is a file, never a page of this origin.
+        if re.fullmatch(r'api/v\d+/avatar/[\w-]+', path):
+            out['Content-Security-Policy'] = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+        elif re.search(r'html|svg|xml|javascript', kind):
+            out['Content-Type'], out['Content-Disposition'] = 'application/octet-stream', 'attachment'
+        if request.method in ('POST', 'PUT', 'PATCH') and up.ok and re.search(r'/tasks/', path):
+            GOALS.wake(username)   # ticked, answered or handed over on the board itself
+    elif 'text/html' in kind:
+        page = up.content.decode('utf-8', 'replace')
+        page = re.sub(r"window\.API_URL = '[^']*'", lambda _m: "window.API_URL = location.origin + '/tracker/'", page)
+        out.pop('Content-Security-Policy', None)
+        return Response(page.replace('<head>', '<head>' + _TRACKER_START.replace('%s', str(escape(t('goals.back')))), 1),
+                        status=up.status_code, headers=out)
+    return Response(stream_with_context(_relay_and_release(up)), status=up.status_code, headers=out)
 
 
 @app.route('/chat/background-tasks')
@@ -19466,6 +19791,11 @@ LOGIN_KEYED_TABLES = (
     # Work one profession asked another for, on this person's behalf.
     ('bgtasks.db', 'delegations', 'username'),
     ('bgtasks.db', 'studio_replies', 'username'),
+    # Goals: whose they are, their account on the board and their bots there.
+    ('goals.db', 'goal_accounts', 'username'),
+    ('goals.db', 'goal_bots', 'username'),
+    ('goals.db', 'goals', 'username'),
+    ('goals.db', 'goal_work', 'username'),
     # The phone's calendars: whose phone sent them.
     ('calendar.db', 'cal_events', 'username'),
     ('calendar.db', 'cal_sync', 'username'),
@@ -27019,6 +27349,10 @@ USAGE_RATES = {
     # cost twice this; a record is a whole turn, so that tier is not seen here.
     'gpt-6-sol':                                     (2, 10, 0.2),
     'claude-sonnet-5-5':                             (2, 10, 0.1),
+    # 2026-12-27, Anthropic's price page: the professions moved to these.
+    'claude-sonnet-5-6':                             (2, 10, 0.1),
+    'claude-opus-5-5':                               (4, 20, 0.2),
+    'claude-opus-5-6':                               (4, 20, 0.2),
     'gpt-6-astra':                                   (10, 50, 1),
     'grok-4.5':                                      (2, 6, 0.3),
     'grok-4.6':                                      (2, 6, 0.5),
@@ -34395,6 +34729,7 @@ if __name__ == '__main__':
     start_opencode_recovery()
     init_bgtask_db()
     init_delegations_db()
+    start_goals()
     start_delegate_recovery()
     init_improve_db()
     init_persona_db()
