@@ -981,6 +981,21 @@ async def proxy_luces(request: Request, rest: str):
         request, _upstream_url("/luces", rest, request.url.query), user)
 
 
+@app.api_route("/tracker{rest:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
+async def proxy_tracker(request: Request, rest: str):
+    """The goals board (home-core's goals.py), carried by HomeCore at /tracker.
+    Open from outside like the chat it is worked from, unless the household
+    lists `goals` in HOUSE_ONLY_APPS."""
+    refused = _lan_only(request, "goals")
+    if refused:
+        return refused
+    early, user = _settings_gate(request, rest)
+    if early:
+        return early
+    return await _forward_to_homeweb(
+        request, _upstream_url("/tracker", rest, request.url.query), user)
+
+
 @app.api_route("/studio{rest:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
 async def proxy_studio(request: Request, rest: str):
     """The Studio page and /studio/api/* (home-studio, docs/home-studio.md).

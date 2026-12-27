@@ -185,7 +185,7 @@ PERSONA_GROUPS = ("conversation", "profession", "unattended", "special")
 ZERO_COST_BARRED = frozenset({
     "everyday", "powerful", "notifications", "events", "subagent", "planner", "plan_steps",
     "vision", "fallback", "heartbeat", "classifier",
-    "programmer", "teacher", "designer", "doctor", "legal", "private",
+    "programmer", "teacher", "designer", "doctor", "legal", "architect", "private",
     "titles", "documents",
 })
 
@@ -521,6 +521,16 @@ PERSONA_NEEDS = {
         "requires": {"context": 200_000, "max_output": 32_000},
         "prefer": "input",
     },
+    "architect": {
+        "label": "Architect",
+        "model_type": "long_output",
+        "group": "profession",
+        "placement": "hosted",
+        "why": "A profession: a plan drawn to scale is one long SVG page whose "
+               "measurements all have to agree (personas/architect.md).",
+        "requires": {"max_output": 32_000, "context": 200_000},
+        "prefer": "output",
+    },
     # The one role that may not leave the house at all. A private conversation
     # is never written anywhere, and that promise means nothing if its words
     # go to a provider: every turn runs on this house's own hardware or not
@@ -649,7 +659,8 @@ def code_model_choices(catalogue: dict) -> list[dict]:
     return groups
 
 
-ANTHROPIC_PROGRAMMER_MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")
+ANTHROPIC_PROGRAMMER_MODELS = ("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
+                               "claude-sonnet-5-5", "claude-opus-5-5")
 
 
 def is_go_model(value: str) -> bool:
@@ -2089,7 +2100,7 @@ SCOPE_ROLES = {
     # tokens while heartbeat alone ran 4,053 turns a month (2026-09-27): their
     # scopes, from HomeCore's profession table and heartbeat hook, were not here.
     "ev-heartbeat": "heartbeat",
-    "edu": "teacher", "dsg": "designer", "sal": "doctor", "ley": "legal",
+    "edu": "teacher", "dsg": "designer", "sal": "doctor", "ley": "legal", "arq": "architect",
     "sub": "subagent",             # spawned background work
     "dev": "programmer",           # the programmer profession
     "fin": "powerful",             # a profession without its own roster entry

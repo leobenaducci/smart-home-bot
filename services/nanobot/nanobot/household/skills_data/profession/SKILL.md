@@ -1,6 +1,6 @@
 ---
 name: profession
-description: "Invoke with JSON: {\"skill\":\"profession\",\"action\":\"delegate\",\"to\":\"designer\",\"brief\":\"...\"}. Ask another of the house's assistants — Programmer, Teacher or Designer — to produce something outside your own remit and hand it back finished, or see how that is going ({\"skill\":\"profession\",\"action\":\"status\"}). Use it when the request is clearly another one's trade: a chart, a poster or a web page (Designer); a code or network review (Programmer); a lesson or homework help (Teacher)."
+description: "Invoke with JSON: {\"skill\":\"profession\",\"action\":\"delegate\",\"to\":\"designer\",\"brief\":\"...\"}. Ask another of the house's assistants — Programmer, Teacher, Designer or Architect — to produce something outside your own remit and hand it back finished, or see how that is going ({\"skill\":\"profession\",\"action\":\"status\"}). Use it when the request is clearly another one's trade: a chart, a poster or a web page (Designer); a code or network review (Programmer); a lesson or homework help (Teacher); a floor plan or a renovation (Architect)."
 metadata: {"nanobot":{"translatable":true}}
 ---
 
@@ -15,6 +15,7 @@ it**: write the commission and hand over what comes back.
 | `designer` | graphics, posters, web pages, presentations, anything that is looked at |
 | `programmer` | code, security, networks, the house infrastructure |
 | `teacher` | study material, guides, tests, explanations for the children |
+| `architect` | floor plans to scale, renovations, materials, measurements of the house |
 
 ```json
 {"skill": "profession", "action": "delegate", "to": "designer",

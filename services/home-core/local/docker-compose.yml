@@ -47,6 +47,7 @@ services:
       # The Studio (home-studio): empty unless it is switched on, which keeps
       # its page and its menu entry away.
       - STUDIO_URL=${STUDIO_URL:-}
+      - TRACKER_URL=${TRACKER_URL:-}
       - STUDIO_SECRET=${STUDIO_SECRET:-}
       - NANOBOT_HOST=${NANOBOT_HOST:-127.0.0.1}
       - NANOBOT_API_PORT_BASE=${NANOBOT_API_PORT_BASE:-21301}

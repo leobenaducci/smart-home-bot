@@ -79,7 +79,7 @@ reverse proxy on a VPS you own, which forwards traffic home and stores nothing.
 
 ## Services
 
-This ships twenty-two services, twelve of them on by default; the rest wait until
+This ships twenty-three services, twelve of them on by default; the rest wait until
 you ask for them.
 
 | Service | What it does | Default |

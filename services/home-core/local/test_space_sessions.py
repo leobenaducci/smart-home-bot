@@ -201,7 +201,7 @@ check("it renders", page.status_code == 200, page.status_code)
 check("the sidebar is not hidden by a stylesheet any more",
       "#sidebar,#sidebar-toggle,#new-chat-btn{display:none" not in html)
 check("+ Nuevo is on the page", 'id="new-chat-btn"' in html)
-check("and the header says whose history it is", "Designer" in html)
+check("and the header says whose history it is", 'class="space-name">🎨 ' in html)
 
 # --- Sending from a profession -----------------------------------------------
 # The one write path that decides everything downstream: what session the turn
@@ -309,7 +309,8 @@ print()
 # the persona the model is handed.
 
 print("\nthe new professions are registered like the rest")
-for key, scope, url in (('doctor', 'sal', 'doctor'), ('legal', 'ley', 'legal')):
+for key, scope, url in (('doctor', 'sal', 'doctor'), ('legal', 'ley', 'legal'),
+                        ('architect', 'arq', 'architect')):
     meta = A.CHAT_SPACES.get(key) or {}
     check(f"  {key} exists", bool(meta), list(A.CHAT_SPACES))
     check(f"  {key} scope is {scope}", meta.get('scope') == scope, meta.get('scope'))
@@ -321,6 +322,33 @@ for key, scope, url in (('doctor', 'sal', 'doctor'), ('legal', 'ley', 'legal')):
 check("every scope is still unique",
       len({m['scope'] for m in A.CHAT_SPACES.values()}) == len(A.CHAT_SPACES),
       [m['scope'] for m in A.CHAT_SPACES.values()])
+
+print("\nevery profession has a look of its own, and it can be read")
+_looks = {k: A.SPACE_LOOKS.get(k) for k in A.CHAT_SPACES}
+check("every profession has a palette", all(_looks.values()), [k for k, v in _looks.items() if not v])
+check("no two share a ground", len({v['plaster'] for v in _looks.values() if v}) == len(A.CHAT_SPACES))
+_rules = open(os.path.join(SRC, 'static', 'spaces.css'), encoding='utf-8').read()
+for _k, _v in _looks.items():
+    _c = {t: A._hex_rgb(x) for t, x in (_v or {}).items()}
+    _low = [(f, b, round(A._contrast(_c[f], _c[b]), 2)) for f, b in (
+        ('ink', 'plaster'), ('ink', 'paper'), ('ink', 'paper_2'), ('ink_soft', 'paper'), ('ink_soft', 'paper_2'),
+        ('ink_soft', 'plaster'), ('wall_fg', 'wall'), ('wall_dim', 'wall')) if A._contrast(_c[f], _c[b]) < 4.5]
+    check(f"  {_k}: every text is at least 4.5:1", not _low, _low)
+    check(f"  {_k} has its rules in spaces.css", f'body[data-space="{_k}"]' in _rules)
+    check(f"  {_k}'s palette is scoped to its page",
+          A._space_look_css(_k).startswith(f'body[data-space="{_k}"] {{') and ':root' not in A._space_look_css(_k))
+check("the ordinary chat keeps the person's own theme", A._space_look_css(None) == '' == A._space_look_css(''))
+check("every rule there names a profession, a canvas part, or the shared page",
+      all(('data-space' in ln or '.cv-' in ln or 'canvas' in ln or '.space-name' in ln or ln.startswith('@'))
+          for ln in _rules.split('\n') if ln and ln[0] in '.#b@' and '{' in ln))
+_page = open(os.path.join(SRC, 'templates', 'chat.html'), encoding='utf-8').read()
+check("the room is written after the theme, so it wins", _page.index('{{ space_look') > _page.index('href="/theme.css"'))
+check("a page a model wrote never runs scripts in the canvas",
+      "'sandbox', 'allow-same-origin')" in open(os.path.join(SRC, 'static', 'chat-canvas.js'), encoding='utf-8').read())
+
+_arq = open(os.path.join(SRC, 'personas', 'architect.md'), encoding='utf-8').read()
+check("the Architect draws through the plan's data, never by hand", 'floor-plan' in _arq and 'Never draw a plan as SVG' in _arq)
+check("and sends a load-bearing question to an engineer", 'structural engineer' in _arq)
 
 print("\nSalud does not call itself a doctor where people look first")
 med = A.CHAT_SPACES['doctor']

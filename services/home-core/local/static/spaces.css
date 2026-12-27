@@ -1,0 +1,277 @@
+/* What makes each profession's room its own, beyond its palette.
+ *
+ * The colours are tokens (`SPACE_LOOKS` in app.py, written into the page after
+ * /theme.css and held to the same contrast as any theme). Here is the rest: the
+ * typeface, the surface the conversation lies on, how a message sits on it, and
+ * one signature detail taken from the trade. Nothing moves: every button is
+ * where it is in the ordinary chat.
+ *
+ * Every rule starts with body[data-space=...], which is what outranks the
+ * chat's own; the ordinary chat matches none of them. */
+
+/* ── Shared by every profession ── */
+body[data-space]:where(:not([data-space=""]))::before { content: none; }        /* a personal wallpaper stays outside */
+body[data-space]:where(:not([data-space=""])) { background: var(--plaster); }
+body[data-space]:where(:not([data-space=""])) #messages { background-color: var(--plaster); }
+body[data-space]:where(:not([data-space=""])) #sidebar { border-right-color: var(--line); }
+body[data-space]:where(:not([data-space=""])) .msg.user .msg-time,
+body[data-space]:where(:not([data-space=""])) .msg.user .fb .fb-reply { color: inherit; }
+body[data-space]:where(:not([data-space=""])) #send-btn { border-color: transparent; box-shadow: none; }
+body[data-space]:where(:not([data-space=""])) #messages::-webkit-scrollbar-thumb { background: var(--line); }
+body[data-space]:where(:not([data-space=""])) .sess-item.active { background: color-mix(in srgb, var(--honey) 18%, transparent); }
+body[data-space]:where(:not([data-space=""])) #msg-input:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--honey) 22%, transparent); }
+body[data-space]:where(:not([data-space=""])) .q-now { background: color-mix(in srgb, var(--honey) 12%, transparent); }
+
+body[data-space]:where(:not([data-space=""])) .day-divider { background: var(--paper); border: 1px solid var(--line); }
+body[data-space]:where(:not([data-space=""])) header h1 { display: flex; align-items: center; gap: 7px; min-width: 0; }
+/* Only the name gives way: the buttons after it stay whole. */
+.space-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; line-height: 1.35; }
+body[data-space]:where(:not([data-space=""])) header h1 :is(button, .build-tag) { flex: none; margin-left: 0; }
+
+/* ── Architect: a cyanotype ──
+   The grid is metres and half metres. An answer is a sheet with its drawing
+   frame; what you write is a note on yellow tracing paper laid over it. */
+body[data-space="architect"] { --display: "Share Tech", "IBM Plex Mono", monospace; }
+body[data-space="architect"] header h1 { font-weight: 400; font-size: 1.3rem; letter-spacing: .02em; }
+body[data-space="architect"] header::after {
+  height: 7px; opacity: .8; bottom: -1px;
+  background:
+    linear-gradient(var(--ink), var(--ink)) bottom / 100% 1px no-repeat,
+    repeating-linear-gradient(90deg, var(--ink) 0 1px, transparent 1px 100px),
+    repeating-linear-gradient(90deg, var(--ink) 0 1px, transparent 1px 10px) bottom / 100% 4px no-repeat;
+}
+body[data-space="architect"] #messages {
+  background-image:
+    linear-gradient(rgba(255,255,255,.11) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.11) 1px, transparent 1px),
+    linear-gradient(rgba(255,255,255,.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.045) 1px, transparent 1px);
+  background-size: 100px 100px, 100px 100px, 20px 20px, 20px 20px;
+  gap: 20px; padding: 24px 22px 14px;
+}
+body[data-space="architect"] .msg.bot {
+  background: var(--paper); border: 1px solid rgba(255,255,255,.62); border-radius: 0; box-shadow: none;
+}
+/* the frame's corners run past each other, as they do when drawn with a rule */
+body[data-space="architect"] .msg.bot::before {
+  content: ""; position: absolute; inset: -8px; pointer-events: none;
+  --c: rgba(255,255,255,.62);
+  background:
+    linear-gradient(var(--c), var(--c)) 0 7px / 8px 1px,   linear-gradient(var(--c), var(--c)) 7px 0 / 1px 8px,
+    linear-gradient(var(--c), var(--c)) 100% 7px / 8px 1px, linear-gradient(var(--c), var(--c)) calc(100% - 7px) 0 / 1px 8px,
+    linear-gradient(var(--c), var(--c)) 0 calc(100% - 7px) / 8px 1px, linear-gradient(var(--c), var(--c)) 7px 100% / 1px 8px,
+    linear-gradient(var(--c), var(--c)) 100% calc(100% - 7px) / 8px 1px, linear-gradient(var(--c), var(--c)) calc(100% - 7px) 100% / 1px 8px;
+  background-repeat: no-repeat;
+}
+body[data-space="architect"] .msg.user {
+  background: #F4E39A; color: #1B2A38; border-radius: 1px; box-shadow: 0 6px 14px -8px rgba(0,0,0,.55);
+  font-family: "Share Tech", var(--sans); font-size: 1.04rem; letter-spacing: .01em;
+}
+body[data-space="architect"] .msg-table thead th { background: var(--paper-2); }
+body[data-space="architect"] .msg-table, body[data-space="architect"] .code-block { border-radius: 0; }
+body[data-space="architect"] #msg-input, body[data-space="architect"] #send-btn { border-radius: 2px; }
+body[data-space="architect"] .day-divider { font-family: "Share Tech", var(--mono); }
+
+/* ── Designer: the pasteboard around an artboard ──
+   Answers are trimmed sheets with crop marks; the bar under the title is a
+   printer's colour strip. */
+body[data-space="designer"] { --display: "Bricolage Grotesque", system-ui, sans-serif; }
+body[data-space="designer"] header { background: var(--paper-2); }
+body[data-space="designer"] header h1 { font-weight: 800; font-size: 1.35rem; letter-spacing: -.035em; }
+body[data-space="designer"] header::after {
+  height: 6px; opacity: 1;
+  background: linear-gradient(90deg, #009FE3 0 12%, #E6007E 12% 24%, #FFE600 24% 36%, #15151A 36% 48%,
+    #6b6b73 48% 58%, #9b9ba3 58% 68%, #c6c6cc 68% 78%, #e6e6ea 78% 100%);
+}
+body[data-space="designer"] #messages { background-image: none; gap: 24px; padding: 26px 26px 16px; }
+body[data-space="designer"] .msg.bot { background: #fff; border: 0; border-radius: 0; box-shadow: 0 1px 3px rgba(20,20,30,.18); padding: 14px 18px; }
+body[data-space="designer"] .msg.bot::before {
+  content: ""; position: absolute; inset: -14px; pointer-events: none;
+  --c: #15151A;
+  background:
+    linear-gradient(var(--c), var(--c)) 0 14px / 9px 1px,   linear-gradient(var(--c), var(--c)) 14px 0 / 1px 9px,
+    linear-gradient(var(--c), var(--c)) 100% 14px / 9px 1px, linear-gradient(var(--c), var(--c)) calc(100% - 14px) 0 / 1px 9px,
+    linear-gradient(var(--c), var(--c)) 0 calc(100% - 14px) / 9px 1px, linear-gradient(var(--c), var(--c)) 14px 100% / 1px 9px,
+    linear-gradient(var(--c), var(--c)) 100% calc(100% - 14px) / 9px 1px, linear-gradient(var(--c), var(--c)) calc(100% - 14px) 100% / 1px 9px;
+  background-repeat: no-repeat; opacity: .55;
+}
+body[data-space="designer"] .msg.user {
+  background: #15151A; color: #fff; border-radius: 22px 22px 0 22px;
+  font-family: "Bricolage Grotesque", var(--sans); font-weight: 500; font-size: 1rem; letter-spacing: -.01em;
+}
+body[data-space="designer"] #send-btn { border-radius: 0; font-family: var(--display); font-weight: 700; }
+body[data-space="designer"] #msg-input { border-radius: 0; }
+body[data-space="designer"] .msg-table { border-radius: 0; }
+
+/* ── Teacher: a squared exercise book ──
+   Andika was drawn for people learning to read. Answers are written straight
+   on the page beside the margin, yours are on a sticky note, and the
+   blackboard hangs at the side. */
+body[data-space="teacher"] { --display: "Patrick Hand", "Comic Sans MS", cursive; --sans: "Andika", "IBM Plex Sans", system-ui, sans-serif; }
+body[data-space="teacher"] header h1 { font-weight: 400; font-size: 1.55rem; letter-spacing: 0; }
+body[data-space="teacher"] header::after { height: 3px; opacity: 1; background: repeating-linear-gradient(90deg, var(--clay) 0 14px, transparent 14px 22px); }
+body[data-space="teacher"] #messages {
+  --margin: 46px;
+  background-image:
+    linear-gradient(90deg, transparent calc(var(--margin) - 2px), rgba(203,53,53,.5) calc(var(--margin) - 2px) var(--margin), transparent var(--margin)),
+    linear-gradient(rgba(90,140,200,.17) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(90,140,200,.17) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px, 24px 24px;
+  background-attachment: local, local, local;
+  padding-left: calc(var(--margin) + 14px); gap: 18px;
+}
+body[data-space="teacher"] .msg.bot {
+  background: color-mix(in srgb, var(--plaster) 82%, transparent); border: 0; border-radius: 0; box-shadow: none;
+  padding: 4px 6px; max-width: min(94%, 800px); font-size: .97rem; line-height: 1.65;
+}
+body[data-space="teacher"] .msg.user {
+  background: #FCE98D; color: #1E2F55; border-radius: 2px 2px 14px 2px;
+  box-shadow: 0 8px 14px -10px rgba(60,50,10,.7);
+}
+body[data-space="teacher"] #sidebar {
+  background-color: var(--wall); border-right: 9px solid #A9764A;
+  background-image: radial-gradient(ellipse at 30% 12%, rgba(255,255,255,.09), transparent 45%), radial-gradient(ellipse at 80% 70%, rgba(255,255,255,.06), transparent 50%);
+}
+body[data-space="teacher"] #sidebar.collapsed { border-right-width: 0; }
+body[data-space="teacher"] .sidebar-header { font-family: var(--display); font-size: 1.15rem; letter-spacing: .02em; text-transform: none; }
+body[data-space="teacher"] .sidebar-header span { font-weight: 400; }
+body[data-space="teacher"] .msg-text strong { color: var(--clay-ink); }
+body[data-space="teacher"] .day-divider { font-family: var(--display); font-size: 1rem; }
+
+/* ── Programmer: an amber terminal ──
+   A session, not an exchange of bubbles: answers run the full width, what you
+   typed is the line after the prompt. */
+body[data-space="programmer"] { --display: "JetBrains Mono", monospace; --mono: "JetBrains Mono", "IBM Plex Mono", monospace; }
+body[data-space="programmer"] header h1 { font-weight: 700; font-size: 1rem; letter-spacing: -.02em; }
+body[data-space="programmer"] header::after { height: 1px; opacity: 1; background: var(--honey); box-shadow: 0 0 10px 1px rgba(255,176,0,.55); }
+body[data-space="programmer"] #messages {
+  background-image: repeating-linear-gradient(rgba(255,190,90,.028) 0 1px, transparent 1px 4px);
+  background-attachment: scroll; gap: 14px;
+}
+body[data-space="programmer"] .msg.bot, body[data-space="programmer"] .code-bubble,
+body[data-space="programmer"] .files-card, body[data-space="programmer"] .plan-card { max-width: min(100%, 1180px); }
+body[data-space="programmer"] .msg.bot { background: transparent; border: 0; border-left: 2px solid var(--line); border-radius: 0; box-shadow: none; padding: 2px 14px; align-self: stretch; }
+body[data-space="programmer"] .msg.user {
+  align-self: stretch; max-width: min(100%, 1180px); background: rgba(255,176,0,.075); color: var(--honey); border-radius: 0;
+  font-family: var(--mono); font-size: .88rem; padding: 9px 14px 7px 34px;
+}
+body[data-space="programmer"] .msg.user::before { content: "\276F"; position: absolute; left: 13px; top: 9px; font-weight: 700; }
+body[data-space="programmer"] #msg-input { font-family: var(--mono); font-size: .88rem; border-radius: 4px; caret-color: var(--honey); }
+body[data-space="programmer"] #send-btn { border-radius: 4px; font-family: var(--mono); }
+body[data-space="programmer"] .code-block { border-radius: 4px; }
+body[data-space="programmer"] .day-divider { font-family: var(--mono); }
+
+/* ── Health: a quiet consulting room ──
+   Atkinson Hyperlegible, made for people who do not see well. The line under
+   the title is a calm pulse. */
+body[data-space="doctor"] { --display: "Atkinson Hyperlegible", system-ui, sans-serif; --sans: "Atkinson Hyperlegible", "IBM Plex Sans", system-ui, sans-serif; }
+body[data-space="doctor"] header h1 { font-weight: 700; font-size: 1.2rem; letter-spacing: -.01em; }
+body[data-space="doctor"] header::after {
+  height: 22px; bottom: -11px; opacity: 1; z-index: 2;
+  background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='420' height='22'><path d='M0 11h150l7-3 6 3h12l5 5 7-14 7 17 5-8h14l9-4 9 4h189' fill='none' stroke='%230B7F7D' stroke-width='1.6' stroke-linejoin='round'/></svg>") left center repeat-x;
+}
+body[data-space="doctor"] header { border-bottom-color: transparent; }
+body[data-space="doctor"] #messages {
+  background-image: radial-gradient(ellipse 80% 45% at 50% 0%, #F7FCFB, transparent), radial-gradient(ellipse 60% 40% at 100% 100%, #CFE6E3, transparent);
+  background-attachment: scroll; gap: 16px; padding-top: 28px;
+}
+body[data-space="doctor"] .msg { font-size: 1rem; line-height: 1.6; padding: 13px 19px; }
+body[data-space="doctor"] .msg.bot { border: 0; border-radius: 26px 26px 26px 6px; box-shadow: 0 10px 28px -20px rgba(15,82,87,.6); }
+body[data-space="doctor"] .msg.user { background: #0F5257; color: #F1FBFA; border-radius: 26px 26px 6px 26px; }
+body[data-space="doctor"] #msg-input { border-radius: 22px; }
+
+/* ── Legal: a yellow pad and a typed opinion ──
+   Your notes are written on the pad; the answer is a document laid on it. */
+body[data-space="legal"] { --display: "Courier Prime", "Courier New", monospace; --sans: "Source Serif 4", Georgia, serif; }
+body[data-space="legal"] header h1 { font-weight: 700; font-size: 1.15rem; letter-spacing: -.02em; }
+body[data-space="legal"] header::after { height: 4px; opacity: 1; background: linear-gradient(var(--honey) 0 1px, transparent 1px 3px, var(--honey) 3px 4px); }
+body[data-space="legal"] #messages {
+  --margin: 50px;
+  background-image:
+    linear-gradient(90deg, transparent calc(var(--margin) - 5px), rgba(160,45,45,.5) calc(var(--margin) - 5px) calc(var(--margin) - 4px), transparent calc(var(--margin) - 4px) calc(var(--margin) - 1px), rgba(160,45,45,.5) calc(var(--margin) - 1px) var(--margin), transparent var(--margin)),
+    linear-gradient(transparent 27px, rgba(70,110,170,.3) 27px);
+  background-size: 100% 100%, 100% 28px;
+  padding-left: calc(var(--margin) + 14px); gap: 22px;
+}
+body[data-space="legal"] .msg.bot {
+  background: var(--paper-2); border: 0; border-radius: 0; padding: 20px 26px 12px; max-width: min(94%, 720px);
+  font-size: 1rem; line-height: 1.62; box-shadow: 0 1px 0 rgba(0,0,0,.12), 0 16px 26px -20px rgba(60,40,0,.75);
+}
+body[data-space="legal"] .msg.user { background: transparent; color: #26375E; border-radius: 0; padding: 0 2px; font-style: italic; font-size: 1.08rem; line-height: 28px; text-align: right; }
+body[data-space="legal"] #sidebar { background-image: linear-gradient(90deg, rgba(0,0,0,.3), transparent 14px); }
+body[data-space="legal"] #send-btn { border-radius: 3px; }
+body[data-space="legal"] #msg-input { border-radius: 3px; }
+body[data-space="legal"] .day-divider { font-family: var(--display); }
+
+/* ── Private: curtains drawn, one candle ──
+   The light comes from where you write. */
+body[data-space="private"] header h1 { font-size: 1.15rem; }
+body[data-space="private"] header::after { height: 1px; opacity: 1; background: linear-gradient(90deg, transparent, var(--honey) 50%, transparent); }
+body[data-space="private"] #messages {
+  background-image:
+    radial-gradient(ellipse 70% 55% at 50% 108%, rgba(224,150,70,.30), transparent 70%),
+    repeating-linear-gradient(90deg, rgba(0,0,0,.20) 0, rgba(255,255,255,.022) 26px, rgba(0,0,0,.20) 58px);
+  background-attachment: scroll; gap: 14px;
+}
+body[data-space="private"] .msg.bot { border-radius: 18px 18px 18px 4px; box-shadow: none; }
+body[data-space="private"] .msg.user { background: #4A2F45; color: #FBEFE4; border-radius: 18px 18px 4px 18px; }
+body[data-space="private"] .private-banner { background: transparent; border-color: var(--line); color: var(--ink-soft); }
+
+/* ── The canvas: the piece beside the conversation (Designer, Architect) ── */
+#canvas-btn { font: 600 .78rem var(--sans); padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper-2); color: var(--ink); cursor: pointer; flex-shrink: 0; }
+#canvas-btn[hidden] { display: none; }
+#canvas-btn[aria-expanded="true"] { background: var(--honey); color: var(--on-honey); border-color: transparent; }
+#canvas-btn.fresh { outline: 2px solid var(--honey); outline-offset: 2px; }
+#canvas-pane { display: none; flex: 0 0 min(52%, 1100px); min-width: 0; flex-direction: column; background: var(--plaster); border-left: 1px solid var(--line); position: relative; }
+#canvas-pane.open { display: flex; }
+.cv-bar { display: flex; align-items: center; gap: 6px; padding: 9px 12px; background: var(--paper); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.cv-name { flex: 1 1 8em; min-width: 0; font: 600 .84rem var(--sans); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cv-bar button, .cv-bar a { font: 600 .8rem var(--sans); min-width: 32px; min-height: 32px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper-2); color: var(--ink); cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+.cv-bar button:disabled { opacity: .4; cursor: default; }
+.cv-bar button[aria-pressed="true"] { background: var(--honey); color: var(--on-honey); border-color: transparent; }
+.cv-count { font: .8rem var(--mono); color: var(--ink-soft); }
+.cv-stage { flex: 1; overflow: auto; padding: 26px; }
+.cv-sheet { position: relative; margin: 0 auto; background: #fff; box-shadow: 0 12px 34px -14px rgba(0,0,0,.55); overflow: hidden; }
+.cv-sheet iframe { border: 0; display: block; transform-origin: 0 0; background: #fff; color-scheme: light; }
+.cv-sheet img { display: block; width: 100%; height: auto; }
+.cv-model { display: block; width: 100%; height: 100%; min-height: 240px; touch-action: none; cursor: grab; }
+.cv-model:active { cursor: grabbing; }
+.cv-bar [hidden] { display: none; }
+.cv-hit { position: absolute; inset: 0; cursor: crosshair; display: none; }
+.cv-marking .cv-hit { display: block; }
+.cv-pin { position: absolute; width: 26px; height: 26px; margin: -26px 0 0 -13px; border-radius: 50% 50% 50% 0; rotate: -45deg; background: #D90F78; border: 2px solid #fff; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
+.cv-pin b { display: block; rotate: 45deg; text-align: center; font: 700 .8rem/22px var(--mono); color: #fff; }
+.cv-note { margin: 18vh auto 0; max-width: 26em; text-align: center; color: var(--ink); font-size: .95rem; line-height: 1.5; }
+/* Beside the piece the conversation is a column, so its bars say less. */
+@media (min-width: 1100px) {
+  body.canvas-open .msg { max-width: 94%; }
+  body.canvas-open .build-tag, body.canvas-open #whoami, body.canvas-open .report-label, body.canvas-open .back-word { display: none; }
+  body.canvas-open header { gap: 8px; }
+  body.canvas-open header h1 { font-size: 1.1rem; }
+  body.canvas-open #input-area { flex-wrap: wrap; }
+  body.canvas-open #msg-input { order: -1; flex: 1 0 100%; }
+  body.canvas-open #mic-btn { margin-left: auto; }
+}
+@media (max-width: 1099px) { #canvas-pane { position: absolute; inset: 0; z-index: 60; } .cv-stage { padding: 12px; } }
+@media (pointer: coarse), (max-width: 820px) { #canvas-btn, .cv-bar button, .cv-bar a { min-width: 44px; min-height: 44px; } }
+
+/* On a phone the margins give way to the words. */
+@media (max-width: 580px) {
+  body[data-space]:where(:not([data-space=""])) :is(.build-tag, .back-word, #space-mode) { display: none; }
+  body[data-space]:where(:not([data-space=""])) header { gap: 7px; padding-left: 12px; padding-right: 12px; }
+  body[data-space]:where(:not([data-space=""])) header > a { min-width: 30px; min-height: 44px; display: grid; place-items: center; font-size: 1.15rem; }
+  body[data-space] header h1 { font-size: 1.1rem; }
+  body[data-space="programmer"] header h1 { font-size: .84rem; }
+  body[data-space="designer"] header h1 { font-size: 1rem; }
+  body[data-space="programmer"] #project-bar { order: 9; }
+  /* No room for it in the bar without losing the name: it hangs under it. */
+  #canvas-btn { position: absolute; top: 100%; right: 12px; margin-top: 10px; z-index: 5; box-shadow: 0 6px 16px -8px rgba(0,0,0,.6); }
+  .cv-bar .cv-name { order: 1; } .cv-bar [data-cv="close"] { order: 2; }
+  .cv-bar :is([data-cv="mark"], [data-cv="out"], [data-cv="fit"], [data-cv="in"], [data-cv="builds"], [data-cv="save"]) { order: 3; }
+  .cv-bar [data-cv="save"] { margin-left: auto; }
+  body[data-space="teacher"] #messages { --margin: 18px; padding-left: 28px; }
+  body[data-space="legal"] #messages { --margin: 18px; padding-left: 28px; }
+  body[data-space="legal"] .msg.bot { padding: 16px 16px 10px; }
+  body[data-space="designer"] #messages { padding: 20px 18px 12px; }
+  body[data-space="designer"] .msg.bot, body[data-space="architect"] .msg.bot { max-width: 92%; }
+}

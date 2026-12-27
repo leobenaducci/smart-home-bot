@@ -1,0 +1,48 @@
+# The goals board: Vikunja, open source (AGPL), its own source built for
+# /tracker/ (see Dockerfile). What it is for is in services/home-core/local/goals.py
+# and docs/goals.md.
+services:
+  tracker:
+    build:
+      context: .
+    image: home-tracker:local
+    container_name: home-tracker
+    restart: unless-stopped
+    # Whoever deploys owns the state directory.
+    user: "${UID:-1000}"
+    ports:
+      # Loopback, always. The portal is its only door: it makes the accounts,
+      # signs people in, and answers for who is asking. Registration has to stay
+      # on for that, so this port must never be published to the network.
+      - "127.0.0.1:${TRACKER_PORT:-21036}:3456"
+    volumes:
+      - ${TRACKER_STATE_DIR:-/var/lib/home-stack/state/tracker}:/db
+    environment:
+      VIKUNJA_DATABASE_PATH: /db/vikunja.db
+      VIKUNJA_FILES_BASEPATH: /db/files
+      VIKUNJA_SERVICE_SECRET: ${TRACKER_SECRET:-}
+      # The path is what matters; the portal answers to more than one name and
+      # rewrites the host for whoever is asking.
+      VIKUNJA_SERVICE_PUBLICURL: ${TRACKER_PUBLIC_URL:-https://portal.invalid/tracker/}
+      VIKUNJA_SERVICE_TIMEZONE: ${TZ:-Etc/UTC}
+      # Only ever in the portal's hands and its own pages'.
+      VIKUNJA_SERVICE_JWTTTLSHORT: 43200
+      # Per address, and everybody arrives from the portal's.
+      VIKUNJA_RATELIMIT_NOAUTHLIMIT: 600
+      VIKUNJA_SERVICE_ENABLECALDAV: "false"
+      VIKUNJA_SERVICE_ENABLELINKSHARING: "false"
+      VIKUNJA_SERVICE_ENABLEUSERDELETION: "false"
+      VIKUNJA_SERVICE_ENABLETOTP: "false"
+      VIKUNJA_WEBHOOKS_ENABLED: "false"
+      VIKUNJA_MAILER_ENABLED: "false"
+      VIKUNJA_MIGRATION_CSV_ENABLE: "false"
+      VIKUNJA_DEFAULTSETTINGS_AVATAR_PROVIDER: initials
+      VIKUNJA_DEFAULTSETTINGS_DISCOVERABLE_BY_NAME: "false"
+      VIKUNJA_DEFAULTSETTINGS_EMAIL_REMINDERS_ENABLED: "false"
+      VIKUNJA_DEFAULTSETTINGS_OVERDUE_TASKS_REMINDERS_ENABLED: "false"
+    healthcheck:
+      test: ["CMD", "/app/vikunja/vikunja", "healthcheck"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

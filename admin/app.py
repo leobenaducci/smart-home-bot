@@ -1206,7 +1206,7 @@ IMPACT = {
     # "saved, and the house behaves the old way" failure this table exists for.
     "dns": ["home-core", "local-proxy", "nanobot", "nanobot-house",
             "home-cameras", "home-voice", "mqtt", "nodered", "home-paperless",
-            "alfred-mcp", "home-studio", "home-devices"],
+            "alfred-mcp", "home-studio", "home-devices", "tracker"],
     # home-studio because it tells the portal (by name) when a job is done.
     # home-devices because it lists the cameras from `dns.cameras`.
     # alfred-mcp because `members[].programmer` renders that person's
@@ -1257,6 +1257,8 @@ IMPACT = {
     # Only the per-member assistants read it: their IMMICH_URL and whether the
     # immich skill is on. The room assistant never has it.
     "services.immich": ["nanobot"],
+    # The board: the portal opens it and the assistants get its skill.
+    "services.tracker": ["home-core", "nanobot"],
     "services.home-studio": ["home-core", "nanobot", "nanobot-house",
                              "local-proxy", "cloud-proxy"],
     # Written into each member's agent front matter and read by opencode only
@@ -9264,7 +9266,7 @@ ROLE_BENCH_GROUPS = {
     "everyday": ["everyday", "tools"], "powerful": ["everyday", "tools"],
     "programmer": ["everyday", "tools"], "teacher": ["everyday", "tools"],
     "designer": ["everyday", "tools"], "doctor": ["everyday", "tools"],
-    "legal": ["everyday", "tools"], "fallback": ["everyday", "tools"],
+    "legal": ["everyday", "tools"], "architect": ["everyday", "tools"], "fallback": ["everyday", "tools"],
     "planner": ["planner"], "subagent": ["longtask"], "plan_steps": ["steps"],
     "notifications": ["notifications"], "events": ["events"], "heartbeat": ["heartbeat"],
 }
@@ -9272,7 +9274,7 @@ ROLE_BENCH_GROUPS = {
 ROLE_BENCH_KIND = {
     "everyday": "everyday", "powerful": "everyday", "programmer": "everyday",
     "teacher": "everyday", "designer": "everyday", "doctor": "everyday",
-    "legal": "everyday", "fallback": "everyday",
+    "legal": "everyday", "architect": "everyday", "fallback": "everyday",
     "notifications": "background", "events": "background", "heartbeat": "background",
     "classifier": "background", "titles": "background",
     "subagent": "longtask", "planner": "planner", "plan_steps": "everyday",

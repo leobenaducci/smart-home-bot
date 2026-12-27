@@ -736,6 +736,15 @@ services:
     enabled: false
     port: 21060
 
+  # The goals board (Vikunja): one thing a person wants, split into tasks that
+  # several of the assistant's professions work on, each with its own account.
+  # On, it appears in the chat's Apps menu and the assistants can use it. It
+  # only listens on this machine; the portal opens it. See docs/goals.md.
+  tracker:
+    enabled: false
+    host: hub
+    port: 21036
+
   home-search:
     # SearXNG and Vane: the house's own metasearch, and an engine that reads the
     # pages and answers with its sources cited. Off by default -- it is two more
@@ -950,6 +959,7 @@ assistant:
     classifier: ollama:gemma4:e4b
     doctor: gpt-5.6-luna            # health questions
     legal: gpt-5.6-luna             # contracts and paperwork
+    architect: gpt-5.6-luna         # house plans drawn to scale
     # A conversation that leaves no record, on this house's own hardware or not
     # at all: only an `ollama:` / `ollama-<id>:` model is accepted, and blank
     # means the space refuses to answer rather than send anything out.
