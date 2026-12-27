@@ -1,0 +1,51 @@
+# The house's git server: Forgejo, open source (GPL). It keeps every version of
+# what the Architect and the Designer make, one repository per project. What it
+# is for is in services/home-core/local/designs.py and docs/design-projects.md.
+services:
+  git-server:
+    build:
+      context: .
+    image: home-git-server:local
+    container_name: home-git-server
+    restart: unless-stopped
+    # Whoever deploys owns the state directory.
+    user: "${UID:-1000}:${GID:-1000}"
+    ports:
+      # Loopback, always. The portal is its only door, and it answers for whose
+      # project is whose.
+      - "127.0.0.1:${GIT_SERVER_PORT:-21037}:3000"
+    volumes:
+      - ${GIT_SERVER_STATE_DIR:-/var/lib/home-stack/state/git-server}:/var/lib/gitea
+    environment:
+      GIT_ACCOUNT_PASSWORD: ${GIT_SERVER_PASSWORD:-}
+      # Beside the data, so one directory is the whole server and one backup
+      # holds it.
+      GITEA_APP_INI: /var/lib/gitea/app.ini
+      FORGEJO__security__INSTALL_LOCK: "true"
+      FORGEJO__database__DB_TYPE: sqlite3
+      FORGEJO__database__PATH: /var/lib/gitea/data/forgejo.db
+      FORGEJO__server__ROOT_URL: http://127.0.0.1:${GIT_SERVER_PORT:-21037}/
+      FORGEJO__server__DISABLE_SSH: "true"
+      FORGEJO__server__START_SSH_SERVER: "false"
+      # Nothing leaves the house, and nothing in it runs a repository's code.
+      FORGEJO__server__OFFLINE_MODE: "true"
+      FORGEJO__actions__ENABLED: "false"
+      FORGEJO__packages__ENABLED: "false"
+      FORGEJO__federation__ENABLED: "false"
+      FORGEJO__mirror__ENABLED: "false"
+      FORGEJO__migrations__ALLOWED_DOMAINS: "none.invalid"
+      FORGEJO__cron_0x2E_update_checker__ENABLED: "false"
+      FORGEJO__service__DISABLE_REGISTRATION: "true"
+      FORGEJO__service__REQUIRE_SIGNIN_VIEW: "true"
+      FORGEJO__service__DEFAULT_KEEP_EMAIL_PRIVATE: "true"
+      FORGEJO__repository__DEFAULT_PRIVATE: private
+      FORGEJO__repository__DEFAULT_BRANCH: main
+      FORGEJO__repository_0x2E_upload__FILE_MAX_SIZE: "100"
+      FORGEJO__api__DEFAULT_MAX_BLOB_SIZE: "104857600"
+      FORGEJO__log__LEVEL: Warn
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/healthz"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

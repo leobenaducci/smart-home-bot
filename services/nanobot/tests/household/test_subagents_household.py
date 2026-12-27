@@ -374,3 +374,112 @@ async def test_a_rescue_spawn_starts_on_the_powerful_role(tmp_path, monkeypatch)
     await loop.subagents.spawn("descomprimí los zips", runtime=parent, rescue=True,
                                session_key="websocket:homeweb:999000111:2026-12-05")
     assert seen["model"] == "strong"
+
+
+# --- a profession keeps its model past the chat turn (household/professions.py) ---
+
+ARCHITECT = "websocket:homeweb:999000111:2026-12-27:arq"
+
+
+def _professions(monkeypatch, **extra):
+    from nanobot.household import routing
+
+    cfg = Config.model_validate({"agents": {"defaults": {
+        "model": "cheap", "provider": "custom", "subagentModel": "worker",
+        "modelPowerful": "thinker", "subagentReasoningEffort": "low",
+        "modelProfiles": {"architect": "draws", "notifications": "house", "events": "worker"},
+        "providerProfiles": {"architect": "anthropic"},
+        "reasoningEffortProfiles": {"architect": "high"}, **extra}}})
+    monkeypatch.setattr(RUNTIME, "config", cfg)
+    monkeypatch.setattr(routing, "_provider_for", lambda *a, **k: make_provider(default_model="draws"))
+    return cfg
+
+
+def _in_architect(loop, monkeypatch, persona="Never draw a plan by hand."):
+    from nanobot.household import professions
+    from nanobot.household.context_extras import STANDING_KEY
+
+    monkeypatch.setattr(professions, "_LIVE", {})
+    session = loop.sessions.get_or_create(ARCHITECT)
+    monkeypatch.setattr(loop.sessions, "get_existing", lambda key: session if key == ARCHITECT else None)
+    session.metadata[professions.PROFILE_KEY] = "architect"
+    session.metadata[STANDING_KEY] = persona
+
+
+@pytest.mark.asyncio
+async def test_background_work_from_a_profession_keeps_its_model_and_rules(tmp_path, monkeypatch):
+    loop = _loop(tmp_path)
+    _professions(monkeypatch)
+    _in_architect(loop, monkeypatch)
+    seen = {}
+
+    async def fake_spawn(self, task, *args, runtime=None, **kwargs):
+        from nanobot.household.activity import ACTIVITY
+        from nanobot.household.subagents import _HARNESS_OK
+
+        seen.update(task=task, model=runtime.model, effort=runtime.generation.reasoning_effort,
+                    pi=_HARNESS_OK.get(), activity=ACTIVITY.get())
+        return "ok"
+
+    monkeypatch.setattr("nanobot.agent.subagent.SubagentManager.spawn", fake_spawn)
+    parent = LLMRuntime.capture(loop.provider, "cheap", context_window_tokens=1000)
+    await loop.subagents.spawn("Model the bracket", runtime=parent, session_key=ARCHITECT)
+    assert (seen["model"], seen["effort"], seen["pi"]) == ("draws", "high", False)
+    assert seen["task"].startswith("Model the bracket") and "Never draw a plan by hand." in seen["task"]
+    assert seen["activity"] is None  # its tools do not keep the chat turn alive
+
+    # The turn died before the session knew: the API names the profession itself.
+    await loop.subagents.spawn("Another", runtime=parent, session_key="websocket:new", profile="architect")
+    assert seen["model"] == "draws"
+    # The ordinary chat, and the roles that are not professions, as before.
+    await loop.subagents.spawn("Plain", runtime=parent, session_key="websocket:plain")
+    assert seen["model"] == "worker" and seen["task"] == "Plain"
+    await loop.subagents.spawn("Judge", runtime=parent, session_key="websocket:n", profile="notifications")
+    assert seen["model"] == "worker"
+
+
+def test_a_professions_model_has_the_full_budget_and_nothing_above_it(monkeypatch):
+    from nanobot.household.subagents import iteration_budget, should_escalate
+
+    cfg = _professions(monkeypatch, routing={"mode": "active", "maxEscalationsPerTurn": 1,
+                                             "escalateOn": ["max_iterations"],
+                                             "complexIterations": 80, "everydayIterations": 40})
+    assert iteration_budget("draws", cfg) == 80 and iteration_budget("worker", cfg) == 40
+    assert not should_escalate("max_iterations", "draws", cfg)
+    assert should_escalate("max_iterations", "worker", cfg)  # though the events role is on it too
+
+
+def test_the_conversation_remembers_its_profession(tmp_path, monkeypatch):
+    from nanobot.household import professions
+
+    loop = _loop(tmp_path)
+    _professions(monkeypatch)
+    monkeypatch.setattr(professions, "_LIVE", {})
+    session = SimpleNamespace(metadata={})
+    for said, kept in (("architect", "architect"), (None, "architect"), ("notifications", None), ("architect", "architect"),
+                       ("", None)):
+        token = professions.TURN_PROFILE.set(said)
+        professions.remember(session, ARCHITECT)
+        professions.TURN_PROFILE.reset(token)
+        # A turn that was cut saved nothing, and its work still belongs to it.
+        assert professions.of(loop, ARCHITECT) == kept, said
+        assert session.metadata.get(professions.PROFILE_KEY) == kept, said
+    assert professions.runtime(loop, "websocket:plain") is None
+
+
+@pytest.mark.asyncio
+async def test_the_result_is_told_by_the_profession(tmp_path, monkeypatch):
+    from nanobot.agent.loop import AgentLoop
+
+    loop = _loop(tmp_path)
+    _professions(monkeypatch)
+    _in_architect(loop, monkeypatch)
+    monkeypatch.setattr(AgentLoop, "_build_turn", AsyncMock())
+    ctx = _result_turn()
+    ctx.runtime, ctx.attributes, ctx.kind = None, {}, None
+    ctx.session_key = ARCHITECT
+    await loop._household_build_turn(ctx)
+    assert ctx.runtime.model == "draws"
+    ctx.runtime, ctx.session_key = None, "websocket:plain"
+    await loop._household_build_turn(ctx)
+    assert ctx.runtime is None

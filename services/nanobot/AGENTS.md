@@ -581,6 +581,16 @@ written down — and it is per turn, never sticky, because the same session hold
 a hard question and "gracias". Unconfigured, it falls back to the main model, so
 asking for it is never an error.
 
+**A profession keeps its model in the background** (household decision,
+2026-12-27; `nanobot/household/professions.py`). The conversation remembers the
+profession; work it sends to a sub-agent, however it got there, runs on that
+profession's model and effort with its persona after the task, never on pi and
+never "escalated" to a weaker model, and the turn that tells the result runs on
+it too. Private, notifications and events are roles, not professions. Also since
+that day a turn whose model is writing a long tool call, or whose tool is still
+running, counts as working (`household/activity.py`): it used to be cut at 60 s
+of silence and begun again in the background.
+
 `modelProfiles` maps a **role** to a model: HomeCore sends the profession's name
 (`profile: "disenador"`), never a model id, so the roster lives in this config
 and changing which model a profession runs on is one line plus a restart — no

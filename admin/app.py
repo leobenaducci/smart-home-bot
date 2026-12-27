@@ -1259,6 +1259,8 @@ IMPACT = {
     "services.immich": ["nanobot"],
     # The board: the portal opens it and the assistants get its skill.
     "services.tracker": ["home-core", "nanobot"],
+    # The portal is its only client.
+    "services.git-server": ["home-core"],
     "services.home-studio": ["home-core", "nanobot", "nanobot-house",
                              "local-proxy", "cloud-proxy"],
     # Written into each member's agent front matter and read by opencode only

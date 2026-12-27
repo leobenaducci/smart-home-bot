@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A packageable self-hosted smart-home stack: twelve services on a default
 install, an installer, a deployer, an admin page and seven locales. The
-manifest declares twenty-three; eleven (`alfred-mcp`, `audio-cpp`, `browser-use`,
+manifest declares twenty-four; twelve (`alfred-mcp`, `audio-cpp`, `browser-use`, `git-server`,
 `home-devices`, `home-search`, `home-studio`, `homeassistant`, `n8n`, `nodered`, `registry`, `tracker`) stay off until a
 household asks for them, which is why the two numbers are both true and neither
 is the whole answer. `brightdata` is a switch in the same list

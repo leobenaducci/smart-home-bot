@@ -1069,21 +1069,35 @@ def house_plan(floor=None):
     return {"name": floors[0]["name"].capitalize(), **floors[0]["outline"]["sketch"]}
 
 
+def clean_folder(folder):
+    """Where the plan is kept, inside the person's own folder: `alfred/plans`,
+    or the project's (what the conversation calls its folder)."""
+    parts = [p for p in str(folder or SHARE_SUBDIR).replace("\\", "/").split("/") if p]
+    if "alfred" in parts[:2]:                       # with the person's folder in front, or without
+        parts = parts[parts.index("alfred"):]
+    if parts[0] != "alfred" or len(parts) < 2 or any(p.startswith(".") for p in parts):
+        raise PlanError(f"`folder` is a folder inside alfred/, like {SHARE_SUBDIR}")
+    return "/".join(parts)
+
+
 class Store:
     """The person's own folder on the household share, through the document
     skill's connection; the workspace when there is no share."""
 
-    def __init__(self):
+    def __init__(self, folder=None):
         import create_doc
         self.doc = create_doc
-        self.doc.SHARE_SUBDIR = SHARE_SUBDIR
+        self.subdir = clean_folder(folder)
+        self.doc.SHARE_SUBDIR = self.subdir
         self.local = create_doc.WORKSPACE / "media" / "plans"
+        if self.subdir != SHARE_SUBDIR:
+            self.local = self.local / self.subdir.rsplit("/", 1)[-1]
         self.local.mkdir(parents=True, exist_ok=True)
 
     def _unc(self):
         import smbclient
         smbclient.ClientConfig(username=os.environ.get("FILE_SHARE_USERNAME", "share"), password=os.environ.get("FILE_SHARE_PASSWORD", ""))
-        return smbclient, "\\".join(["", "", self.doc.SHARE_HOST, self.doc.SHARE_NAME, self.doc.SHARE_FOLDER, *SHARE_SUBDIR.split("/")])
+        return smbclient, "\\".join(["", "", self.doc.SHARE_HOST, self.doc.SHARE_NAME, self.doc.SHARE_FOLDER, *self.subdir.split("/")])
 
     def names(self):
         found = {p.name for p in self.local.glob("*.plan.json")}
@@ -1122,20 +1136,24 @@ class Store:
 
 
 def run(req, store=None, today=None):
-    store = store or Store()
+    store = store or Store(req.get("folder"))
     lang = "es" if str(req.get("lang") or "").lower().startswith("es") else "en"
     changes, before = req.get("changes") or [], None
     if req.get("list"):
         return {"plans": store.names()}
     if req.get("open"):
         slug = _slug(re.sub(r"-v\d+(\.plan\.json)?$", "", str(req["open"]).split("/")[-1]))
-        have = store.versions(slug)
+        have, source = store.versions(slug), store
+        if not have and req.get("folder"):          # drawn before this was a project
+            source = Store()
+            have = source.versions(slug)
+            store.doc.SHARE_SUBDIR = store.subdir
         if not have:
             raise PlanError(f"no plan called {req['open']!r}. There are: {', '.join(store.names()) or 'none'}")
         want = int(req.get("version") or have[-1])
         if want not in have:
             raise PlanError(f"{slug} has versions {', '.join(map(str, have))}")
-        before = check_plan(store.read(f"{slug}-v{want}.plan.json"))
+        before = check_plan(source.read(f"{slug}-v{want}.plan.json"))
         plan, version = before, have[-1] + 1 if changes else want
     else:
         if req.get("from") == "house":

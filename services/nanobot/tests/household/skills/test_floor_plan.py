@@ -181,3 +181,12 @@ def test_nonsense_is_refused(bad):
 def test_markup_in_a_name_is_text():
     page = P.page_html(P.check_plan({**FLAT, "name": "<script>x</script>"}))[0]
     assert "<script" not in page
+
+
+def test_a_project_keeps_its_plans_in_its_own_folder():
+    assert P.clean_folder(None) == "alfred/plans"
+    assert P.clean_folder("tomi/alfred/projects/cabana/") == "alfred/projects/cabana"
+    assert P.clean_folder("alfred/projects/cabana") == "alfred/projects/cabana"
+    for bad in ("alfred", "tomi/notes", "alfred/../secrets", "../x", "a/b/alfred/c", "alfred/.hidden"):
+        with pytest.raises(P.PlanError):
+            P.clean_folder(bad)

@@ -26,7 +26,7 @@ def load_iter_sessions():
     # The splitter asks which space it is splitting (the Programmer keeps a
     # conversation whole across silence); these run as the ordinary chat.
     ns = {"CHAT_SESSION_GAP_MS": GAP, "OPENCODE_SPACE": "programmer",
-          "_valid_space": lambda s: s}
+          "LASTING_SPACES": ("programmer",), "_valid_space": lambda s: s}
     exec(compile(ast.Module(body=[fn], type_ignores=[]), "app.py", "exec"), ns)
     return ns["_iter_sessions"]
 

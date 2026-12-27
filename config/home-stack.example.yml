@@ -745,6 +745,14 @@ services:
     host: hub
     port: 21036
 
+  # The house's git server (Forgejo): every version of what the Architect and
+  # the Designer make, one repository per project, saved by the portal after each
+  # answer. It only listens on this machine. See docs/design-projects.md.
+  git-server:
+    enabled: false
+    host: hub
+    port: 21037
+
   home-search:
     # SearXNG and Vane: the house's own metasearch, and an engine that reads the
     # pages and answers with its sources cited. Off by default -- it is two more

@@ -77,7 +77,7 @@ const LAUNCH_WARM_MS = liftConst('LAUNCH_WARM_MS');
    page does. */
 function runIn(dayMsgs, state, code) {
   const page = Object.assign({
-    TODAY, SESSION_GAP, LAUNCH_WARM_MS, MAX_MSGS: 500, SPACE: '', CSRF_TOKEN: 'tok',
+    TODAY, SESSION_GAP, LAUNCH_WARM_MS, MAX_MSGS: 500, SPACE: '', IS_PROJECT: false, CSRF_TOKEN: 'tok',
     curDay: TODAY, curSessionId: null, pinnedConv: false, dayView: false,
     freshChat: false, busy: false, catchingUp: false, allMsgs: [],
     viewEpoch: 0, lastMsgDay: null, messagesEl: { innerHTML: 'algo' },

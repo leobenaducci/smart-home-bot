@@ -41,6 +41,7 @@ from nanobot.household.profiling import PROFILER
 from nanobot.household.profile_panel import PANEL_HTML as _PROFILE_PANEL_HTML
 from nanobot.household.shell_log import clear_execs, get_execs
 from nanobot.utils.runtime import EMPTY_FINAL_RESPONSE_MESSAGE
+from nanobot.household.activity import ACTIVITY, Activity
 from nanobot.household import standing_context
 from nanobot.household import private as household_private
 
@@ -178,6 +179,8 @@ _FIRST_TOKEN_BUDGET_S = 60.0
 _MAX_REQUEST_S = 1800.0
 _FIRST_TOKEN_BUDGET_POWERFUL_S = 120.0
 _IDLE_AFTER_START_BUDGET_S = 60.0
+# How often a turn with nothing to show puts something on the wire.
+_KEEPALIVE_S = 30.0
 
 # Output pacing: how fast an answer is allowed to appear.
 #
@@ -963,8 +966,11 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
 
         fallback_content: list[str] = []
 
+        activity = Activity()
+
         async def _run() -> None:
             nonlocal stream_failed
+            ACTIVITY.set(activity)  # this task's own context
             try:
                 async with session_lock:
                     result = await asyncio.wait_for(
@@ -1101,7 +1107,7 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                 pending = ""
             last_emit = time.monotonic()
 
-        last_activity = time.monotonic()
+        last_activity = last_wire = time.monotonic()
         # One getter, reused across pacing ticks.
         #
         # This used to be `wait_for(shield(queue.get()), ...)` with a fresh
@@ -1122,7 +1128,7 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                 now = time.monotonic()
                 esc_timeout_s = _IDLE_AFTER_START_S if any_tokens_sent else _FIRST_TOKEN_TIMEOUT_S
                 if esc_timeout_s is None:
-                    wait_s = _PACE_TICK_S if pending else None
+                    wait_s = _PACE_TICK_S if pending else _KEEPALIVE_S
                 else:
                     wait_s = max(0.0, last_activity + esc_timeout_s - now)
                     if pending:
@@ -1136,6 +1142,14 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                     )
                 except asyncio.TimeoutError:
                     now = time.monotonic()
+                    # A call being written or a tool still running: nothing to
+                    # show, and not a stall (household/activity.py).
+                    last_activity = max(last_activity, activity.last())
+                    if now - last_wire > _KEEPALIVE_S:
+                        # A comment, which every reader skips: a relay's read
+                        # timeout must not end a turn that is only quiet.
+                        await resp.write(b": working\n\n")
+                        last_wire = now
                     if esc_timeout_s is None or now - last_activity < esc_timeout_s:
                         # Not a stall — the pacer asked to be woken so the
                         # buffer keeps draining while the model works. With
@@ -1176,6 +1190,8 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                                 # sub-agent gets the persona too — stripped by
                                 # _process_message the same as any other turn.
                                 complex=powerful,
+                                # A profession's work stays on its model.
+                                profile=profile,
                                 origin_channel=_channel,
                                 origin_chat_id=_chat_id,
                                 session_key=session_key,
@@ -1207,6 +1223,9 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                 if isinstance(item, tuple):
                     kind, value = item
                     if kind == "alive":
+                        if last_activity - last_wire > _KEEPALIVE_S:
+                            await resp.write(b": working\n\n")
+                            last_wire = last_activity
                         continue
                     # A step or a hint that overtook buffered text would put
                     # the tool it describes above the sentence that introduces
@@ -1303,6 +1322,7 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
                         task=standing_context.for_prompt(text),
                         context=_escalation_context(agent_loop, session_key),
                         complex=powerful,       # see the timeout branch above
+                        profile=profile,
                         origin_channel=_channel,
                         origin_chat_id=_chat_id,
                         session_key=session_key,

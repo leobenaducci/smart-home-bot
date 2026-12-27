@@ -51,7 +51,8 @@ if the printer obeyed.
   open with your own CAD tool, if you have one.
 - **A CAD tool among your tools or skills** (it models solids), if this house has
   one, for a single object you can build yourself: a staircase, a shelf, a
-  joint. Read its modelling reference first and send a picture of it.
+  joint, a bracket to print. Read its modelling reference first. Give the `.3mf`
+  with the `.step`: the `.3mf` is the one that turns on the drawing board.
 - **The Studio** (`studio`) for how it would *feel*: an atmosphere view, in the
   person's words and the real materials. Say it is an impression, not a
   measurement.

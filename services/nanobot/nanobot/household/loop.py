@@ -131,7 +131,7 @@ class HouseholdAgentLoop(AgentLoop):
         return await super().runtime_for_session(session, *args, **kwargs)
 
     async def _build_turn(self, ctx: TurnContext) -> None:
-        from nanobot.household import context_extras, private, private_memory
+        from nanobot.household import context_extras, private, private_memory, professions
 
         limit = RUNTIME.config.agents.defaults.context_block_limit if RUNTIME.config is not None else None
         if ctx.session is not None:
@@ -140,6 +140,8 @@ class HouseholdAgentLoop(AgentLoop):
             if content is not ctx.msg.content:
                 ctx.msg.content = content  # the session keeps no copy of the region
             ctx.attributes[context_extras.UPDATE_SOURCE] = standing.update
+            if ctx.kind is TurnKind.USER:
+                professions.remember(session, ctx.session_key)
             recent = context_extras.recent_history(getattr(self.context, "memory", None), ctx.session_key)
             private_chat = private.in_private_chat()
             # In the system prompt, on every kind of turn: it changes when the
@@ -233,6 +235,11 @@ class HouseholdAgentLoop(AgentLoop):
         # A2: a runtime the caller chose (the API's profile/powerful, the
         # heartbeat) is not a plain turn, so its plan steps are not handed out.
         inline = bool(ctx.attributes.get(INLINE_ATTR))
+        if ctx.runtime is None and _is_subagent_result(ctx):
+            # The profession that asked for the work also reads its result.
+            from nanobot.household import professions
+
+            ctx.runtime = professions.runtime(self, ctx.session_key)
         ctx.attributes[PRESET_ATTR] = ctx.runtime is not None or inline
         if ctx.kind is TurnKind.USER and RUNTIME.config is not None:
             # The fork registered describe_image at startup: the camera skill
@@ -355,9 +362,13 @@ class HouseholdAgentLoop(AgentLoop):
         """
         raw = self.subagents.take_raw_result((ctx.msg.metadata or {}).get("subagent_task_id")) \
             if hasattr(self.subagents, "take_raw_result") else None
+        from nanobot.household import professions
+
+        limit = (PROFESSION_SUMMARY_TIMEOUT_S if professions.of(self, ctx.session_key)
+                 else SUMMARY_TIMEOUT_S)
         work = asyncio.ensure_future(self._household_run_turn(ctx))
         try:
-            done, _ = await asyncio.wait({work}, timeout=SUMMARY_TIMEOUT_S if raw else None)
+            done, _ = await asyncio.wait({work}, timeout=limit if raw else None)
         except asyncio.CancelledError:
             work.cancel()
             raise
@@ -370,7 +381,7 @@ class HouseholdAgentLoop(AgentLoop):
         except BaseException:  # noqa: BLE001 -- the summary's own cancellation
             pass
         logger.warning("sub-agent result summary for {} timed out after {}s; "
-                       "delivering the result itself", ctx.session_key, SUMMARY_TIMEOUT_S)
+                       "delivering the result itself", ctx.session_key, limit)
         ctx.final_content = raw
         ctx.all_messages = _reply_only(ctx, raw)
         ctx.stop_reason = "summary_timeout"
@@ -636,6 +647,8 @@ class HouseholdAgentLoop(AgentLoop):
 
 
 SUMMARY_TIMEOUT_S = 60.0
+# A profession checks what came back and hands over the files; its model thinks.
+PROFESSION_SUMMARY_TIMEOUT_S = 300.0
 
 
 def _is_subagent_result(ctx: TurnContext) -> bool:

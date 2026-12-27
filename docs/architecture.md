@@ -57,7 +57,7 @@ out there.
 
 ## 3. The services
 
-Twenty-three are declared; twelve are on for a default install, and the rest
+Twenty-four are declared; twelve are on for a default install, and the rest
 wait until a household asks for them.
 
 | Service | Role | What it is |
@@ -77,6 +77,7 @@ wait until a household asks for them.
 | `crawl4ai` | compute | Reads a web page and hands back Markdown. On by default; the assistants reach it as an MCP server. |
 | `audio-cpp` | compute | One runtime for speech to text and text to speech, CPU or CUDA. **Off by default**, and nothing points at it — `TTS_ENGINE` stays `piper`, which is baked into the voice gateway's own image and is also the fallback. |
 | `tracker` | hub | The goals board (Vikunja), behind the portal at `/tracker/`. **Off by default**; see `goals.md`. |
+| `git-server` | hub | The house's git server (Forgejo), which the portal saves the Architect's and the Designer's projects in. **Off by default**; see `design-projects.md`. |
 | `alfred-mcp`, `audio-cpp`, `browser-use`, `home-search`, `homeassistant`, `n8n`, `nodered`, `registry` | — | Off until asked for. |
 
 Published ports live in `21000–21499`, which is empty on a stock machine and

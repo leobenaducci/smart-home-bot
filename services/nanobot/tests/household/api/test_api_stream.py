@@ -373,6 +373,49 @@ async def test_thinking_alone_keeps_a_turn_from_being_escalated(
 
 @pytest.mark.skipif(not HAS_AIOHTTP, reason="aiohttp not installed")
 @pytest.mark.asyncio
+@pytest.mark.parametrize("busy", ["writing a call", "running a tool"])
+async def test_a_call_being_written_or_a_tool_running_is_not_a_stall(
+    aiohttp_client, monkeypatch, busy
+) -> None:
+    """2026-12-27: a part for the CAD program took a minute to write, and the
+    turn was cut and started again in the background."""
+    from nanobot.household import activity, api_server
+
+    monkeypatch.setattr(api_server, "_FIRST_TOKEN_BUDGET_S", 0.25)
+    monkeypatch.setattr(api_server, "_KEEPALIVE_S", 0.1)
+    agent = MagicMock()
+    agent._connect_mcp = AsyncMock()
+    agent.close_mcp = AsyncMock()
+
+    async def fake_process_direct(*, on_stream=None, on_stream_end=None, **_kw):
+        if busy == "running a tool":
+            activity.ACTIVITY.get().tool_started("c1")
+            await asyncio.sleep(0.9)
+            activity.ACTIVITY.get().tool_ended("c1")
+        else:
+            for _ in range(9):
+                activity.tick()
+                await asyncio.sleep(0.1)
+        await on_stream("here is the part")
+        await on_stream_end()
+        return "here is the part"
+
+    agent.process_direct = fake_process_direct
+    agent.subagents = MagicMock()
+    agent.subagents.spawn = AsyncMock()
+    client = await aiohttp_client(create_app(agent, model_name="m"))
+    resp = await client.post("/v1/chat/completions", json={
+        "messages": [{"role": "user", "content": "model the bracket"}],
+        "stream": True, "channel": "websocket", "chat_id": "c1", "profile": "architect",
+    })
+    body = await resp.text()
+    assert _streamed_text(body) == "here is the part"
+    agent.subagents.spawn.assert_not_awaited()
+    assert ": working\n\n" in body  # and the relay heard something meanwhile
+
+
+@pytest.mark.skipif(not HAS_AIOHTTP, reason="aiohttp not installed")
+@pytest.mark.asyncio
 async def test_a_turn_with_no_sign_of_life_still_escalates(
     aiohttp_client, monkeypatch
 ) -> None:
