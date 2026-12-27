@@ -1,0 +1,73 @@
+/* ── The canvas: the piece beside the conversation (every chat) ── */
+#canvas-btn { font: 600 .78rem var(--sans); padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper-2); color: var(--ink); cursor: pointer; flex-shrink: 0; }
+#canvas-btn[hidden] { display: none; }
+#canvas-btn[aria-expanded="true"] { background: var(--honey); color: var(--on-honey); border-color: transparent; }
+#canvas-btn.fresh { outline: 2px solid var(--honey); outline-offset: 2px; }
+#canvas-pane { display: none; flex: 0 0 min(52%, 1100px); min-width: 0; flex-direction: column; background: var(--plaster); border-left: 1px solid var(--line); position: relative; }
+#canvas-pane.open { display: flex; }
+.cv-bar { display: flex; align-items: center; gap: 6px; padding: 9px 12px; background: var(--paper); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.cv-name { flex: 1 1 8em; min-width: 0; font: 600 .84rem var(--sans); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cv-bar button, .cv-bar a { font: 600 .8rem var(--sans); min-width: 32px; min-height: 32px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper-2); color: var(--ink); cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+.cv-bar button:disabled { opacity: .4; cursor: default; }
+.cv-bar button[aria-pressed="true"] { background: var(--honey); color: var(--on-honey); border-color: transparent; }
+.cv-count { font: .8rem var(--mono); color: var(--ink-soft); }
+.cv-stage { flex: 1; overflow: auto; padding: 26px; }
+.cv-sheet { position: relative; margin: 0 auto; background: #fff; box-shadow: 0 12px 34px -14px rgba(0,0,0,.55); overflow: hidden; }
+.cv-sheet iframe { border: 0; display: block; transform-origin: 0 0; background: #fff; color-scheme: light; }
+.cv-sheet img { display: block; width: 100%; height: auto; }
+.cv-model { display: block; width: 100%; height: 100%; min-height: 240px; touch-action: none; cursor: grab; }
+.cv-model:active { cursor: grabbing; }
+.cv-bar [hidden] { display: none; }
+.cv-hit { position: absolute; inset: 0; cursor: crosshair; display: none; }
+.cv-marking .cv-hit { display: block; }
+.cv-pin { position: absolute; width: 26px; height: 26px; margin: -26px 0 0 -13px; border-radius: 50% 50% 50% 0; rotate: -45deg; background: #D90F78; border: 2px solid #fff; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
+.cv-pin b { display: block; rotate: 45deg; text-align: center; font: 700 .8rem/22px var(--mono); color: #fff; }
+.cv-note { margin: 18vh auto 0; max-width: 26em; text-align: center; color: var(--ink); font-size: .95rem; line-height: 1.5; }
+/* Beside the piece the conversation is a column, so its bars say less. */
+@media (min-width: 1100px) {
+  body.canvas-open .msg { max-width: 94%; }
+  body.canvas-open .build-tag, body.canvas-open #whoami, body.canvas-open .report-label, body.canvas-open .back-word { display: none; }
+  body.canvas-open header { gap: 8px; }
+  body.canvas-open header h1 { font-size: 1.1rem; }
+  body.canvas-open #input-area { flex-wrap: wrap; }
+  body.canvas-open #msg-input { order: -1; flex: 1 0 100%; }
+  body.canvas-open #mic-btn { margin-left: auto; }
+}
+@media (max-width: 1099px) { #canvas-pane { position: absolute; inset: 0; z-index: 60; } .cv-stage { padding: 12px; } }
+@media (pointer: coarse), (max-width: 820px) { #canvas-btn, .cv-bar button, .cv-bar a { min-width: 44px; min-height: 44px; } }
+.cv-pages img + img { margin-top: 14px; }
+.cv-sheet:has(.cv-pages) { background: none; box-shadow: none; overflow: visible; }
+.cv-pages img { background: #fff; box-shadow: 0 12px 34px -14px rgba(0,0,0,.55); }
+.cv-more { margin: 14px auto 0; text-align: center; color: var(--ink-soft); font-size: .85rem; }
+.cv-text { margin: 0 auto; max-width: 46rem; padding: 22px 24px; background: var(--paper); color: var(--ink); border: 1px solid var(--line); font: .92rem/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* On a phone it hangs under the header, where there is room for it. */
+@media (max-width: 580px) {
+  header { position: relative; }
+  #canvas-btn { position: absolute; top: 100%; right: 12px; margin-top: 10px; z-index: 5; box-shadow: 0 6px 16px -8px rgba(0,0,0,.6); }
+  /* Where nothing is drawn, the file's own button is enough. */
+  body:not([data-space="architect"], [data-space="designer"]) #canvas-btn { display: none; }
+}
+/* The project: its files, and the versions of the one on the stage. */
+.cv-project { padding: 7px 12px; gap: 8px; }
+.cv-project[hidden] { display: none; }
+.cv-project select { flex: 1 1 12em; min-width: 0; max-width: 34em; min-height: 32px; padding: 4px 8px; font: .84rem var(--sans); color: var(--ink); background: var(--paper-2); border: 1px solid var(--line); border-radius: 6px; }
+.cv-project .cv-count { margin-left: 6px; color: inherit; }
+.cv-said { font: .8rem/1.4 var(--sans); color: var(--ink-soft); }
+.cv-said:empty { display: none; }
+.cv-files { max-width: 46rem; margin: 0 auto; display: grid; gap: 1px; }
+.cv-files > button, .cv-files > a { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 12px 14px; min-height: 44px; font: .95rem var(--sans); text-align: left; text-decoration: none; color: var(--ink); background: var(--paper); border: 0; cursor: pointer; }
+.cv-files > :hover, .cv-files > :focus-visible { background: var(--paper-2); }
+.cv-files b { font-weight: 600; overflow-wrap: anywhere; }
+.cv-files small { flex-shrink: 0; font-size: .8rem; color: var(--ink-soft); }
+.cv-files p { margin: 12px 14px; font-size: .84rem; color: var(--ink-soft); overflow-wrap: anywhere; }
+#proj-recent { display: none; }
+#messages:not(:has(.msg)) + #proj-recent:not([hidden]) { display: grid; gap: 8px; padding: 0 16px 18px; background: var(--plaster); }
+#proj-recent h2 { margin: 0 0 2px; font: 600 .95rem var(--sans); color: var(--ink); }
+#proj-recent button { display: grid; gap: 2px; padding: 11px 14px; min-height: 44px; text-align: left; font: .95rem var(--sans); color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+#proj-recent button:hover, #proj-recent button:focus-visible { border-color: var(--honey); }
+#proj-recent b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#proj-recent small { color: var(--ink-soft); font-size: .8rem; }
+@media (pointer: coarse), (max-width: 820px) { .cv-project select { min-height: 44px; } }
+/* The heading and its longer button on two lines, in the column they have. */
+body:is([data-space="architect"], [data-space="designer"]) .sidebar-header { flex-wrap: wrap; row-gap: 8px; }
+body:is([data-space="architect"], [data-space="designer"]) .sidebar-header span { flex: 1 0 100%; }

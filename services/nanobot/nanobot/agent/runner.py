@@ -1210,6 +1210,9 @@ class AgentRunner:
 
         async def _provider_tool_event(event: dict[str, Any]) -> None:
             if event.get("kind") != "hosted_tool":
+                from nanobot.household.activity import tick  # household: a call being written is work
+
+                tick()
                 return
             await _close_native_reasoning()
             if event.get("phase") == "start":

@@ -7,6 +7,9 @@ persisted status):
   ``subagentModelPowerful`` for a task marked ``complex`` (or classified so
   when ``routing.mode`` is ``active``, ``routing.subagents`` is on and a
   classifier is configured);
+- a profession's conversation keeps its own model and effort for the work it
+  sends to the background, whatever the task was marked, and its rules go with
+  the task (household/professions.py);
 - escalation: a task on the cheaper model that stops on one of
   ``routing.escalateOn`` is continued on ``subagentModelPowerful`` from the
   child transcript (tool results kept, side effects not re-run), once;
@@ -50,6 +53,8 @@ from loguru import logger
 from nanobot.agent.subagent import SubagentManager
 from nanobot.agent.tools.base import Tool, tool_parameters
 from nanobot.agent.tools.schema import BooleanSchema, StringSchema, tool_parameters_schema
+from nanobot.household import professions
+from nanobot.household.activity import ACTIVITY
 from nanobot.household.runtime import RUNTIME
 
 
@@ -80,8 +85,9 @@ def _rescue(cfg: Any, session_key: str | None = None) -> tuple[str | None, str |
 
 
 def _strong_models(config: Any = None) -> set[str]:
-    """Every model a rescue can run on: the powerful sub-agent tier, the
-    powerful role and each arm it rotates over. Comparing a run's model with
+    """Every model a rescue can run on -- the powerful sub-agent tier, the
+    powerful role and each arm it rotates over -- and the professions' own:
+    a task on one of those has the full budget and nothing to move up to. Comparing a run's model with
     the first arm alone gave a rescue on the second arm the everyday budget
     and no "powerful" mark (2026-12-06 review)."""
     cfg = config or RUNTIME.config
@@ -90,7 +96,7 @@ def _strong_models(config: Any = None) -> set[str]:
     d = cfg.agents.defaults
     arms = (getattr(d, "model_rotation", None) or {}).get("powerful") or []
     return {m for m in (d.subagent_model_powerful, d.model_powerful,
-                        *(getattr(a, "model", "") for a in arms)) if m}
+                        *(getattr(a, "model", "") for a in arms)) if m} | professions.models(cfg)
 
 
 def subagent_runtime(parent: Any, *, complex: bool = False, rescue: bool = False,  # noqa: A002
@@ -405,7 +411,7 @@ class HouseholdSubagentManager(SubagentManager):
 
     async def spawn(self, task: str, *args: Any, runtime: Any = None, media: list[str] | None = None,
                     complex: bool = False, harness: bool = True, rescue: bool = False,  # noqa: A002
-                    **kwargs: Any) -> str:
+                    profile: str | None = None, **kwargs: Any) -> str:
         session_key = kwargs.get("session_key") if "session_key" in kwargs else (args[3] if len(args) > 3 else None)
         if (dup := self._running_duplicate(task, session_key)) is not None:
             from nanobot.household.delegate import ack
@@ -421,14 +427,20 @@ class HouseholdSubagentManager(SubagentManager):
         if media:
             task = (task + "\n\nThe person attached " + ("this file" if len(media) == 1 else "these files")
                     + " (read as needed):\n" + "\n".join(f"- {path}" for path in media))
-        if not complex and not rescue:
+        own = professions.runtime(self.household_loop, session_key, profile)
+        if own is not None:
+            professions.keep(session_key, professions.of(self.household_loop, session_key, profile))
+            task = professions.with_persona(self.household_loop, session_key, task)
+            harness = False  # pi has neither the house's tools nor this model's account
+        if own is None and not complex and not rescue:
             complex = await classify_complex(self.household_loop, task)  # noqa: A001
-        runtime = subagent_runtime(runtime, complex=complex, rescue=rescue, session_key=session_key)
+        runtime = own if own is not None else subagent_runtime(
+            runtime, complex=complex, rescue=rescue, session_key=session_key)
         # Local first is for the everyday share of the work, never for what
         # was judged complex: that goes to the powerful model it was given,
         # and a failed local run retried on the cheap cloud model would have
         # put it two steps away from it (2026-12-06 review).
-        if not rescue and not complex:
+        if own is None and not rescue and not complex:
             local = await local_subagent_runtime(self.household_loop, runtime)
             if local is not None:
                 # pi takes it (the harness the local model is for), straight to
@@ -436,13 +448,17 @@ class HouseholdSubagentManager(SubagentManager):
                 # sub-agent's cloud model (_household_run_admitted).
                 runtime = local
         token = _HARNESS_OK.set(harness and not third_party and not media)
+        # Its tools are not the chat turn's sign of life.
+        quiet = ACTIVITY.set(None)
         try:
             return await super().spawn(task, *args, runtime=runtime, **kwargs)
         finally:
+            ACTIVITY.reset(quiet)
             _HARNESS_OK.reset(token)
 
     async def run_inline(self, task: str, *args: Any, runtime: Any = None, **kwargs: Any) -> Any:
-        return await super().run_inline(task, *args, runtime=subagent_runtime(runtime), **kwargs)
+        own = professions.runtime(self.household_loop, kwargs.get("session_key"))
+        return await super().run_inline(task, *args, runtime=own or subagent_runtime(runtime), **kwargs)
 
     def _narrator(self, record: Any) -> Any:
         from nanobot.household.task_panel import Narrator
@@ -635,6 +651,7 @@ class HouseholdSubagentManager(SubagentManager):
         if raw is None:
             raw = self._raw_results = {}
         raw[task_id] = result or ""
+        task = task.split(professions.PERSONA_HEAD, 1)[0]  # the reader of the result has them
         while len(raw) > 64:  # results nobody summarised (a gone session, a crash)
             raw.pop(next(iter(raw)))
 

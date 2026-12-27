@@ -65,6 +65,7 @@ class _Subagents:
         media: list[str] | None = None,
         harness: bool = True,
         rescue: bool = False,
+        profile: str | None = None,
         **_ignored: Any,
     ) -> str:
         text = f"{context}\n\n---\n\n{task}" if context else task
@@ -74,7 +75,8 @@ class _Subagents:
             self._loop.provider, self._loop.model,
             context_window_tokens=self._loop.context_window_tokens,
         )
-        kwargs = ({"media": media, "complex": complex, "harness": harness, "rescue": rescue}
+        kwargs = ({"media": media, "complex": complex, "harness": harness, "rescue": rescue,
+                   "profile": profile}
                   if _household_manager(self._loop) else {})
         return await self._loop.subagents.spawn(
             text,
@@ -149,7 +151,13 @@ class LoopAdapter:
         if on_progress is not None:
             extra["on_progress"] = on_progress
             extra["hooks"] = [_UsageHook(on_progress, model)]
-        return await self._loop.process_direct(content=content, **kwargs, **extra)
+        from nanobot.household.professions import TURN_PROFILE
+
+        token = TURN_PROFILE.set(profile or "")
+        try:
+            return await self._loop.process_direct(content=content, **kwargs, **extra)
+        finally:
+            TURN_PROFILE.reset(token)
 
     async def _process_private(self, content: str, *, on_progress: Any = None, **kwargs: Any) -> Any:
         """A Private-space turn (household.private): its own session, kept

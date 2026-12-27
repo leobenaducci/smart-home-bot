@@ -54,7 +54,7 @@ const T0 = NOW - 30 * MIN;
 
 function runIn(dayMsgs, state) {
   const page = Object.assign({
-    TODAY, SESSION_GAP, SPACE: '',
+    TODAY, SESSION_GAP, SPACE: '', IS_PROJECT: false,
     curDay: TODAY, curSessionId: null, pinnedConv: false, dayView: false,
     freshChat: false, busy: false, allMsgs: [], viewEpoch: 0, lastMsgDay: null,
     messagesEl: { innerHTML: 'algo' },

@@ -21,8 +21,9 @@ import uuid
 import bcrypt
 from datetime import datetime, timedelta, date, timezone
 from functools import wraps
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo
+import designs
 import goals
 import requests
 import websocket
@@ -1593,6 +1594,10 @@ def _conversation_day(username, day, conv, space=None):
     if conv <= 0 or day != _tasks_today().isoformat():
         return day
     space = _valid_space(space)
+    if space in DESIGN_SPACES:
+        # A project keeps the day it started for good, and with it the
+        # assistant's session: picked up a week later, it is the same one.
+        return _design_day(username, space, conv) or day
     with _history_lock((username, yesterday, space)):
         mine = [m for m in load_user_history(username, yesterday, space) if m.get('conv') == conv]
     last = max((m.get('ts') or 0 for m in mine), default=0)
@@ -1826,6 +1831,12 @@ def _valid_space(space):
 # than a literal at each call site so that giving a second profession a
 # selector is one edit here.
 PROJECT_SPACES = ('programmer',)
+# Where each conversation is a project of its own, with a folder and a past
+# (designs.py). Nothing to choose: the conversation is the project.
+DESIGN_SPACES = ('architect', 'designer')
+# Where a conversation is one piece of work, which goes quiet for a night or a
+# week without becoming another.
+LASTING_SPACES = PROJECT_SPACES + DESIGN_SPACES
 
 
 def _valid_project(body, space):
@@ -1947,7 +1958,7 @@ def _persona_files(space, mode=None):
     """The files that make up a profession's instruction, in order.
 
     `<dir>.md` is what every mode shares; `<dir>.<mode>.md` is what one mode
-    adds. A profession with no modes is just the first file, which is what all
+    adds; `_show.md` is what every profession shares. A profession with no modes is just the first file, which is what all
     of them were before Profesor needed two.
     """
     base = CHAT_SPACES[space]['dir']
@@ -1955,6 +1966,9 @@ def _persona_files(space, mode=None):
     mode = _valid_mode(space, mode)
     if mode:
         paths.append(os.path.join(PERSONA_DIR, f'{base}.{mode}.md'))
+    if not CHAT_SPACES[space].get('local_only'):
+        # How anything made reaches the person's eyes, the same for every trade.
+        paths.append(os.path.join(PERSONA_DIR, '_show.md'))
     return paths
 
 
@@ -2788,6 +2802,8 @@ def append_user_history(username, msg, day=None, space=None):
                 return False
         msgs.append(msg)
         save_user_history(username, msgs, day, space)
+    if msg.get('role') == 'bot':
+        _design_changed(username, space, msg.get('conv'))
     return True
 
 
@@ -3147,14 +3163,14 @@ def _iter_sessions(msgs, space=None):
     used to carry separate copies of the rule and a rule kept in two places
     only stays consistent until someone changes one of them.
 
-    *space*: in the Programmer one conversation is one issue, and silence does
+    *space*: in LASTING_SPACES one conversation is one issue, and silence does
     not split a run that keeps its id -- an issue goes quiet for hours (a
     model's limit, a night) without becoming another. Splitting it there showed
     the rest as a second conversation under an invented id, whose running turn
     belonged to the real one and never appeared (fix request #10, 2026-09-30).
     The page's `splitConversations` says the same.
     """
-    same_issue_space = _valid_space(space) == OPENCODE_SPACE
+    same_issue_space = _valid_space(space) in LASTING_SPACES
     out = []
     cur = cur_msgs = cur_conv = None
     seen_starts = set()
@@ -3696,14 +3712,18 @@ def chat_sessions():
     username = session['user']
     space = _valid_space(request.args.get('space'))
     titles = _chat_titles(username)
+    mine = _design_projects(username, space)
     out = []
-    for day in _history_day_stems(username, space=space):
+    for day in _history_day_stems(username, limit=3650 if space in DESIGN_SPACES else 90, space=space):
         for s in _split_sessions(load_user_history(username, day, space), space):
             s['date'] = day
             s['id'] = f"{day}:{s['start']}"
             # Empty until the conversation is over and Alfred has named it; the
             # client falls back to the opening line meanwhile.
             s['title'] = titles.get(_title_key(day, s['start'], space), ('', 0))[0]
+            if s['start'] in mine:
+                p = mine[s['start']]
+                s['design'] = {'name': p['slug'], 'files': p['files'], 'versions': p['versions']}
             out.append(s)
     out.sort(key=lambda s: s['last'], reverse=True)
     return jsonify(sessions=out[:CHAT_SESSIONS_MAX], space=space or '')
@@ -5116,7 +5136,7 @@ def _render_chat(space=None):
                            space_title=(_space_label(space) if space else ''),
                            space_icon=meta.get('icon', ''),
                            space_look=_space_look_css(space),
-                           has_canvas=space in CANVAS_SPACES,
+                           canvas_auto=space in CANVAS_SPACES,
                            space_mode=mode or '',
                            space_mode_label=_space_mode_label(space, mode)
                            if mode else '',
@@ -5747,9 +5767,9 @@ SPACE_LOOKS = {
                     wall='#120C18', wall_fg='#E8DAE8', wall_dim='#A690AA', olive='#B59AC9', olive_2='#8D739F',
                     honey='#E0A458', honey_lt='#6B4A3A', clay='#EC7C88', line='#46354F'),
 }
-# The professions that make things to look at: the piece is shown beside the
-# conversation (static/chat-canvas.js).
-CANVAS_SPACES = ('designer', 'architect')
+# The professions that make things to look at: a new piece opens by itself beside
+# the conversation (static/chat-canvas.js). In any other chat, when touched.
+CANVAS_SPACES = DESIGN_SPACES
 
 
 @functools.lru_cache(maxsize=None)
@@ -6884,6 +6904,7 @@ DELEGATE_WAIT_S = 45
 # 300 s unless told otherwise, so the request says this too: a design cut there
 # at minute five was lost with nobody told (2026-12-23).
 DELEGATE_MAX_S = 1200
+PROFESSION_TURN_S = 1500                # a profession's own chat turn (_turn_attempt)
 # A commission a restart of the portal cut is run again, this many times in all.
 DELEGATE_ATTEMPTS = 2
 # Waiting its turn: one runs at a time per person, the rest queue.
@@ -7384,6 +7405,293 @@ def chat_api_delegate_status():
                         (username, now - 24 * 3600), limit=10)
     return jsonify(ok=True, now=datetime.fromtimestamp(now, TASKS_TZ).strftime('%H:%M'),
                    commissions=[_delegation_public(r, now) for r in rows])
+
+
+# ---------------------------------------------------------------------------
+# Projects of the professions that draw (designs.py)
+# ---------------------------------------------------------------------------
+# Loopback, like the goals board: the house's git server, or empty when it is
+# off, and then a project is its folder and has no past.
+GIT_SERVER_URL = os.environ.get('GIT_SERVER_URL', '').rstrip('/')
+DESIGNS_AGAIN_S = 10 * 60          # what could not be saved is tried again
+_design_wanted = set()             # (login, space, conv) with something to save
+_design_wake = threading.Event()
+_DOWNLOAD_LINK_RE = re.compile(r'\]\(\s*(?:<download:([^>]+)>|download:([^)\s]+))')
+
+
+def _design_day(username, space, conv):
+    """The day a project's conversation is filed under: the one it started,
+    which its name says. None when it is not there."""
+    try:
+        day = datetime.fromtimestamp(int(conv) / 1000, TASKS_TZ).date().isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+    with _history_lock((username, day, space)):
+        held = any(m.get('conv') == int(conv) for m in load_user_history(username, day, space))
+    return day if held else None
+
+
+def _design_msgs(username, space, conv):
+    day = _design_day(username, space, conv)
+    return [m for m in load_user_history(username, day, space) if m.get('conv') == int(conv)] if day else []
+
+
+def _design_asked(username, space, conv):
+    said = [_strip_turn_markers(m.get('text') or '').strip() for m in _design_msgs(username, space, conv)
+            if m.get('role') == 'user']
+    said = [x for x in said if x]
+    return (said[0], said[-1]) if said else ('', '')
+
+
+def _design_unc(username, path=''):
+    unc = _alfred_share_dir(username)[1]
+    if not unc or '..' in path.split('/'):
+        raise OSError('no folder on the share')
+    return '\\'.join([unc, *[p for p in path.split('/') if p]])
+
+
+def _design_listing(username, folder):
+    """Every file under a folder of theirs, with its size and date."""
+    out, todo = [], ['']
+    while todo and len(out) < designs.FILES_MAX * 2:
+        here = todo.pop()
+        try:
+            entries = list(smbclient.scandir(_design_unc(username, f'{folder}/{here}')))
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            if getattr(e, 'errno', None) == errno.ENOENT:
+                continue
+            raise
+        for e in entries:
+            path = f'{here}/{e.name}' if here else e.name
+            if e.is_dir():
+                if path.count('/') < 6:
+                    todo.append(path)
+            else:
+                st = e.stat()
+                out.append((path, st.st_size, st.st_mtime))
+    return out
+
+
+def _design_read(username, path):
+    with smbclient.open_file(_design_unc(username, path), mode='rb') as f:
+        return f.read()
+
+
+def _design_write(username, path, data):
+    unc = _design_unc(username, path)
+    smbclient.makedirs(unc.rsplit('\\', 1)[0], exist_ok=True)
+    part = fr"{unc.rsplit(chr(92), 1)[0]}\.restore-{secrets.token_hex(6)}.part"
+    with smbclient.open_file(part, mode='wb') as f:
+        f.write(data)
+    smbclient.replace(part, unc)
+
+
+def _design_linked(username, space, conv, known=()):
+    """The files the last answers link to, in this person's own alfred/ folder,
+    and those *known* from before: whichever are still there."""
+    root = _alfred_share_dir(username)[0]
+    if not root:
+        return []
+    paths = [f'{root}/{k}' for k in known]
+    for m in [m for m in _design_msgs(username, space, conv) if m.get('role') == 'bot'][-30:]:
+        for a, b in _DOWNLOAD_LINK_RE.findall(m.get('text') or ''):
+            rel = _norm_rel(unquote(a or b))
+            if rel and rel.startswith(root + '/') and rel not in paths:
+                paths.append(rel)
+    out = []
+    for rel in paths:
+        try:
+            st = smbclient.stat(_design_unc(username, rel[len(root) + 1:]))
+        except OSError as e:
+            if getattr(e, 'errno', None) != errno.ENOENT:
+                raise                   # the share is away: nothing is known to be gone
+            continue
+        out.append((rel[len(root) + 1:], st.st_size, st.st_mtime))
+    return out
+
+
+DESIGNS = designs.Designs(
+    os.path.join('backup_data', 'designs.db'),
+    designs.Hooks(_design_listing, _design_read, _design_write, _design_asked, _design_linked),
+    designs.Git(GIT_SERVER_URL, os.environ.get('GIT_SERVER_PASSWORD', '')) if GIT_SERVER_URL else None)
+
+
+def _design_ensure(username, space, conv, asked=''):
+    """The conversation's project, or None: without the file share there is
+    nowhere to keep one, and the chat goes on as any other."""
+    if space not in DESIGN_SPACES or not conv or not _alfred_share_dir(username)[0]:
+        return None
+    try:
+        return DESIGNS.ensure(username, space, conv, asked)
+    except Exception as e:                                  # noqa: BLE001 -- the share, or the database, for now
+        app.logger.warning('designs: no project for %s/%s: %s', username, conv, e)
+        return None
+
+
+def _design_projects(username, space):
+    """{conversation: its project} of one chat. A list that cannot be read must
+    not take the conversations with it."""
+    if space not in DESIGN_SPACES:
+        return {}
+    try:
+        return {p['conv']: p for p in DESIGNS.list(username, space)}
+    except sqlite3.Error as e:
+        app.logger.warning('designs: %s', e)
+        return {}
+
+
+def _design_block(username, space, conv, asked=''):
+    p = _design_ensure(username, space, conv, asked)
+    return DESIGNS.told(p, _alfred_share_dir(username)[0]) if p else ''
+
+
+def _design_changed(username, space, conv):
+    """An answer was filed there: what it left in the folder is saved soon."""
+    if space in DESIGN_SPACES and conv:
+        _design_wanted.add((username, space, int(conv)))
+        _design_wake.set()
+
+
+def _designs_save_wanted():
+    for key in list(_design_wanted):
+        _design_wanted.discard(key)
+        try:
+            p = _design_ensure(*key)
+            if p and DESIGNS.save(p):
+                app.logger.info('designs: %s has a new version', p['slug'])
+        except Exception as e:                              # noqa: BLE001 -- the share or the git server is away
+            _design_wanted.add(key)
+            app.logger.warning('designs: %s/%s is not saved yet: %s', key[0], key[2], e)
+
+
+def _designs_adopt():
+    """The conversations there already were become projects too."""
+    for u in load_users():
+        for space in DESIGN_SPACES:
+            for day in _history_day_stems(u['username'], space=space):
+                for s in _split_sessions(load_user_history(u['username'], day, space), space):
+                    if _design_day(u['username'], space, s['start']) == day:
+                        _design_changed(u['username'], space, s['start'])
+
+
+def start_designs():
+    DESIGNS.init_db()
+
+    def loop():
+        time.sleep(20)
+        try:
+            _designs_adopt()
+        except Exception:                                   # noqa: BLE001
+            app.logger.exception('designs: could not look at the earlier conversations')
+        while True:
+            _design_wake.wait(DESIGNS_AGAIN_S)
+            _design_wake.clear()
+            time.sleep(1)               # the page files its copy of the answer too
+            _designs_save_wanted()
+    threading.Thread(target=loop, daemon=True, name='designs').start()
+
+
+def _design_of_request(src):
+    space = _valid_space(src.get('space'))
+    return DESIGNS.of(session['user'], space, src.get('conv')) if space in DESIGN_SPACES else None
+
+
+def _design_file_url(username, source):
+    return f"/chat/download/{quote(_alfred_share_dir(username)[0] + '/' + source)}"
+
+
+@app.route('/chat/project')
+@api_login_required
+def chat_design():
+    """The project of a conversation: its files, newest first, each with how
+    many versions of the project there are to go back to."""
+    p = _design_of_request(request.args)
+    if not p:
+        return jsonify(project=None)
+    late = False
+    try:
+        DESIGNS.save(p)                 # what somebody changed in the folder by hand
+    except Exception as e:                                  # noqa: BLE001 -- what is known is still shown
+        late = True
+        app.logger.warning('designs: %s is not saved yet: %s', p['slug'], e)
+    p = DESIGNS.of(p['username'], p['space'], p['conv'])
+    try:
+        files = [{'path': f['path'], 'size': f['size'], 'when': int(f['mtime'] * 1000),
+                  'url': _design_file_url(p['username'], f['source'])} for f in DESIGNS.files(p)]
+    except Exception as e:                                  # noqa: BLE001
+        return jsonify(error=_share_down(e)), 502
+    return jsonify(project={'name': p['slug'], 'versions': p['versions'], 'kept': DESIGNS.git is not None, 'late': late,
+                            'folder': f"{_alfred_share_dir(p['username'])[0]}/{DESIGNS.folder(p)}"}, files=files)
+
+
+def _design_path(p, url):
+    """Which file of the project a `download:` address is."""
+    rel = _norm_rel(unquote(str(url or '').split('/chat/download/', 1)[-1].split('?', 1)[0])) or ''
+    root = _alfred_share_dir(p['username'])[0] + '/'
+    return DESIGNS.path_of(p, rel[len(root):]) if rel.startswith(root) else None
+
+
+@app.route('/chat/project/versions')
+@api_login_required
+def chat_design_versions():
+    p = _design_of_request(request.args)
+    path = _design_path(p, request.args.get('file')) if p else None
+    if not path:
+        return jsonify(versions=[])
+    try:
+        found = DESIGNS.versions(p, path)
+    except designs.DesignError as e:
+        app.logger.warning('designs: %s', e)
+        return jsonify(error=t('chat.canvas.versions_down')), 502
+    base = f"/chat/project/file/{p['space']}/{p['conv']}"
+    return jsonify(versions=[{**v, 'url': f"{base}/{v['rev']}/{quote(path)}"} for v in found])
+
+
+@app.route('/chat/project/file/<space>/<int:conv>/<rev>/<path:path>')
+@login_required
+def chat_design_file(space, conv, rev, path):
+    """A file as it was in one version."""
+    p = _design_of_request({'space': space, 'conv': conv})
+    try:
+        data = DESIGNS.file(p, path, rev) if p else None
+    except designs.DesignError as e:
+        app.logger.warning('designs: %s', e)
+        return t('chat.canvas.versions_down'), 502
+    if data is None:
+        return t('err.file_gone'), 404
+    mime = mimetypes.guess_type(path)[0] or 'application/octet-stream'
+    resp = send_file(io.BytesIO(data), mimetype=mime, download_name=path.split('/')[-1],
+                     as_attachment=request.args.get('dl') in ('1', 'true') or mime not in _INLINE_MIMES)
+    resp.headers['Content-Security-Policy'] = _DOWNLOAD_CSP
+    resp.headers['Cache-Control'] = 'private, max-age=86400'     # a version never changes
+    return resp
+
+
+@app.route('/chat/project/pdf/<space>/<int:conv>/<rev>/<path:path>')
+@login_required
+def chat_design_pdf(space, conv, rev, path):
+    return _pdf_page(path, lambda: chat_design_file(space, conv, rev, path))
+
+
+@app.route('/chat/project/restore', methods=['POST'])
+@api_login_required
+def chat_design_restore():
+    """{space, conv, file, rev}: that version is the file again."""
+    body = request.get_json(silent=True) or {}
+    p = _design_of_request(body)
+    path = _design_path(p, body.get('file')) if p else None
+    if not path:
+        return jsonify(error=t('err.file_gone')), 404
+    try:
+        DESIGNS.restore(p, path, body.get('rev'), t('chat.canvas.restored', file=path.split('/')[-1]))
+    except designs.DesignError as e:
+        app.logger.warning('designs: %s', e)
+        return jsonify(error=t('chat.canvas.versions_down')), 502
+    except Exception as e:                                  # noqa: BLE001 -- the share
+        return jsonify(error=_share_down(e)), 502
+    return jsonify(ok=True)
 
 
 # ---------------------------------------------------------------------------
@@ -8338,7 +8646,7 @@ def _compose_turn_content(username, content, images, docs, space, seed=None,
     # The project goes with the space's own rules rather than above the
     # question: it says *what about*, and the two are read together.
     space_block = '\n\n'.join(filter(
-        None, [space_block, _project_block(project, username), _ask_block(),
+        None, [space_block, _project_block(project, username), _design_block(username, space, conv, content), _ask_block(),
                # Last on purpose; see _OFFERS_BLOCK.
                _offers_block(space, username)]))
     if space_block:
@@ -12615,6 +12923,10 @@ def _turn_attempt(turn, api, nanobot_id, msg_content, powerful, profile):
                 # *which* model that is (config `modelPowerful`); this only says
                 # the turn is worth it, and is ignored where nothing is set.
                 'powerful': powerful,
+                # A profession works in front of the person for as long as it
+                # takes: at the five minutes of an ordinary turn a drawing was
+                # cut and begun again in the background (2026-12-27).
+                **({'max_seconds': PROFESSION_TURN_S} if profile and profile not in PRIVATE_SPACES else {}),
                 # The profession's *name*, not a model. nanobot maps it to one
                 # (`modelProfiles`), so which model a profession runs on is one
                 # config file over there — not a HomeCore deploy. One persona,
@@ -13687,6 +13999,63 @@ def chat_download(filepath):
         return resp
     except Exception as e:
         return _share_down(e), 500
+
+
+PDF_PAGE_MAX_BYTES = 60 * 1024 * 1024
+PDF_PAGE_SIDE = 2400                    # pixels on the long side: a plan is read up close
+
+
+@app.route('/chat/pdf-page/<path:filepath>')
+@login_required
+def chat_pdf_page(filepath):
+    """One page of a PDF Alfred linked to, as a picture for the canvas: the
+    app's web view has no PDF reader. The same door as `chat_download`, so it
+    opens exactly what that would."""
+    return _pdf_page(filepath, lambda: chat_download(filepath))
+
+
+def _pdf_page(filepath, fetch):
+    if not filepath.lower().endswith('.pdf'):
+        return t('err.file_gone'), 404
+    try:
+        page = max(1, int(request.args.get('page', 1)))
+    except ValueError:
+        page = 1
+    got = fetch()
+    if not isinstance(got, Response):
+        return got                      # (what went wrong, its status)
+    if got.status_code != 200:
+        return got
+    data = bytearray()
+    try:
+        got.direct_passthrough = False
+        for chunk in got.iter_encoded():
+            data += chunk
+            if len(data) > PDF_PAGE_MAX_BYTES:
+                return t('err.file_unread'), 413
+    except Exception as e:                                 # noqa: BLE001 -- the share, mid-read
+        return _share_down(e), 500
+    finally:
+        got.close()
+    try:
+        import pypdfium2 as pdfium
+        with _PDFIUM:
+            pdf = pdfium.PdfDocument(bytes(data))
+            try:
+                total = len(pdf)
+                if page > total:
+                    return t('err.file_gone'), 404
+                sheet = pdf[page - 1]
+                img = sheet.render(scale=min(4.0, PDF_PAGE_SIDE / max(*sheet.get_size(), 1))).to_pil().convert('RGB')
+            finally:
+                pdf.close()
+    except Exception as e:                                 # noqa: BLE001 -- a PDF can fail in many ways
+        app.logger.warning('canvas: could not draw a PDF page: %s', e)
+        return t('err.file_unread'), 422
+    buf = io.BytesIO()
+    img.save(buf, 'PNG')
+    return Response(buf.getvalue(), mimetype='image/png',
+                    headers={'X-Pages': str(total), 'Cache-Control': 'private, no-store'})
 
 
 # ---------------------------------------------------------------------------
@@ -19796,6 +20165,9 @@ LOGIN_KEYED_TABLES = (
     ('goals.db', 'goal_bots', 'username'),
     ('goals.db', 'goals', 'username'),
     ('goals.db', 'goal_work', 'username'),
+    # Projects of the professions that draw.
+    ('designs.db', 'design_projects', 'username'),
+    ('designs.db', 'design_files', 'username'),
     # The phone's calendars: whose phone sent them.
     ('calendar.db', 'cal_events', 'username'),
     ('calendar.db', 'cal_sync', 'username'),
@@ -32881,7 +33253,15 @@ def _studio_writer(messages, max_tokens=6000, timeout=STUDIO_PLAN_TIMEOUT_S, jso
         return ''
 
 
+_PDFIUM = threading.Lock()              # the library is one per process and not thread-safe
+
+
 def _pdf_page_pictures(data, limit):
+    with _PDFIUM:
+        return _pdf_page_pictures_locked(data, limit)
+
+
+def _pdf_page_pictures_locked(data, limit):
     """Each page as a PNG, or None when there are more than *limit* pages
     (a long handout reads well enough from its text) or it cannot be drawn."""
     try:
@@ -34730,6 +35110,7 @@ if __name__ == '__main__':
     init_bgtask_db()
     init_delegations_db()
     start_goals()
+    start_designs()
     start_delegate_recovery()
     init_improve_db()
     init_persona_db()

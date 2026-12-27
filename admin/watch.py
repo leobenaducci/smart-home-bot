@@ -69,8 +69,8 @@ FOLLOWS = {"alfred-mcp": "nanobot"}
 VOICE = ("home-voice", "faster-whisper", "audio-cpp")
 # Services whose absence the catalogue can put in the family's words
 # (`admin.health.family.<name>`); any other is "whatever uses it".
-FAMILY = ("alfred-mcp", "audio-cpp", "cloud-proxy", "crawl4ai", "faster-whisper", "home-cameras", "home-core",
-          "home-devices", "home-paperless", "home-search", "home-studio", "home-voice", "homeassistant",
+FAMILY = ("alfred-mcp", "audio-cpp", "cloud-proxy", "crawl4ai", "faster-whisper", "git-server",
+          "home-cameras", "home-core", "home-devices", "home-paperless", "home-search", "home-studio", "home-voice", "homeassistant",
           "local-proxy", "mqtt", "n8n", "nanobot", "nanobot-house", "nodered", "ntfy", "tracker")
 
 

@@ -65,6 +65,7 @@ Nothing is saved if one of them is refused.
 | `scale` | 50, 75, 100…; without it, the largest that fits |
 | `model` | `true` also gives the 3D model: `.obj` (turns on the drawing board) and `.step` (for CAD programs and Claude's 3D Builds) |
 | `version` | an older version |
+| `folder` | where it is kept: the project's folder when the conversation is a project, in every call; without it, `alfred/plans` |
 | `list` | `{"list": true}`: the plans there are |
 
 `{"open": "Casa", "sheet": "A3", "model": true}` draws the same version again.

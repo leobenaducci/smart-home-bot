@@ -434,8 +434,8 @@ def test_a_rescue_on_any_powerful_arm_gets_the_powerful_budget():
 
     arm = lambda m: SimpleNamespace(model=m, provider=None)  # noqa: E731
     cfg = SimpleNamespace(agents=SimpleNamespace(defaults=SimpleNamespace(
-        subagent_model_powerful=None, model_powerful="sonnet",
-        model_rotation={"powerful": [arm("sonnet"), arm("sol")]},
+        subagent_model_powerful=None, model_powerful="sonnet", model="haiku", subagent_model=None,
+        model_profiles={}, model_rotation={"powerful": [arm("sonnet"), arm("sol")]},
         routing=SimpleNamespace(complex_iterations=60, everyday_iterations=20, mode="active",
                                 max_escalations_per_turn=1, escalate_on=["error"]))))
     assert S.iteration_budget("sol", cfg) == 60 and S.iteration_budget("haiku", cfg) == 20

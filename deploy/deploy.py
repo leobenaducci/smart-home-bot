@@ -3229,6 +3229,11 @@ def derive(cfg: dict, secrets: dict) -> dict:
                         if ((cfg.get("services") or {}).get("tracker") or {}).get("enabled") else ""),
         "tracker_secret": (derive_service_token(secrets["PROXY_SHARED_SECRET"], "tracker")
                            if secrets.get("PROXY_SHARED_SECRET") else ""),
+        # The git server, the same way: loopback, one account, the portal's.
+        "git_server_url": (f"http://127.0.0.1:{cfg['services']['git-server'].get('port', 21037)}"
+                           if ((cfg.get("services") or {}).get("git-server") or {}).get("enabled") else ""),
+        "git_server_password": (derive_service_token(secrets["PROXY_SHARED_SECRET"], "git-server")
+                                if secrets.get("PROXY_SHARED_SECRET") else ""),
         # Pages the household's plugins ask the portal to carry (`mounts:`):
         # in full for the portal, which forwards to them; without where they
         # answer for the proxies, which only route the prefix and gate it.
@@ -6677,6 +6682,8 @@ NEW_SERVICES = {
     "crawl4ai": {"enabled": True, "host": "compute", "port": 11235},
     # Off: a board nobody asked for. The assistants' wiring reads the block.
     "tracker": {"enabled": False, "host": "hub", "port": 21036},
+    # Off, like the board: a project is its folder until somebody wants a past.
+    "git-server": {"enabled": False, "host": "hub", "port": 21037},
 }
 
 

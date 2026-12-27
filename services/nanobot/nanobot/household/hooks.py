@@ -20,6 +20,7 @@ from nanobot.agent.hook import (
     ModelResponseAction,
 )
 from nanobot.household import nudges, text_calls
+from nanobot.household.activity import ACTIVITY
 from nanobot.household.runtime import RUNTIME
 from nanobot.household.skill_translation import maybe_translate_skill_calls
 from nanobot.session.history_visibility import HIDDEN_HISTORY_META
@@ -272,12 +273,16 @@ class ToolTimingHook(AgentHook):
         import time
 
         self._started[tool_call.id] = time.perf_counter()
+        if (activity := ACTIVITY.get()) is not None:
+            activity.tool_started(tool_call.id)
 
     def _record(self, tool_call: Any, status: str, detail: str = "", result: Any = None) -> None:
         import time
 
         from nanobot.household.profiling import PROFILER
 
+        if (activity := ACTIVITY.get()) is not None:
+            activity.tool_ended(tool_call.id)
         started = self._started.pop(tool_call.id, None)
         if started is None:
             return
