@@ -180,6 +180,9 @@ check("the heading of the conversation on screen opens by itself",
       and "groups[slug].some(function(s) { return s.id === curSessionId; })" in src)
 check("the space-wide + New is hidden where conversations have projects",
       '<button id="new-chat-btn"{% if has_projects %} hidden{% endif %}>' in src)
+groups = src[src.index("function paintProjectGroups"):]
+check("the project last talked about comes first, the untouched ones after",
+      0 < groups.index("if (s.project) group(s.project).push(s);") < groups.index("projectList.forEach(function(p) { group(p.slug); });"))
 check("a conversation with no project cannot be started",
       "if (needsProject() && (" in src)
 check("nothing remembers a project for the next conversation",
