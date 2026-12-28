@@ -897,8 +897,12 @@ def _sent_conn():
 def _sent_once(view, args, kwargs):
     """*view*'s answer, or the one it gave the first time this id was sent."""
     cid = request.headers.get('X-Client-Id') or ''
-    if request.method == 'GET' or not _CLIENT_ID_RE.fullmatch(cid):
+    if request.method == 'GET' or not _CLIENT_ID_RE.fullmatch(cid) or g.get('sent_once'):
+        # The last: a view that hands over to another one. The same request is
+        # not a repeat of itself -- every reminder button was refused that way
+        # until 2026-12-28 ("still being done", 425).
         return view(*args, **kwargs)
+    g.sent_once = True
     me = session['user']
     if (request.headers.get('X-Client-User') or me) != me:
         # Written by whoever was signed in before, on a page still open. It is
