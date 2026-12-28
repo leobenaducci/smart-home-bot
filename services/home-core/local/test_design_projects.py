@@ -136,6 +136,8 @@ say("user", "Un brazo con servos", long_ago)
 say("bot", "Empecemos", long_ago + 60_000)
 check("picked up nine days later it is the same conversation, and the same session",
       A._conversation_day(ME, today, long_ago, SPACE) == day0, A._conversation_day(ME, today, long_ago, SPACE))
+check("  whatever day the page believes it is",
+      A._conversation_day(ME, "2026-07-01", long_ago, SPACE) == day0, A._conversation_day(ME, "2026-07-01", long_ago, SPACE))
 check("  the ordinary chat's rule is untouched", A._conversation_day(ME, today, long_ago, None) == today)
 check("  and one that is not there makes nothing up", A._conversation_day(ME, today, long_ago - 5, SPACE) == today)
 now = int(time.time() * 1000)
@@ -211,6 +213,9 @@ A.FILES_FOLDERS.pop(OTHER)
 check("no folder of their own: the chat goes on as any other", "alfred/projects" not in A._compose_turn_content(OTHER, "Hola", [], [], SPACE, conv=now))
 page = me.get("/chat/architect").get_data(as_text=True)
 check("the page has the list and the versions", 'data-cv="versions"' in page and 'id="proj-recent"' in page and "IS_PROJECT = true" in page)
+check("  and midnight does not end one: a day's link, a new load and a page left open all go on with it",
+      "if (LASTS && !dayView && allMsgs.length" in page and "if (last) return openSessionEntry(last);" in page
+      and "if (LASTS && !openConv)" in page)
 page = me.get("/chat/teacher").get_data(as_text=True)
 check("  and a chat that draws nothing does not", 'data-cv="versions"' not in page and 'id="proj-recent"' not in page and "IS_PROJECT = false" in page)
 
