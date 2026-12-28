@@ -1670,6 +1670,7 @@ CHAT_SPACES = {
         'dir': 'designer', 'scope': 'dsg', 'url': 'designer',
         'title': 'Designer', 'icon': '🎨',
         'hint': 'Web pages, graphics, presentations and pieces for printing',
+        'talks_first': True,        # _TALK_BLOCK
     },
     'doctor': {
         'dir': 'doctor', 'scope': 'sal', 'url': 'doctor',
@@ -1689,6 +1690,7 @@ CHAT_SPACES = {
         'dir': 'architect', 'scope': 'arq', 'url': 'architect',
         'title': 'Architect', 'icon': '📐',
         'hint': 'House plans, renovations, materials and measurements, drawn to scale',
+        'talks_first': True,        # _TALK_BLOCK
     },
     # Fix request #10, docs/private-space.md. `local_only`: nothing of it
     # leaves the house. It is kept like any chat -- history here, a session
@@ -2355,7 +2357,27 @@ def _codes(username):
     return bool(user) and _member_of(user) in PROGRAMMER_CODERS
 
 
+# A profession that talks a design over and makes it only when told to
+# (household decision, 2026-12-27: "it tries to one-shot the project on every
+# message"). Last, like the block above and for the same reason: rule 5 of the
+# ask rules says to start on an assumption.
+_TALK_BLOCK = (
+    '[Talk first, design when told]\n'
+    'This replaces ask rules 1 and 5 here. Until the person has said to start '
+    'designing, a message is part of a conversation: answer it in a few lines '
+    'with your opinion and your proposals, and make nothing. End with one '
+    '`:::ask`: the question that decides most, with your proposals as the '
+    'options, and **once there is enough to start, one option that starts it**:\n'
+    '```\n:::ask\nq: Where would you put it?\n- By the bins\n- On the terrace\n'
+    '- Start the design\n:::\n```\n'
+    'Only that option, or their own words asking for the drawing or the piece, '
+    'starts it. Once something is made, a change they ask for is made without asking.'
+)
+
+
 def _offers_block(space, username=None):
+    if (CHAT_SPACES.get(space) or {}).get('talks_first'):
+        return _TALK_BLOCK
     if space not in PROJECT_SPACES:
         return ''
     return _CODER_BLOCK if space == OPENCODE_SPACE and _codes(username) else _OFFERS_BLOCK

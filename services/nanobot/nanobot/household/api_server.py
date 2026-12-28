@@ -1036,8 +1036,14 @@ async def handle_chat_completions(request: web.Request) -> web.Response:
         _first_token_budget = (
             _FIRST_TOKEN_BUDGET_POWERFUL_S if powerful else _FIRST_TOKEN_BUDGET_S
         )
-        _FIRST_TOKEN_TIMEOUT_S = None if no_escalate else _first_token_budget
-        _IDLE_AFTER_START_S = None if no_escalate else _IDLE_AFTER_START_BUDGET_S
+        # A profession's turn is never moved to the background for being quiet:
+        # the person is talking with it, and it was started again there from
+        # nothing, twice in one conversation, while the model was thinking or
+        # the message was waiting for the one before (2026-12-27). The
+        # provider's own limit on a stream that stops, and the turn's, still end it.
+        _stays = no_escalate or bool(profile)
+        _FIRST_TOKEN_TIMEOUT_S = None if _stays else _first_token_budget
+        _IDLE_AFTER_START_S = None if _stays else _IDLE_AFTER_START_BUDGET_S
 
         task = asyncio.create_task(_run())
         # Findable by `/v1/stop` for as long as it runs. Only the streaming
