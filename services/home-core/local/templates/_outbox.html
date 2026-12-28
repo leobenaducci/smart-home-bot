@@ -152,7 +152,7 @@
   // retry goes on from there.
   async function prepare(it) {
     async function up(path, file, name, ms) {
-      var fd = new FormData(); fd.append('file', file, name);
+      var fd = new FormData(); fd.append('file', file, name); fd.append('space', it.space || '');
       var r = await post(path, fd, null, ms || 60000, file.size), d = {};
       try { d = await r.json(); } catch (e) {}
       // These two are not signed: asking twice does no harm. Their answer is

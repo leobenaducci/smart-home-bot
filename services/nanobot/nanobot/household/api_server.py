@@ -408,8 +408,8 @@ async def handle_session_fork(request: web.Request) -> web.Response:
     cuts before it ("ask this again"); an assistant anchor cuts after it
     ("carry on from here"); the cut is pulled back to a boundary so no tool
     call is left without its result. Refuses a target that already has
-    messages. The copy goes through upstream's SQLite owner
-    (``household/session_fork.py``).
+    messages. ``whole: true`` copies all of it and needs no anchor. The copy
+    goes through upstream's SQLite owner (``household/session_fork.py``).
     """
     if denied := _api_auth_error(request):
         return denied
@@ -420,7 +420,8 @@ async def handle_session_fork(request: web.Request) -> web.Response:
     channel = body.get("channel") or "websocket"
     anchor = str(body.get("anchor_text") or "").strip()
     role = "assistant" if str(body.get("anchor_role") or "user") == "assistant" else "user"
-    if not (body.get("source_chat_id") and body.get("target_chat_id") and anchor):
+    whole = body.get("whole") is True
+    if not (body.get("source_chat_id") and body.get("target_chat_id") and (anchor or whole)):
         return _error_json(400, "source_chat_id, target_chat_id and anchor_text are required")
     source_key = _session_key_for(channel, body.get("source_chat_id") or "", None)
     target_key = _session_key_for(channel, body.get("target_chat_id") or "", None)
@@ -429,7 +430,7 @@ async def handle_session_fork(request: web.Request) -> web.Response:
     agent_loop = request.app["agent_loop"]
     loop = getattr(agent_loop, "_loop", agent_loop)
     try:
-        result = await fork_session(loop.sessions, source_key, target_key, anchor, role, _message_text)
+        result = await fork_session(loop.sessions, source_key, target_key, anchor, role, _message_text, whole)
     except ForkError as exc:
         return _error_json(exc.status, str(exc))
     return web.json_response(result)

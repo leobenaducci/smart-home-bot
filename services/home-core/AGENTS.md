@@ -1377,6 +1377,8 @@ the vision model, a different pipeline for a different reason.
   swept after `DOC_TTL_S` (a week). This is a *chat attachment*: files the family
   wants to keep, browse or share belong in `/files`. `/chat/send` takes ids, not
   text, and skips ids that have expired rather than failing the message.
+  One attached in Private is marked, loads in no other chat, and is deleted once
+  answered (docs/private-space.md).
 - The Android file picker previously hardcoded `image/*` and ignored the page's
   `accept=""` — so documents are unselectable on the phone until the APK
   carrying `MainActivity.fileChooserMimeTypes` ships. The browser works as soon

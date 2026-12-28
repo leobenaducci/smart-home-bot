@@ -1318,6 +1318,7 @@
   <link rel="stylesheet" href="/static/canvas.css?v={{ build }}">
   {% if space_look %}<link rel="stylesheet" href="/static/vendor/fonts/spaces.css">
   <link rel="stylesheet" href="/static/spaces.css?v={{ build }}">
+  {% if manages %}<link rel="stylesheet" href="/static/project-menu.css?v={{ build }}">{% endif %}
   <style>{{ space_look|safe }}</style>{% endif %}
   <script>
     /* Pick up a theme Alfred set while this page was open. See /theme/version. */
@@ -1396,6 +1397,7 @@
          what the answers look like, and someone reading the reply should be
          able to tell which Profesor produced it without opening anything. #}
       <h1>{% if space %}<span class="space-name">{{ space_icon }} {{ space_title }}<span id="space-mode"{% if not space_mode_label %} hidden{% endif %}> · {{ space_mode_label }}</span></span>{% else %}🤵 Alfred{% endif %} <span class="build-tag" style="font-size:.7rem;font-weight:400;color:var(--ink-soft);font-family:monospace;">{{ build }}</span><button id="app-update-btn" title="{{ t('chat.app_update_hint') }}">⬆ {{ t('chat.app_update') }}</button>{% if space %}<button id="persona-btn" title="{{ t('chat.persona.open', space=space_title) }}" aria-label="{{ t('chat.persona.open', space=space_title) }}">⚙</button>{% endif %}</h1>
+      {% if manages %}<button id="proj-more" class="pm-more" type="button" title="{{ t('chat.proj.menu') }}" aria-label="{{ t('chat.proj.menu') }}" aria-haspopup="menu" hidden>⋯</button>{% endif %}
       {# Wrapped so a phone can move the three of them to a row of their own.
          `display: contents` on wide screens, so this changes nothing there --
          they stay direct children of the header's flex row exactly as before. #}
@@ -1707,7 +1709,7 @@
       <!-- Documents are read server-side (/chat/upload-doc) and reach Alfred as
            text; images take the separate vision path. The old .doc/.xls binary
            formats are deliberately absent — see _extract_document_text. -->
-      <input type="file" id="file-input" accept="{% if space == 'private' %}image/*{% else %}image/*,.pdf,.docx,.xlsx,.txt,.md,.csv{% endif %}" multiple hidden>
+      <input type="file" id="file-input" accept="image/*,.pdf,.docx,.xlsx,.txt,.md,.csv" multiple hidden>
 
       <button class="tool-btn" id="camera-btn" title="{{ t('chat.camera') }}" aria-label="{{ t('chat.camera') }}">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>
@@ -2010,6 +2012,40 @@
 
 {% include '_say_error.html' %}
 {% include '_outbox.html' %}
+{% if manages %}<script>
+  window.PROJECT_T = {
+    menu: {{ t('chat.proj.menu')|tojson }},
+    rename: {{ t('chat.proj.rename')|tojson }},
+    fork: {{ t('chat.proj.fork')|tojson }},
+    fork_hint: {{ t('chat.proj.fork_hint')|tojson }},
+    fork_hint_code: {{ t('chat.proj.fork_hint_code')|tojson }},
+    delete: {{ t('chat.proj.delete')|tojson }},
+    name: {{ t('chat.proj.name')|tojson }},
+    save: {{ t('chat.proj.save')|tojson }},
+    copying: {{ t('chat.proj.copying')|tojson }},
+    copied: {{ t('chat.proj.copied')|tojson }},
+    delete_q: {{ t('chat.proj.delete_q')|tojson }},
+    delete_chat: {{ t('chat.proj.delete_chat')|tojson }},
+    delete_files: {{ t('chat.proj.delete_files')|tojson }},
+    delete_file: {{ t('chat.proj.delete_file')|tojson }},
+    delete_code: {{ t('chat.proj.delete_code')|tojson }},
+    delete_keep: {{ t('chat.proj.delete_keep')|tojson }},
+    deleted: {{ t('chat.proj.deleted')|tojson }},
+    undo: {{ t('chat.proj.undo')|tojson }},
+    bin: {{ t('chat.proj.bin')|tojson }},
+    left: {{ t('chat.proj.left')|tojson }},
+    left_one: {{ t('chat.proj.left_one')|tojson }},
+    restore: {{ t('chat.proj.restore')|tojson }},
+    restored: {{ t('chat.proj.restored')|tojson }},
+    unlist: {{ t('chat.proj.unlist')|tojson }},
+    unlist_q: {{ t('chat.proj.unlist_q')|tojson }},
+    unlist_text: {{ t('chat.proj.unlist_text')|tojson }},
+    failed: {{ t('chat.proj.failed')|tojson }},
+    away: {{ t('chat.proj.away')|tojson }},
+    cancel: {{ t('common.cancel')|tojson }}, code: {{ has_projects|tojson }}
+  };
+</script>
+<script src="/static/project-menu.js?v={{ build }}"></script>{% endif %}
 <script>
 (function () {
   var CSRF_TOKEN = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
@@ -2737,9 +2773,11 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     // Kept for the ‹ 1/2 › switcher, which needs every conversation's parent
     // and not just the list of titles this draws.
     lastSessions = sessions;
+    if (Projects) Projects.showing(sessions.filter(function(s) { return s.id === curSessionId; })[0]);
     paintBranchSwitch();
     paintRecent(sessions);
     sessionList.innerHTML = '';
+    if (Projects) Projects.deleted(sessionList);    // at the end, when it has asked
     if (HAS_PROJECTS) { paintProjectGroups(sessions); return; }
     if (!sessions.length) {
       sessionList.innerHTML = '<div style="padding:14px;font-size:.75rem;color:var(--wall-dim);">' + {{ t('chat.no_history')|tojson }} + '</div>';
@@ -2772,6 +2810,19 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     });
   }
 
+  /* Rename, fork and delete: every space with projects has them
+     (static/project-menu.js). */
+  var Projects = window.ProjectMenu ? window.ProjectMenu({
+    space: SPACE, csrf: CSRF_TOKEN, ask: askConfirm, group: foldableGroup, touch: closeSidebarMobile,
+    name: function(s) { return s.title || titleFromText(s.first_user); },
+    refresh: function() { return HAS_PROJECTS ? loadProjects().then(renderSidebar) : renderSidebar(); },
+    open: function(date, conv) { return openSessionEntry({ date: date, start: conv, id: date + ':' + conv }); },
+    gone: function(s) {                       // the one on screen was deleted
+      if (s.start !== convStart()) return renderSidebar();
+      startNewChat(HAS_PROJECTS ? s.project : null);
+    }
+  }) : null;
+
   function sessionItem(s) {
     var item = document.createElement('div'); item.className = 'sess-item';
     if (s.id === curSessionId) item.classList.add('active');
@@ -2784,6 +2835,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     prev.textContent = s.design && s.design.files ? designMeta(s.design) : s.preview || '—';
     item.appendChild(titleEl); item.appendChild(dateEl); item.appendChild(prev);
     item.addEventListener('click', function() { openSessionEntry(s); });
+    if (Projects) item.appendChild(Projects.button(s));
     if (PRIVATE) {
       var del = document.createElement('button'); del.type = 'button'; del.className = 'sess-delete';
       del.textContent = '🗑'; del.title = DEL_T.conv; del.setAttribute('aria-label', DEL_T.conv);
@@ -2842,6 +2894,9 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
         inputEl.focus();
       });
       head.appendChild(add);
+      if (Projects && projectList.some(function(p) { return p.slug === slug && !p.special; }) && {{ is_admin|tojson }}) {
+        head.appendChild(Projects.heading(slug, projectLabel(slug)));
+      }
       if (!groups[slug].length) {
         var none = document.createElement('div'); none.className = 'proj-empty';
         none.textContent = {{ t('chat.project_no_conversations')|tojson }};
@@ -3358,7 +3413,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     pendingDocs.push(entry);
     var chip = renderDocChip(entry, {{ t('chat.bg.reading') | tojson }}, true);
     try {
-      var fd = new FormData(); fd.append('file', file, file.name);
+      var fd = new FormData(); fd.append('file', file, file.name); fd.append('space', SPACE);
       var r = await fetch('/chat/upload-doc', {
         method: 'POST', headers: {'X-CSRF-Token': CSRF_TOKEN}, body: fd,
       });
@@ -6038,7 +6093,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       addHint('📎 ' + {{ t('chat.doc.wait')|tojson }});
       return null;
     }
-    var docs = PRIVATE ? [] : pendingDocs.slice();   // read by a role that may be hosted
+    var docs = pendingDocs.slice();
     if (!content && !images.length && !docs.length) return null;
     // The document's text goes to Alfred but not into the history: it can be
     // sixty thousand characters, and the transcript should read like what was

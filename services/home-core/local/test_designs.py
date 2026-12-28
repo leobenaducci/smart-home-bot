@@ -34,7 +34,7 @@ class Reply:
 
 
 class FakeForgejo:
-    """The six calls designs.py makes, refusing what the real one refuses."""
+    """The calls designs.py makes, refusing what the real one refuses."""
 
     def __init__(self):
         self.orgs, self.repos, self.calls = set(), {}, 0
@@ -55,6 +55,8 @@ class FakeForgejo:
                 return Reply(409, {"message": "exists"})
             self.repos[key] = []
             return Reply(201, {})
+        if (m := re.fullmatch(r"/repos/([^/]+)/([^/]+)", path)) and method == "DELETE":
+            return Reply(404, {"message": "no repo"}) if self.repos.pop((m[1], m[2]), None) is None else Reply(204)
         m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/(.*)", path)
         log = self.repos.get((m[1], m[2])) if m else None
         if log is None:
@@ -125,6 +127,12 @@ def write(login, path, data):
     os.utime(at(login, path), (time.time() + write.n,) * 2)      # a clock that always moves
 
 
+def move(login, a, b):
+    if os.path.exists(at(login, a)):
+        os.makedirs(os.path.dirname(at(login, b)), exist_ok=True)
+        os.rename(at(login, a), at(login, b))
+
+
 write.n = 0
 real = os.environ.get("GIT_TRY")
 fake = None if real else FakeForgejo()
@@ -133,7 +141,9 @@ if real:                                    # a person of its own for each run
     LOGIN = f"9990{int(time.time())}"
 hooks = D.Hooks(listing, read, write, lambda u, s, c: said.get((u, s, c), ("", "")),
                 lambda u, s, c, known: [(p, os.path.getsize(at(u, p)), os.path.getmtime(at(u, p)))
-                                        for p in dict.fromkeys([*known, *links.get((u, s, c), ())]) if os.path.exists(at(u, p))])
+                                        for p in dict.fromkeys([*known, *links.get((u, s, c), ())]) if os.path.exists(at(u, p))],
+                copy=lambda u, a, b: write(u, b, read(u, a)), move=lambda u, a, b: move(u, a, b),
+                remove=lambda u, p: shutil.rmtree(at(u, p), ignore_errors=True))
 ds = D.Designs(os.path.join(root, "designs.db"), hooks, git)
 ds.init_db()
 ds.init_db()
@@ -232,6 +242,27 @@ check("switched off: a folder and no versions", off.save(p) is None and off.vers
 tells = ds.told(p, "tomi/alfred")
 check("the profession is told the folder, the same words every time",
       "`tomi/alfred/projects/un-brazo-con-servos/`" in tells and tells == ds.told(ds.of(LOGIN, "architect", 100), "tomi/alfred"))
+
+print("\na copy, and what is deleted")
+was = {f["path"] for f in ds.files(p)}
+twin = ds.fork(p, 900)
+ds.save(twin, "Una copia")
+check("the copy has every file, and a past of its own", {f["path"] for f in ds.files(twin)} == was
+      and [v["what"] for v in ds.versions(twin, "brazo.svg")] == ["Una copia"] and twin["slug"] != p["slug"], ds.files(twin))
+check("  and knows whose copy it is", p["slug"] in ds.told(twin, "tomi/alfred") and twin["slug"] in ds.told(twin, "tomi/alfred"))
+ds.bin(p)
+check("a deleted one is no project, and its name stays taken", ds.of(LOGIN, "architect", 100) is None and ds.ensure(LOGIN, "architect", 100, "x") is None
+      and p["slug"] not in [x["slug"] for x in ds.list(LOGIN, "architect")] and not os.path.exists(at(LOGIN, home)))
+gone = ds.of(LOGIN, "architect", 100, deleted=True)
+ds.unbin(gone)
+check("  put back, with its past", ds.of(LOGIN, "architect", 100) and os.path.exists(at(LOGIN, home)) and ds.file(p, "brazo.svg", v2) == b"<svg>2</svg>")
+ds.bin(p)
+ds.destroy(ds.of(LOGIN, "architect", 100, deleted=True))
+check("for good: no folder, no repository, no row", not os.path.exists(at(LOGIN, f"{D.TRASH}/{p['slug']}")) and ds.of(LOGIN, "architect", 100, deleted=True) is None
+      and git.call("GET", f"/repos/{ds.owner(LOGIN)}/{p['slug']}/commits") is None)
+git.delete(ds.owner(LOGIN), p["slug"])
+check("  and again, which is what happens when it stopped half way", True)
+check("  the copy is whole", {f["path"] for f in ds.files(twin)} == was and git.tree(ds.owner(LOGIN), twin["slug"]))
 
 shutil.rmtree(root, ignore_errors=True)
 print(f"\n{len(failures)} failed: {failures}" if failures else "\nall passed")

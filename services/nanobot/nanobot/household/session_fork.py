@@ -61,16 +61,18 @@ def find_legal_message_end(messages: list[dict[str, Any]], upto: int) -> int:
 
 
 async def fork_session(sessions: Any, source_key: str, target_key: str, anchor: str, role: str,
-                       message_text: Callable[[dict[str, Any]], str]) -> dict[str, Any]:
-    """Copy *source_key* up to the anchor into the new *target_key*."""
+                       message_text: Callable[[dict[str, Any]], str], whole: bool = False) -> dict[str, Any]:
+    """Copy *source_key* up to the anchor into the new *target_key*; *whole*,
+    all of it, which is a project being copied. What was summarised then stays
+    summarised: the copy reads what the original would have."""
     if source_key == target_key:
         raise ForkError(400, "a session cannot fork into itself")
     source = await sessions.state.read(source_key)
     if source is None or not source.messages:
         raise ForkError(404, f"nothing to fork: {source_key} has no messages")
     needle = " ".join(anchor.split())[:400]
-    cut = None
-    for i in range(len(source.messages) - 1, -1, -1):
+    cut = len(source.messages) if whole else None
+    for i in range(-1 if whole else len(source.messages) - 1, -1, -1):
         msg = source.messages[i]
         if msg.get("role") != role:
             continue
@@ -84,7 +86,9 @@ async def fork_session(sessions: Any, source_key: str, target_key: str, anchor: 
     if target.messages:
         raise ForkError(409, f"{target_key} already has a conversation in it")
     target.messages = copy.deepcopy(source.messages[:kept])
-    target.last_consolidated = 0
+    target.last_consolidated = min(source.last_consolidated, kept) if whole else 0
+    if whole and "_last_summary" in source.metadata:
+        target.metadata["_last_summary"] = copy.deepcopy(source.metadata["_last_summary"])
     target.metadata.update({"forked_from": source_key, "forked_messages": kept})
     await sessions.state.finish_turn(target)
     logger.info("api: forked {} -> {} at {} message(s) of {}", source_key, target_key, kept,

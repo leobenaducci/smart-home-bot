@@ -8,7 +8,7 @@ household changed it to "kept, local only". Pinned here, on the portal's side:
 - it is filed like any chat: history, its own `.conv`, the queue;
 - the doors that carry a conversation to something that may be hosted refuse
   it: feedback and problem reports (the Programmer reads them), branching,
-  delegation into it, uploaded documents, titles;
+  delegation into it, titles;
 - a push about a private answer says there is one, never what it says;
 - what the assistant is sent: the `private` profile and `no_escalate`, and no
   transcript (the assistant keeps the conversation now).
@@ -185,6 +185,62 @@ check("chat_id names the private scope", ":private" in (sent.get("chat_id") or "
 geo = [h for h in traces() if "geo" in h]
 check("no location was stored from it", not geo, geo)
 
+print("a file attached in Private")
+import io  # noqa: E402
+import logging  # noqa: E402
+SECRET = "saldo-" + MARK
+
+
+class Lines(logging.Handler):
+    seen = []
+
+    def emit(self, record):
+        self.seen.append(record.getMessage())
+
+
+A.app.logger.addHandler(Lines())
+A.app.logger.setLevel(logging.INFO)
+
+
+def upload(space, name="extracto-secreto.txt"):
+    return client.post("/chat/upload-doc", headers=H, data={
+        "file": (io.BytesIO(SECRET.encode()), name), "space": space}).get_json()["id"]
+
+
+def say(space, docs, words="read it"):
+    sent.clear()
+    client.post("/chat/send", headers=H, json={"content": words, "space": space, "date": DAY, "conv": 0,
+                                               "documents": docs}).get_data()
+    for _ in range(50):
+        if sent and not A._queue_running(USER, sent.get("chat_id") or ""):
+            break
+        time.sleep(0.1)
+    time.sleep(0.3)
+    return json.dumps(sent.get("messages"))
+
+
+doc = upload("private")
+kept = A._doc_path(USER, doc)
+check("it is read, and kept until it is sent", os.path.exists(kept))
+check("the log does not say what it is called", not any("extracto-secreto" in x for x in Lines.seen), Lines.seen)
+check("no other chat can have it", SECRET not in say("", [doc]) and os.path.exists(kept))
+got = say("private", [doc])
+check("the private model reads it", SECRET in got and sent.get("profile") == "private", got[:200])
+check("  and once answered, only the conversation keeps it", not os.path.exists(kept))
+doc = upload("private")
+check("with no words at all", SECRET in say("private", [doc], ""))
+doc = upload("")
+check("one attached elsewhere is as it was", SECRET in say("", [doc]) and os.path.exists(A._doc_path(USER, doc)))
+doc = upload("private")
+item = A._queue_item(USER, DAY, 1, "private", "x", [], [doc])
+
+A._taken_keep("homeweb:gone", "running", [item])
+A._taken_done(item["id"], failed=True)
+check("not answered: it waits to be tried again", os.path.exists(A._doc_path(USER, doc)))
+A._taken_forget(USER, ["homeweb:gone"])
+check("  and goes with the conversation", not os.path.exists(A._doc_path(USER, doc)))
+
+
 print("usage")
 check("a private turn's usage is counted as private", A._usage_scope("private") == "private")
 check("an ordinary turn is unchanged",
@@ -196,7 +252,7 @@ html = page.get_data(as_text=True)
 check("/chat/private renders", page.status_code == 200, page.status_code)
 check("it shows its banner", "private-banner" in html)
 check("no report button", 'id="report-btn"' not in html)
-check("images only, no documents", 'accept="image/*"' in html)
+check("pictures and documents", 'id="file-input" accept="image/*,.pdf,.docx,.xlsx' in html)
 check("the page knows it is private", "const PRIVATE = SPACE === 'private';" in html)
 import re as _re
 import subprocess as _sp
