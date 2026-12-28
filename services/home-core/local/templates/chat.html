@@ -2866,21 +2866,22 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     return item;
   }
 
-  /* The Programmer's history: grouped by project, in the registry's order,
-     each heading with its own + New -- the only way to start a conversation
-     here. A project nobody has talked about yet still has its heading, so it
-     can be started; one that left the registry keeps its conversations under
-     its slug. Conversations from before projects were filed come last. */
+  /* The Programmer's history: grouped by project, the one last talked about
+     first (the list comes newest activity first), each heading with its own
+     + New -- the only way to start a conversation here. A project nobody has
+     talked about yet still has its heading, after the others, so it can be
+     started; one that left the registry keeps its conversations under its
+     slug. Conversations from before projects were filed come last. */
   function paintProjectGroups(sessions) {
     var groups = {}, order = [];
     function group(slug) {
       if (!groups[slug]) { groups[slug] = []; order.push(slug); }
       return groups[slug];
     }
-    projectList.forEach(function(p) { group(p.slug); });
     sessions.forEach(function(s) {
       if (s.project) group(s.project).push(s);
     });
+    projectList.forEach(function(p) { group(p.slug); });
     var loose = sessions.filter(function(s) { return !s.project; });
     if (!order.length && !loose.length) {
       sessionList.innerHTML = '<div class="proj-empty"></div>';
