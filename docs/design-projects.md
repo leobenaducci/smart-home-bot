@@ -20,6 +20,16 @@ The canvas lists the project's files and, for the one on show, its versions.
 Picking an older one shows it in the same place; "Use this version" makes it the
 file again, as one more version, so nothing is lost by going back.
 
+## They talk first
+
+A new idea is talked over -- opinions, two or three proposals, one question --
+and nothing is made until the person taps "Start the design" or asks for the
+drawing or the piece in their own words (`talks_first` in `CHAT_SPACES`, `_TALK_BLOCK`, and the
+persona). A commission or a goal's task is already agreed, so it is just done.
+
+A profession's turn stays in the chat however long it is quiet; until
+2026-12-27 a minute of thinking sent it to the background, where it began again.
+
 ## Rename, fork, delete
 
 The **⋯** beside each project in the history, and at the top of the open one.

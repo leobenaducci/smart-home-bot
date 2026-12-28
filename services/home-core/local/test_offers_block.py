@@ -82,6 +82,15 @@ check("somebody who writes code is not told what a non-programmer needs",
       coder[-900:])
 check("nobody else is taken for one", "exception to rule 1" in A._offers_block("programmer", "999000222")
       and A._offers_block("teacher", "999000111") == "")
+turn = A._compose_turn_content("999000111", "flies in the yard", [], [], "architect")
+check("the architect talks first, and that is the last rule it reads",
+      turn.index("[Talk first, design when told]") > turn.index("[Asking without making anybody type]"))
+check("  and so does the designer, and nobody else",
+      [s for s in A.CHAT_SPACES if A._offers_block(s) == A._TALK_BLOCK] == ["designer", "architect"],
+      [s for s in A.CHAT_SPACES if A._offers_block(s) == A._TALK_BLOCK])
+check("  not when it is commissioned: nobody is there to answer",
+      "[Talk first" not in A._delegate_prompt({"caller": "teacher", "target": "architect", "username": "999000111",
+                                               "goal": 0, "brief": "a plan"}))
 turn = {"backend": "opencode", "space": "programmer", "user": "999000111", "project": "fracciones",
         "text": "Fixed in src/a.cpp:14.", "cond": A.threading.Condition(), "events": []}
 check("and no buttons are added to their answers", A._offers_fallback(turn) == "" and turn["text"].endswith("14."))

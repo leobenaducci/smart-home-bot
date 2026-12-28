@@ -416,6 +416,39 @@ async def test_a_call_being_written_or_a_tool_running_is_not_a_stall(
 
 @pytest.mark.skipif(not HAS_AIOHTTP, reason="aiohttp not installed")
 @pytest.mark.asyncio
+async def test_a_quiet_profession_answers_where_it_was_asked(
+    aiohttp_client, monkeypatch
+) -> None:
+    """2026-12-27: an architect thinking for a minute was started again in the
+    background, twice, and the person had nobody to talk to."""
+    from nanobot.household import api_server
+
+    monkeypatch.setattr(api_server, "_FIRST_TOKEN_BUDGET_S", 0.1)
+    monkeypatch.setattr(api_server, "_KEEPALIVE_S", 0.05)
+    agent = MagicMock()
+    agent._connect_mcp = AsyncMock()
+    agent.close_mcp = AsyncMock()
+
+    async def fake_process_direct(*, on_stream=None, on_stream_end=None, **_kw):
+        await asyncio.sleep(0.5)            # not one sign of life
+        await on_stream("two ideas")
+        await on_stream_end()
+        return "two ideas"
+
+    agent.process_direct = fake_process_direct
+    agent.subagents = MagicMock()
+    agent.subagents.spawn = AsyncMock()
+    client = await aiohttp_client(create_app(agent, model_name="m"))
+    resp = await client.post("/v1/chat/completions", json={
+        "messages": [{"role": "user", "content": "flies in the yard"}],
+        "stream": True, "channel": "websocket", "chat_id": "c1", "profile": "architect",
+    })
+    assert _streamed_text(await resp.text()) == "two ideas"
+    agent.subagents.spawn.assert_not_awaited()
+
+
+@pytest.mark.skipif(not HAS_AIOHTTP, reason="aiohttp not installed")
+@pytest.mark.asyncio
 async def test_a_turn_with_no_sign_of_life_still_escalates(
     aiohttp_client, monkeypatch
 ) -> None:

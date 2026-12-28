@@ -875,6 +875,10 @@ class AnthropicProvider(LLMProvider):
             reasoning_effort, tool_choice,
         )
         kwargs = self._without_refused_thinking(kwargs)
+        if kwargs.get("thinking") == {"type": "adaptive"}:
+            # household: unasked, these models think without sending a word,
+            # and minutes of that look like a stream that stopped.
+            kwargs["thinking"] = {"type": "adaptive", "display": "summarized"}
         idle_timeout_s = resolve_stream_idle_timeout_s()
         kwargs["timeout"] = idle_timeout_s
         try:
