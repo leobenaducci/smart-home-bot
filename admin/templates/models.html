@@ -557,6 +557,46 @@
 </script>
 {% endif %}
 
+{% if switch %}
+{# One press, no deploy: the roles that move between Claude and ChatGPT. The
+   full list below picks any model and says what has to be deployed. #}
+<style>
+  .switch-row { display: grid; grid-template-columns: minmax(0, 11em) minmax(0, 20em) auto; gap: 6px 12px;
+                align-items: center; padding: 8px 0; margin: 0; border-top: 1px solid var(--edge); }
+  .switch-row label { margin: 0; font-weight: 600; }
+  .switch-row select { width: 100%; max-width: none; margin: 0; }
+  .js-on .switch-row button { display: none; }
+  @media (max-width: 560px) { .switch-row { grid-template-columns: minmax(0, 1fr) auto; }
+                              .switch-row label { grid-column: 1 / -1; } }
+</style>
+<div class="card" id="switch">
+  <h2>{{ t('admin.models.switch_heading') }}</h2>
+  <p class="intro">{{ t('admin.models.switch_help') }}</p>
+  {% for row in switch.rows %}
+  <form method="post" action="{{ url_for('models_switch') }}" class="switch-row">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="role" value="{{ row.id }}">
+    <label for="sw-{{ row.id }}">{{ t('admin.models.role_' ~ row.id) }}</label>
+    <select id="sw-{{ row.id }}" name="model">
+      {% if not row.known %}<option value="" selected disabled>{{ row.current }}</option>{% endif %}
+      {% for o in switch.options %}<option value="{{ o.id }}"{% if o.id == row.current %} selected{% endif %}>{{ o.name }}</option>{% endfor %}
+    </select>
+    <button type="submit">{{ t('admin.models.switch_button') }}</button>
+  </form>
+  {% endfor %}
+  <script>
+    (function () {
+      var card = document.getElementById('switch');
+      card.classList.add('js-on');
+      card.addEventListener('change', function (e) {
+        card.querySelectorAll('select').forEach(function (s) { if (s !== e.target) s.disabled = true; });
+        e.target.form.submit();
+      });
+    })();
+  </script>
+</div>
+{% endif %}
+
 {% if view != 'catalog' %}
 <div class="card roles">
   <h2>{{ t('admin.models.heading') }}</h2>

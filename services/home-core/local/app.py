@@ -10068,6 +10068,23 @@ PROGRAMMER_LOCAL_HARNESS = (os.environ.get('PROGRAMMER_LOCAL_HARNESS') or 'openc
 # omp too (2026-12-10, Go cancelled): omp-serve takes it per turn. Empty keeps
 # the cloud engine on opencode.
 PROGRAMMER_CLOUD_OMP_MODEL = (os.environ.get('PROGRAMMER_CLOUD_OMP_MODEL') or '').strip()
+# What the settings page last chose (docs/chatgpt.md), written into the
+# assistants' shared state and read each turn: a switch needs no deploy.
+LIVE_MODELS_FILE = '/shared-state/live-models.json'
+_OMP_CLOUD_RE = re.compile(r'(?:anthropic|openai)/[A-Za-z0-9._-]{1,64}')
+
+
+def _programmer_cloud_model():
+    """The model the Programmer's cloud turns ask omp for now, or '' when
+    they do not run there. The deploy's own when the file cannot be read."""
+    if not PROGRAMMER_CLOUD_OMP_MODEL:
+        return ''
+    try:
+        with open(LIVE_MODELS_FILE, encoding='utf-8') as f:
+            model = json.load(f)['programmer_omp']['model']
+    except (OSError, ValueError, KeyError, TypeError):
+        return PROGRAMMER_CLOUD_OMP_MODEL
+    return model if isinstance(model, str) and _OMP_CLOUD_RE.fullmatch(model) else PROGRAMMER_CLOUD_OMP_MODEL
 # `cloud.opencode.primary`/`.secondary` are set: opencode serve runs only
 # opencode's own providers (Go, Zen). A local or Anthropic turn belongs on omp,
 # and when omp is not answering it is an error, never an opencode turn.
@@ -10322,7 +10339,9 @@ def _opencode_local_model():
 
 
 def _go_is_out():
-    return time.time() < _go_out['until']
+    # One maker out of credit says nothing about the other: a switch ends it.
+    maker = _go_out.get('maker')
+    return time.time() < _go_out['until'] and (not maker or _programmer_cloud_model().startswith(maker + '/'))
 
 
 # The person asking for Go in their own words. The chat offers a "Retry on
@@ -12256,7 +12275,7 @@ def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key
                 if not refusal:
                     continue
                 seconds, words = _go_reset(refusal)
-                _go_out.update(until=time.time() + seconds, reset=words)
+                _go_out.update(until=time.time() + seconds, reset=words, maker='')
                 app.logger.warning('opencode: Go refused on its usage limit (back in %s); %s',
                                    words or 'an unknown time',
                                    'running on the local model' if OPENCODE_FALLBACK
@@ -12289,7 +12308,7 @@ def _turn_opencode_v2(turn, base, session_id, msg_content, watch, conv, seen_key
                     # `provider.go-limit`, 2026-11-28). Unrecognised, it ended
                     # the turn on the `---` the handover drew and nothing else.
                     seconds, words = _go_reset(detail)
-                    _go_out.update(until=time.time() + seconds, reset=words)
+                    _go_out.update(until=time.time() + seconds, reset=words, maker='')
                     app.logger.warning('opencode: Go refused on its usage limit (back in %s)',
                                        words or 'an unknown time')
                     if OPENCODE_FALLBACK and not turn.get('local_tried'):
@@ -12556,7 +12575,7 @@ def _turn_omp(turn, base, msg_content, watch, conv, seen_key, model='', photos=(
             if (provider and OPENCODE_FALLBACK and not turn.get('local_tried')
                     and _CLOUD_OUT_RE.search(why or '')):
                 long = bool(_CLOUD_OUT_LONG_RE.search(why or ''))
-                _go_out.update(until=time.time() + (3600 if long else 600),
+                _go_out.update(until=time.time() + (3600 if long else 600), maker=model.split('/')[0],
                                reset=t_for(username, 'programmer.reset_hour' if long
                                            else 'programmer.reset_minutes'))
                 app.logger.warning('omp: the cloud model is out (%s); the local model takes the turn',
@@ -12749,7 +12768,7 @@ def _turn_attempt_opencode(turn, msg_content):
         # otherwise, as before. Go is always opencode.
         on_omp = _programmer_on_omp(local)
         omp_base = _omp_url(username) if on_omp else ''
-        cloud_omp = PROGRAMMER_CLOUD_OMP_MODEL if (omp_base and not local) else ''
+        cloud_omp = _programmer_cloud_model() if (omp_base and not local) else ''
         omp_up = bool(omp_base) and _omp_up(omp_base)
         if omp_base and not omp_up:
             app.logger.warning('omp: %s is not answering', omp_base)
@@ -12883,7 +12902,7 @@ def _turn_attempt_opencode(turn, msg_content):
                     if not refusal:
                         continue
                     seconds, words = _go_reset(refusal)
-                    _go_out.update(until=time.time() + seconds, reset=words)
+                    _go_out.update(until=time.time() + seconds, reset=words, maker='')
                     # Its words only: the rest of Go's message names the
                     # account's workspace.
                     app.logger.warning('opencode: Go refused on its usage limit (back in %s); %s',
@@ -28319,6 +28338,10 @@ USAGE_RATES = {
     'arize-ai/qwen-2-1.5b-instruct':                 (0.1, 0.1, 0.1),
     'claude-haiku-5-5':                              (0.1, 0.5, 0.01),   # 2026-12-05, Zen
     'gpt-6-luna':                                    (0.1, 0.5, 0.01),   # 2026-12-05, Zen
+    # OpenAI's own prices, 2026-12-28; double over 272K tokens of prompt.
+    'gpt-6.1-terra':                                 (1, 5, 0.05),
+    'gpt-6.2-sol':                                   (2, 10, 0.1),
+    'gpt-6.3-astra':                                 (8, 40, 0.4),
     'deepseek-ai/DeepSeek-V4-Flash-0731':            (0.14, 0.28, 0.03),
     'deepseek-v4-flash':                             (0.14, 0.28, 0.028),
     'Qwen/Qwen3.8-Flash':                            (0.15, 0.47, 0.15),

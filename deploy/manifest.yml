@@ -72,6 +72,9 @@ services:
         # member renamed on the admin page kept the old name in every answer the
         # assistant gave.
         family_directory: "{paths.config}/home-core/family.json"
+        # The roles' models, which the settings page switches while everything
+        # runs (live_models in deploy.py, docs/chatgpt.md).
+        live_models: "{paths.state}/nanobot-shared"
         # Each member's ntfy topic, written into an env_file because the set is
         # dynamic and a compose file's `environment:` is not. app.py has always
         # read NTFY_TOPIC_<FOLDER>; nothing ever supplied it, so a household
@@ -285,6 +288,9 @@ services:
           - { path: "{paths.state}/home-core/users.json", mount: /app/users.json,
               env: HOMECORE_USERS_FILE, kind: file, seed: "[]",
               renamed_from: "{paths.state}/home-web/users.json" }
+          # Read-only: which model the settings page has the Programmer on now.
+          - { path: "{paths.state}/nanobot-shared", mount: /shared-state,
+              env: NANOBOT_SHARED_STATE_DIR, backup: skip }
         # The portal's own suite, against the image that is about to replace the
         # running one. Forty-three scripts, and until now not one of them ran on
         # a deploy: `app.py` is the largest file in this repository and the piece
@@ -836,6 +842,7 @@ services:
           # unset reference, so the variable has to exist either way.
           OLLAMA_VISION_URL: "{derived.ollama_vision_url}"
           OLLAMA_CONTEXT_LENGTH: "{derived.ollama_local_context}"
+        live_models: "{paths.state}/nanobot-shared"
         state:
           # `bulk_dirs: [media]` and not `backup: bulk` on the whole entry:
           # this one path holds both kinds. Per-member config, memory,
@@ -1134,6 +1141,7 @@ services:
           # unset reference, so the variable has to exist either way.
           OLLAMA_VISION_URL: "{derived.ollama_vision_url}"
           OLLAMA_CONTEXT_LENGTH: "{derived.ollama_local_context}"
+        live_models: "{paths.state}/nanobot-shared"
         state:
           - { path: "{paths.state}/nanobot-house", mount: /home/nanobot/.nanobot, env: NANOBOT_STATE_DIR,
               sqlite_backup: true }

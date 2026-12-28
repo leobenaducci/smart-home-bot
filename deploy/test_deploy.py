@@ -1770,14 +1770,19 @@ except D.DeployError as _exc:
           "does not declare openrouter" in str(_exc) and "provider" in str(_exc), _exc)
 try:
     D.apply_model_choices(_house, {"assistant": {"models": {
-        "everyday": "gpt-6-luna", "classifier": "openai:gpt-x"}}})
-    check("  a lesser role too (classifier on openai)", False, "written in")
+        "everyday": "gpt-6-luna", "classifier": "openrouter:some/model"}}})
+    check("  a lesser role too (classifier on openrouter)", False, "written in")
 except D.DeployError as _exc:
-    check("  a lesser role too (classifier on openai)", "classifierProvider" in str(_exc), _exc)
+    check("  a lesser role too (classifier on openrouter)", "classifierProvider" in str(_exc), _exc)
 _house_ng = _json.loads(D.apply_model_choices(_house, {"assistant": {"models": {
     "everyday": "nanogpt:deepseek/deepseek-v4.1-flash"}}}))["agents"]["defaults"]
 check("  the house can run everyday on NanoGPT now that it declares it",
       _house_ng.get("provider") == "nanogpt", _house_ng.get("provider"))
+
+_house_oa = _json.loads(D.apply_model_choices(_house, {"assistant": {"models": {
+    "everyday": "openai:gpt-6-luna"}}}))["agents"]["defaults"]
+check("  and on OpenAI's own API", (_house_oa.get("provider"), _house_oa.get("model")) == ("openai", "gpt-6-luna"),
+      (_house_oa.get("provider"), _house_oa.get("model")))
 
 # And the one this household actually runs has to be buildable in BOTH configs,
 # because both get the same fallback written into them.
@@ -4007,7 +4012,7 @@ _UNIT_KEYS = {
     # is a deliberate act: a typo is then a failing test instead of a setting
     # that silently does nothing.
     "alfred_mcp_identity", "assistant_name_in", "code_broker_tokens",
-    "compose_project", "contributions_env_file", "family_directory", "leak_guard",
+    "compose_project", "contributions_env_file", "family_directory", "leak_guard", "live_models",
     "generated_compose", "image_models", "member_ntfy_topics",
     "member_profiles", "member_profiles_gate", "member_stagger_index", "everyday_local", "vision_gate",
     "opencode_config", "portal_dashboard", "pull", "self_urls", "skill_floors",
@@ -5750,6 +5755,27 @@ check("  through a provider on the assistants' network, its key from the environ
 _off = json.loads(D.apply_model_choices(json.dumps(_on), {"assistant": {"models": {"everyday": "claude-haiku-5-5"}}}))
 check("  and both are taken out when the setting goes",
       "localFirst" not in _off["agents"]["defaults"] and "everyday_local" not in (_off.get("providers") or {}))
+print("\na role's model, switched while the assistants run (docs/chatgpt.md)")
+_lm = {"assistant": {"models": {"everyday": "openai:gpt-6-luna", "powerful": "anthropic:claude-sonnet-5-6",
+       "designer": "openai:gpt-6.2-sol", "doctor": "nanogpt:x/y", "events": "ollama:x:4b", "planner": "anthropic:claude-haiku-5-5",
+       "teacher": "anthropic:claude-sonnet-5-6"}, "rotation": {"teacher": ["a", "b"]}}}
+_ll = D.live_models(_lm)
+check("the roles on the two makers' own APIs are written, by model and provider",
+      _ll == {"everyday": {"model": "gpt-6-luna", "provider": "openai"},
+              "powerful": {"model": "claude-sonnet-5-6", "provider": "anthropic"},
+              "designer": {"model": "gpt-6.2-sol", "provider": "openai"}}, _ll)
+check("  every one of them on a provider each assistant declares", all(
+      set(D.LIVE_PROVIDERS) <= set(json.loads((D.ROOT / f"services/nanobot/config/{f}").read_text())["providers"])
+      for f in ("config.json", "instances/house/config.json")))
+check("  and each deploy writes it for the assistants and the portal", sum(
+      1 for s in core.values() for u in s.get("units") or [] if u.get("live_models")) == 3)
+_oe = D.omp_cloud_env("openai/gpt-6.2-sol", "ak", "ok")
+check("the Programmer's omp may be asked for any of them, with both keys",
+      "OMP_EXTRA_MODELS=openai/gpt-6.2-sol,anthropic/claude-haiku-5-5," in _oe and _oe.count("gpt-6.2-sol") == 1
+      and "openai/gpt-6.3-astra" in _oe and "OMP_PASS_ENV=ANTHROPIC_API_KEY,OPENAI_API_KEY\n" in _oe
+      and "OPENAI_API_KEY=ok\n" in _oe, _oe)
+check("  only the maker with a key", "openai" not in D.omp_cloud_env("anthropic/claude-opus-5-6", "ak", "").lower()
+      and D.omp_cloud_env("openai/gpt-6.2-sol", "ak", "") == "")
 _rot = json.loads(D.apply_model_choices(_base, {"assistant": {
     "models": {"everyday": "claude-haiku-5-5", "designer": "gpt-6-sol"},
     "rotation": {"everyday": ["claude-haiku-5-5", "gpt-6-luna"], "designer": ["gpt-6-sol", "claude-sonnet-5-5"]}}}))

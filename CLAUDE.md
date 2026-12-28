@@ -170,6 +170,7 @@ scripts, take no arguments, and run from the root under the same interpreter
 ./deploy/test_install.sh                    the installer, on a throwaway tree
 ./.venv/bin/python admin/test_templates.py  one class per tag, no bare {{ }} in a script
 ./.venv/bin/python admin/test_ollama.py     "Runs on", the servers card, the VRAM estimate
+./.venv/bin/python admin/test_switch.py     a role's model switched live, and what still needs a deploy
 ./.venv/bin/python admin/test_codebench.py  the coding benchmark: entries, the sandbox image, results
 ./.venv/bin/python deploy/codebench/test_codebench.py  each problem fails as given, passes solved
 ```
@@ -476,6 +477,13 @@ A multi-step request is planned by one model and carried out step by step by
 another. `docs/plans.md` is the reference; `services/nanobot/AGENTS.md` has the
 rules for editing it (a step gets only the tools its text names, the shell is
 hidden, read-only is the default and the runtime enforces it).
+
+## Claude or ChatGPT
+
+The Models page switches the everyday chat, harder turns and the professions
+between the two makers with no deploy: `live-models.json` in the assistants'
+shared state, read per turn (`docs/chatgpt.md`). It is the only place a model is
+switched; the chat has no control for it (household decision, 2026-12-28).
 
 ## Conventions
 

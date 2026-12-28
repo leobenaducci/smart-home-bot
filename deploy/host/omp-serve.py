@@ -502,6 +502,9 @@ def child_for(key: str, start: bool = True, model: str = "", project: str = "") 
         if c is not None and start and not c.busy and c.cwd != cwd:
             c.stop()     # the project was checked out since: resume the session in its folder
             c.proc.wait()
+        elif c is not None and start and not c.busy and c.model != (model or MODEL):
+            c.stop()     # the person switched models: resume the session on the other one
+            c.proc.wait()
         if c is not None and not c.alive():
             children.pop(key, None)
             c = None

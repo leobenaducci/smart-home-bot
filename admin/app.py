@@ -26,6 +26,7 @@ is equivalent to root on the machine — see docs/admin.md.
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime
 import fcntl
 import hashlib
@@ -1347,6 +1348,8 @@ SECRET_IMPACT = {
     # alfred-mcp is the unit that writes opencode's provider file
     # (OPENCODE_PROVIDER_KEYS in deploy.py).
     "ANTHROPIC_API_KEY": ["alfred-mcp", "nanobot", "nanobot-house", "home-core"],
+    # The same four: a role on `openai:`, the Programmer on omp included.
+    "OPENAI_API_KEY": ["alfred-mcp", "nanobot", "nanobot-house", "home-core"],
     # Read by ./home-stack backup on the host, not by any container.
     # Listed so the secrets page shows it and can generate it.
     "BACKUP_ENCRYPTION_KEY": [],
@@ -3431,6 +3434,120 @@ def refresh_in_background(cfg: dict) -> bool:
     return True
 
 
+# --- switching a role between Claude and ChatGPT with no deploy --------------
+# (docs/chatgpt.md). The assistants and the portal read live-models.json when a
+# turn starts; live_models() in deploy.py says what goes in it.
+def write_live_models(cfg: dict) -> bool:
+    """False when the file could not be written: the save then waits for a
+    deploy like any other."""
+    deployer = _deployer()
+    if deployer is None:
+        return False
+    path = detours_file().with_name(deployer.LIVE_MODELS_FILE)
+    tmp = path.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(deployer.live_models(cfg)), encoding="utf-8")
+        tmp.chmod(0o644)
+        os.replace(tmp, path)
+    except (OSError, SystemExit) as exc:
+        app.logger.warning("%s not written: %s", path, exc)
+        return False
+    return True
+
+
+def _without_live_changes(before: dict, after: dict) -> dict:
+    """*before*, with the models that take effect while everything runs already
+    as they are in *after*: comparing the two then names no service for them."""
+    deployer = _deployer()
+    if deployer is None or not detours_file().parent.is_dir():
+        return before
+    try:
+        live = deployer.live_models(after)
+        omp_before = deployer.omp_cloud_model(before)
+    except SystemExit:
+        return before
+    seen = copy.deepcopy(before)
+    models = (seen.get("assistant") or {}).get("models") or {}
+    now = (after.get("assistant") or {}).get("models") or {}
+    for role in live:
+        if role in now:
+            models[role] = now[role]
+    old, new = ((c.get("cloud") or {}).get("opencode") or {} for c in (seen, after))
+    if "programmer_omp" in live and omp_before:
+        for key in ("model", "primary", "secondary"):
+            if key in new and key in old and old[key] != "local" and new[key] != "local":
+                old[key] = new[key]
+    return seen
+
+
+def model_title(model: str) -> str:
+    """`claude-opus-5-6` -> "Claude Opus 5.6", `gpt-6.2-sol` -> "GPT-6.2 Sol"."""
+    parts = model.split("-")
+    if parts[0] == "claude" and len(parts) > 2:
+        return f"Claude {parts[1].capitalize()} {'.'.join(parts[2:])}"
+    if parts[0] == "gpt" and len(parts) > 1:
+        return " ".join([f"GPT-{parts[1]}", *(p.capitalize() for p in parts[2:])])
+    return model
+
+
+def _switch_card(cfg: dict) -> dict:
+    """The quick switch: each role it covers, on what, and what it can go to.
+    {} without a key for either maker."""
+    deployer = _deployer()
+    if deployer is None:
+        return {}
+    keys = {k: get_secret(k) for k in deployer.LIVE_PROVIDERS.values()}
+    options = [{"id": f"{p}:{m}", "name": model_title(m)} for p, m in deployer.SWITCH_MODELS
+               if (keys.get(deployer.LIVE_PROVIDERS[p]) or "").strip()]
+    assistant = cfg.get("assistant") or {}
+    models = assistant.get("models") or {}
+    try:
+        omp = deployer.omp_cloud_model(cfg)
+    except SystemExit:
+        omp = ""
+    rows = []
+    for role in deployer.switch_roles():
+        current = str(models.get(role) or "")
+        if role == "programmer":
+            current = omp.replace("/", ":", 1)
+        if not current or role in (assistant.get("rotation") or {}):
+            continue
+        rows.append({"id": role, "current": current, "known": current in {o["id"] for o in options}})
+    return {"options": options, "rows": rows} if options and rows else {}
+
+
+@app.route("/models/switch", methods=["POST"])
+def models_switch():
+    """One role to another of the switch's models, from the next message on."""
+    cfg = load_config()
+    role, value = request.form.get("role") or "", request.form.get("model") or ""
+    card = _switch_card(cfg)
+    row = next((r for r in card.get("rows") or [] if r["id"] == role), None)
+    option = next((o for o in card.get("options") or [] if o["id"] == value), None)
+    if row is None or option is None:
+        flash(_t_or("admin.models.switch_refused", "Not switched: that model is not on offer here."), "warn")
+        return redirect(url_for("models_page") + "#switch")
+    before = load_config()
+    cfg.setdefault("assistant", {}).setdefault("models", {})[role] = value
+    if role == "programmer":
+        opencode = cfg["cloud"]["opencode"]
+        entry = value.replace(":", "/", 1)
+        opencode["model"] = entry
+        for key in ("primary", "secondary"):
+            if opencode.get(key) and opencode[key] != "local":
+                opencode[key] = entry
+    save_config(cfg)
+    live = write_live_models(cfg)
+    note_pending(services_affected(_without_live_changes(before, cfg) if live else before, cfg))
+    label = _t_or(f"admin.models.role_{role}", role)
+    if live:
+        flash(_t_or("admin.models.switch_done", "{role} is on {model} from the next message.",
+                    role=label, model=option["name"]), "ok")
+    else:
+        flash(_t_or("admin.models.switch_waits", "Saved, but it could not be applied live: deploy to use it."), "warn")
+    return redirect(url_for("models_page") + "#switch")
+
+
 @app.route("/models", methods=["GET", "POST"])
 @app.route("/models/catalog", endpoint="models_catalog")
 def models_page():
@@ -3779,7 +3896,8 @@ def models_page():
                         "room; lower a window or the slots, or remove a setup.",
                         ids=", ".join(unplaced)), "warn")
         save_config(cfg)
-        note_pending(services_affected(before, cfg))
+        note_pending(services_affected(_without_live_changes(before, cfg), cfg))
+        write_live_models(cfg)
         flash(translator("admin.models.saved", locale=current_locale(cfg)), "ok")
         # The Code card lives on the Code tab (codebench.html) and posts here.
         if request.form.get("next") == "coding":
@@ -4133,6 +4251,7 @@ def models_page():
     return render_template(
         "models.html",
         view=view,
+        switch=_switch_card(cfg) if view != "catalog" else {},
         speech=speech,
         harness={"enabled": bool(_harness.get("enabled")),
                  "long_tasks": bool(_harness.get("long_tasks"))},
@@ -6408,7 +6527,7 @@ def secrets_page():
         # opencode, which reads it when the Programmer picks a Claude model.
         "models": ["OPENCODE_API_KEY", "OPENROUTER_API_KEY",
                    "OLLAMA_API_KEY", "TOGETHER_API_KEY", "NANOGPT_API_KEY",
-                   "ANTHROPIC_API_KEY"],
+                   "ANTHROPIC_API_KEY", "OPENAI_API_KEY"],
         "required": [],
         "generated": [
             "HOMECORE_SECRET_KEY", "HOMECORE_DEBUG_API_KEY", "ADMIN_SECRET_KEY",

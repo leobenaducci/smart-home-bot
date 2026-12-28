@@ -55,6 +55,7 @@ from typing import Any
 
 from loguru import logger
 
+from nanobot.household import live_models
 from nanobot.household.runtime import RUNTIME
 
 _PROVIDERS: dict[tuple[str, str, bool], Any] = {}
@@ -151,6 +152,18 @@ def resolve_runtime(loop: Any, *, powerful: bool = False, profile: str | None = 
     d = cfg.agents.defaults
     route = role_route(d, powerful=powerful, profile=profile, vision=vision, plan=plan,
                        plan_step=plan_step, session_key=session_key)
+    # Switched on the settings page since this config was written.
+    if not (vision or plan or plan_step):
+        live = live_models.of(profile or ("powerful" if powerful else "everyday"))
+        if live and live[0] != (route[0] if route else d.model):
+            effort = route[2] if route else d.reasoning_effort_default
+            try:
+                if live[1] != d.provider:
+                    _provider_for(cfg, live[1], live[0], effort)
+                route = (*live, effort)
+            except Exception as exc:  # no key for it: the config's model answers
+                logger.warning("switched model {}/{} unavailable ({}); keeping the role's",
+                               live[1], live[0], exc)
     if route is None:
         return None
     model, provider_name, effort = route

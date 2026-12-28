@@ -239,3 +239,6 @@ services:
       - ${HOMECORE_HISTORY_DIR:-/var/lib/home-stack/state/home-core/history}:/app/history
       - ${HOMECORE_CERTS_DIR:-/var/lib/home-stack/state/home-core/certs}:/certs/
       - ${HOMECORE_DATA_DIR:-/var/lib/home-stack/state/home-core/data}:/app/backup_data
+      # The assistants' shared state, for live-models.json alone: the model the
+      # settings page has the Programmer on, without restarting the portal.
+      - ${NANOBOT_SHARED_STATE_DIR:-/var/lib/home-stack/state/nanobot-shared}:/shared-state:ro

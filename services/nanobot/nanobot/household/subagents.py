@@ -53,7 +53,7 @@ from loguru import logger
 from nanobot.agent.subagent import SubagentManager
 from nanobot.agent.tools.base import Tool, tool_parameters
 from nanobot.agent.tools.schema import BooleanSchema, StringSchema, tool_parameters_schema
-from nanobot.household import professions
+from nanobot.household import live_models, professions
 from nanobot.household.activity import ACTIVITY
 from nanobot.household.runtime import RUNTIME
 
@@ -96,7 +96,7 @@ def _strong_models(config: Any = None) -> set[str]:
     d = cfg.agents.defaults
     arms = (getattr(d, "model_rotation", None) or {}).get("powerful") or []
     return {m for m in (d.subagent_model_powerful, d.model_powerful,
-                        *(getattr(a, "model", "") for a in arms)) if m} | professions.models(cfg)
+                        *(getattr(a, "model", "") for a in arms)) if m} | professions.models(cfg) | live_models.strong()
 
 
 def subagent_runtime(parent: Any, *, complex: bool = False, rescue: bool = False,  # noqa: A002
@@ -132,6 +132,8 @@ def _subagent_model_runtime(parent: Any, cfg: Any, *, complex: bool, rescue: boo
         model = (d.subagent_model_powerful if complex else None) or d.subagent_model
         provider_name = (d.subagent_provider_powerful if complex and d.subagent_model_powerful
                          else d.subagent_provider)
+        if complex and model == d.model_powerful:   # it follows powerful, which may have been switched
+            model, provider_name = live_models.of("powerful") or (model, provider_name)
     if not model:
         return parent
     try:

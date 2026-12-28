@@ -443,7 +443,7 @@ FAKE_LOG = SCRATCH / "fake.log"
 env = {**os.environ, "OMP_SERVE_PORT": str(PORT), "OMP_SERVE_PASSWORD": "pw", "OMP_BIN": str(FAKE),
        "OMP_SERVE_STATE": str(SCRATCH / "state"), "OMP_SERVE_CWD": str(SCRATCH),
        "OMP_MODEL": "home/m", "OMP_IDLE_SECONDS": "3", "FAKE_LOG": str(FAKE_LOG),
-       "OMP_EXTRA_MODELS": "anthropic/claude-haiku-5-5", "OMP_CLOUD_THINKING": "medium",
+       "OMP_EXTRA_MODELS": "anthropic/claude-haiku-5-5,openai/gpt-6.2-sol", "OMP_CLOUD_THINKING": "medium",
        "OMP_REAP_EVERY": "0.5", "PI_CODING_AGENT_DIR": str(SCRATCH), "CLAUDE_CONFIG_DIR": "/nope",
        # The child gets an allowlist of the environment; FAKE_LOG is named into it.
        "OMP_PASS_ENV": "FAKE_LOG,FAKE_BAD_EXT",
@@ -532,6 +532,13 @@ try:
     check("a model the server was not given is refused", code == 400, (code, body))
     argvb = [json.loads(line)["argv"] for line in FAKE_LOG.read_text().splitlines()]
     check("and no omp was started for it", len(argvb) == started + 1, len(argvb))
+    n = len(argv())
+    call("POST", "/v1/turn", {"key": "conv-cloud", "text": "hi", "model": "openai/gpt-6.2-sol"}, stream=True)
+    check("switched to another cloud model: started again on it, on the same session",
+          len(argv()) == n + 1 and argv()[-1][argv()[-1].index("--model") + 1] == "openai/gpt-6.2-sol"
+          and "--continue" in argv()[-1], argv()[-1])
+    call("POST", "/v1/turn", {"key": "conv-cloud", "text": "hi", "model": "openai/gpt-6.2-sol"}, stream=True)
+    check("and only once", len(argv()) == n + 1)
 
     print("\nidle processes stop; the conversation resumes")
     time.sleep(4.5)
