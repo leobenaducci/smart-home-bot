@@ -78,6 +78,10 @@
     "anthropic": {
       "apiKey": "${ANTHROPIC_API_KEY}"
     },
+    "openai": {
+      "apiKey": "${OPENAI_API_KEY}",
+      "apiBase": "https://api.openai.com/v1"
+    },
     "ollama": {
       "apiKey": "${OLLAMA_API_KEY}",
       "apiBase": "${OLLAMA_URL}/v1"

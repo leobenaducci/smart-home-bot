@@ -1382,13 +1382,13 @@ def _opencode_restart_remedy(target) -> str:
 # it: a local or Anthropic turn whose omp is down is an error, not an opencode
 # turn. One cloud model and one local model is what the portal's two engines
 # can hold, so two cloud entries are refused here rather than half-working.
-PROGRAMMER_CLOUD_PROVIDERS = ("opencode-go", "opencode", "anthropic")
+PROGRAMMER_CLOUD_PROVIDERS = ("opencode-go", "opencode", "anthropic", "openai")
 # An Anthropic model is the one cloud shape omp runs without a provider block,
 # and omp-serve takes it per turn; the entry check and omp_cloud_model share
 # this so a name that passes one cannot be dropped by the other.
-ANTHROPIC_MODEL_RE = re.compile(r"anthropic/[A-Za-z0-9._-]{1,64}")
+OMP_CLOUD_MODEL_RE = re.compile(r"(?:anthropic|openai)/[A-Za-z0-9._-]{1,64}")
 PROGRAMMER_ENTRY_RE = re.compile(r"(opencode-go|opencode)/[A-Za-z0-9._:/@-]{1,120}|"
-                                 + ANTHROPIC_MODEL_RE.pattern)
+                                 + OMP_CLOUD_MODEL_RE.pattern)
 
 
 def programmer_models(cfg: dict) -> dict:
@@ -1422,7 +1422,7 @@ def programmer_models(cfg: dict) -> dict:
                          "order")
     local = "local" in entries
     fb = conf.get("fallback")
-    if (local or any(c.startswith("anthropic/") for c in clouds)) and not (isinstance(fb, dict) and fb.get("model")):
+    if (local or any(OMP_CLOUD_MODEL_RE.fullmatch(c) for c in clouds)) and not (isinstance(fb, dict) and fb.get("model")):
         raise SystemExit("cloud.opencode.primary/secondary need cloud.opencode.fallback.model: "
                          "the local model's settings, which omp-serve is also built from")
     return {"primary": primary, "secondary": secondary, "cloud": clouds[0] if clouds else "",
@@ -1434,15 +1434,54 @@ def omp_cloud_model(cfg: dict) -> str:
 
     Go was cancelled on 2026-12-10 and the Programmer moved to Anthropic; with
     the harness set to omp, its cloud turns run there too (omp-serve takes the
-    model per turn). Only Anthropic's own: omp knows it without a provider
-    block, so `anthropic/<model>` is the one shape that needs nothing else
-    rendered. Any other model stays on opencode.
+    model per turn). Only Anthropic's and OpenAI's own: omp knows both without
+    a provider block, so nothing else has to be rendered for them. Any other model stays on opencode.
     """
     fb = opencode_fallback(cfg)
     model = opencode_model(cfg)
-    if fb and fb.get("harness") == "omp" and ANTHROPIC_MODEL_RE.fullmatch(model):
+    if fb and fb.get("harness") == "omp" and OMP_CLOUD_MODEL_RE.fullmatch(model):
         return model
     return ""
+
+
+# The models the settings page switches a role between, and the roles it does
+# (docs/chatgpt.md). Both makers' own APIs, which every assistant's config
+# declares, so nothing has to be deployed for one to answer.
+SWITCH_MODELS = (("anthropic", "claude-haiku-5-5"), ("anthropic", "claude-sonnet-5-6"),
+                 ("anthropic", "claude-opus-5-6"), ("openai", "gpt-6-luna"), ("openai", "gpt-6.1-terra"),
+                 ("openai", "gpt-6.2-sol"), ("openai", "gpt-6.3-astra"))
+LIVE_PROVIDERS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
+LIVE_MODELS_FILE = "live-models.json"
+
+
+def switch_roles() -> tuple[str, ...]:
+    return ("everyday", "powerful", *KNOWN_PROFESSIONS)
+
+
+def live_models(cfg: dict) -> dict[str, dict[str, str]]:
+    """What a role runs on, for the assistants and the portal to read while
+    they run: {role: {model, provider}}, and `programmer_omp`, the model the
+    Programmer's cloud turns ask omp for. Written by the settings page on every
+    save and by each deploy, from the same settings.
+
+    Only roles on LIVE_PROVIDERS: any other provider may be one a running
+    assistant has no address for. Not a role that rotates between two models."""
+    assistant = cfg.get("assistant") or {}
+    models = assistant.get("models") or {}
+    out = {}
+    for role in switch_roles():
+        value = models.get(role)
+        if not isinstance(value, str) or role in (assistant.get("rotation") or {}):
+            continue
+        name, provider = split_model(value)
+        if provider in LIVE_PROVIDERS:
+            out[role] = {"model": name, "provider": provider}
+    # omp takes only the models it was started with (omp_cloud_env); any other
+    # waits for the deploy that names it.
+    omp = omp_cloud_model(cfg)
+    if tuple(omp.split("/", 1)) in SWITCH_MODELS:
+        out["programmer_omp"] = {"model": omp, "provider": omp.split("/", 1)[0]}
+    return out
 
 
 def programmer_omp_only(cfg: dict) -> bool:
@@ -2286,8 +2325,9 @@ def write_omp_serve(target, cfg: dict, cfgroot: str, root: str, members: list,
     password = derive_omp_password(shared)
     cloud_model = omp_cloud_model(cfg)
     anthropic_key = (secrets.get("ANTHROPIC_API_KEY") or "").strip()
-    if cloud_model and not anthropic_key:
-        out.warn("the Programmer's model is on Anthropic but ANTHROPIC_API_KEY is empty; "
+    openai_key = (secrets.get("OPENAI_API_KEY") or "").strip()
+    if cloud_model and not {"anthropic": anthropic_key, "openai": openai_key}[cloud_model.split("/", 1)[0]]:
+        out.warn(f"the Programmer's model is {cloud_model} but its maker's API key is empty; "
                  "its cloud turns stay on opencode")
         cloud_model = ""
     started, unchanged, failed = [], [], []
@@ -2312,8 +2352,7 @@ def write_omp_serve(target, cfg: dict, cfgroot: str, root: str, members: list,
             f"OMP_SERVE_PASSWORD={password}\n"
             f"OMP_BIN={omp_bin.replace('~', home, 1) if omp_bin.startswith('~') else omp_bin}\n"
             f"OMP_MODEL={fallback['provider']}/{OMP_MODEL_ID}\n"
-            + (f"OMP_EXTRA_MODELS={cloud_model}\nOMP_PASS_ENV=ANTHROPIC_API_KEY\n"
-               f"ANTHROPIC_API_KEY={anthropic_key}\n" if cloud_model and anthropic_key else "") +
+            + omp_cloud_env(cloud_model, anthropic_key, openai_key) +
             f"OMP_THINKING={fallback.get('omp_thinking') or 'off'}\n"
             + (f"OMP_CLOUD_THINKING={omp_cloud_thinking(cfg)}\n" if omp_cloud_thinking(cfg) else "") +
             f"OMP_TOOLS={OMP_TOOLS}{',web_search' if search else ''}\n"
@@ -4971,6 +5010,19 @@ PROGRAMMER_BASH_RULES = opencode_bash_rules(PROGRAMMER_SHELL)
 OMP_GUARD_SYSTEM = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt", "/etc/alternatives",
                     "/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/zero",
                     "/dev/urandom", "/etc/os-release"]
+
+
+def omp_cloud_env(cloud_model: str, anthropic_key: str, openai_key: str) -> str:
+    """The cloud models omp-serve may be asked for, and their keys: the
+    Programmer's own and every one the settings page can switch it to."""
+    keys = {"anthropic": anthropic_key, "openai": openai_key}
+    if not cloud_model or not keys.get(cloud_model.split("/", 1)[0]):
+        return ""
+    models = dict.fromkeys([cloud_model, *(f"{p}/{m}" for p, m in SWITCH_MODELS if keys[p])])
+    passed = [p for p, key in keys.items() if key]
+    return (f"OMP_EXTRA_MODELS={','.join(models)}\n"
+            f"OMP_PASS_ENV={','.join(LIVE_PROVIDERS[p] for p in passed)}\n"
+            + "".join(f"{LIVE_PROVIDERS[p]}={keys[p]}\n" for p in passed))
 
 
 def omp_servers(cfg: dict) -> dict[str, str]:
@@ -8619,6 +8671,21 @@ def deploy_service(name: str, spec: dict, cfg: dict, secrets: dict,
                 tmp.unlink(missing_ok=True)
             out.ok(f"{len(json.loads(rendered)['items'])} value(s) a commit may not "
                    f"carry, hashed for the code broker")
+
+        # The models the settings page switches while the assistants run. Here
+        # too, so a config edited by hand and deployed is not undone by what
+        # the page last wrote.
+        if unit.get("live_models"):
+            ldir = interpolate(unit["live_models"], cfg)
+            target.run(f"mkdir -p {shlex.quote(ldir)}")
+            tmp = Path(tempfile.mkstemp(suffix=".json")[1])
+            tmp.write_text(json.dumps(live_models(cfg)), encoding="utf-8")
+            tmp.chmod(0o644)
+            try:
+                target.push_file(tmp, f"{ldir}/{LIVE_MODELS_FILE}")
+                target.run(f"chmod 644 {shlex.quote(ldir)}/{LIVE_MODELS_FILE}")
+            finally:
+                tmp.unlink(missing_ok=True)
 
         if unit.get("family_directory"):
             dest = interpolate(unit["family_directory"], cfg)
