@@ -110,6 +110,13 @@ READER_SCOPES = frozenset({"wa-scout", "wa-cover", "mail-intake"})
 # conversation they were given and nothing to look anything else up with -- no
 # tool, no skill -- so there is nothing personal within reach to say.
 REPLY_SCOPES = frozenset({"wa-cover"})
+# The rest may look at a picture, read the calendar and use the shopping list,
+# and nothing else: a reader that had been told to make a reminder and had no
+# tool for one went looking, and called the climate control over a message
+# about a barbecue (2026-12-27). A reminder is a line in its answer, which the
+# portal reads and sets (home-core, _reader_reminders).
+READER_TOOLS = ("exec", "describe_image")   # exec: skill translations only (StepTools)
+READER_SKILLS = frozenset({"calendar", "grocery"})
 READER_TURN: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "household_reader_turn", default=False)
 
@@ -218,7 +225,22 @@ def tools(registry: ToolRegistry) -> ToolRegistry:
     return reg
 
 
+def reader_tools(registry: ToolRegistry) -> ToolRegistry:
+    """What a turn that reads other people's messages is given."""
+    from nanobot.household.plan_steps import StepTools
+
+    reg = StepTools()
+    for name in READER_TOOLS:
+        if (tool := registry.get(name)) is not None:
+            reg.register(tool)
+    return reg
+
+
 def skill_refusal(skill: str) -> str | None:
+    if READER_TURN.get() and skill not in READER_SKILLS:
+        return (f"The '{skill}' skill is not available while reading other people's messages, so it "
+                f"was not run. Here there are only {' and '.join(sorted(READER_SKILLS))}, and a reminder "
+                f"is a REMIND line in your answer. Do not look for another way.")
     if not PRIVATE_TURN.get() or skill not in BLOCKED_SKILLS:
         return None
     return (f"This is a private conversation: the '{skill}' skill would write or send "

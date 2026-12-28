@@ -60,7 +60,8 @@ async def test_the_kind_of_turn_reaches_the_runtime(monkeypatch, scope, reads_ot
         seen.update(kw, reader=private.READER_TURN.get(), private_chat=private.in_private_chat())
         return SimpleNamespace(content="SILENCE")
 
-    marked = ToolRegistry()
+    marked, readers = ToolRegistry(), ToolRegistry()
+    monkeypatch.setattr(private, "reader_tools", lambda registry: readers)
     monkeypatch.setattr(private, "runtime", lambda loop: SimpleNamespace(model="local"))
     monkeypatch.setattr(private, "tools", lambda registry: marked)
     loop = SimpleNamespace(tools=ToolRegistry(), process_direct=process_direct, model="m", bus=None)
@@ -76,6 +77,41 @@ async def test_the_kind_of_turn_reaches_the_runtime(monkeypatch, scope, reads_ot
             "channel": "websocket", "profile": "private"})
         assert r.status == 200, await r.text()
     assert seen["reader"] is reads_others and seen["private_chat"] is not reads_others
-    assert (seen["tools"] is not marked) is answers_them
+    assert (seen["tools"] is marked) is not reads_others
+    assert (seen["tools"] is readers) is (reads_others and not answers_them)
     if answers_them:
         assert seen["tools"].tool_names == []
+
+
+def test_a_reader_has_eyes_and_its_two_skills_and_nothing_that_acts():
+    """One set the climate over a message about a barbecue (2026-12-27)."""
+    from nanobot.agent.tools.base import Tool
+    from nanobot.agent.tools.registry import ToolRegistry
+
+    def tool(called):
+        class Named(Tool):
+            name = called
+            description = "x"
+            parameters = {"type": "object", "properties": {}}
+
+            async def execute(self, **kwargs):
+                return "ran"
+        return Named()
+
+    everything = ToolRegistry()
+    for name in ("exec", "describe_image", "cron", "message", "read_file", "grep", "mcp_devices_set",
+                 "mcp_homeassistant_climate__HassClimateSetTemperature", "mcp_anything_else"):
+        everything.register(tool(name))
+    given = private.reader_tools(everything)
+    assert sorted(given.tool_names) == ["describe_image", "exec"]
+    assert [d["function"]["name"] for d in given.get_definitions()] == ["describe_image"]
+    assert given.prepare_call("exec", {"command": "rm -rf /"})[2]
+
+    turn, read = _turn(True)
+    try:
+        assert private.skill_refusal("calendar") is None and private.skill_refusal("grocery") is None
+        for skill in ("home-assistant", "devices", "chores", "file-share", "paperless", "whatsapp"):
+            assert "REMIND" in private.skill_refusal(skill)
+    finally:
+        private.READER_TURN.reset(read)
+        private.PRIVATE_TURN.reset(turn)

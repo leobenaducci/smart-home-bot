@@ -4263,6 +4263,8 @@ def chat_api_upcoming():
     reminders = _upcoming_reminders(username, limit)
     items = [{'kind': 'reminder', 'text': _reminder_text(r.get('name')), 'at_ms': r.get('next_run_at_ms'),
               'recurring': bool(r.get('recurring'))} for r in (reminders or [])]
+    items += [{'kind': 'reminder', 'text': text[:80], 'at_ms': at * 1000, 'recurring': False}
+              for _, text, at in _reader_pending(username)[:limit]]
     try:
         items += _upcoming_tasks(username)
     except Exception:                                              # noqa: BLE001
@@ -8517,6 +8519,11 @@ def _event_context_block(username, content, space=None, now_ms=None):
         when = datetime.fromtimestamp(int(m.get("ts") or 0) / 1000, TASKS_TZ).strftime("%H:%M")
         kind = EVENT_KINDS.get(re.sub(r'-\d+$', '', m.get('ev') or ''), 'background message')
         text = re.sub(r'\s+', ' ', m.get('text') or '').strip()[:600]
+        if m.get('rem'):
+            # Somebody's words from a WhatsApp or an email: they stay in the house.
+            text = ('a reminder made from it, whose words are not shown to you. If they are answering that '
+                    '(done, later, another time, cancel it), you cannot change it from here: tell them to '
+                    'use the buttons under it.')
         if m.get('alert_from'):
             who = m['alert_from']
             kind = f"alert from {who}'s assistant"
@@ -8545,6 +8552,27 @@ def _event_context_block(username, content, space=None, now_ms=None):
             'a background task, which you have no other record of. What they write next may be '
             'an answer to them -- for a chore reminder, "ya lo hice", "no puedo" or '
             '"recordame más tarde" is about that chore.]\n' + '\n'.join(lines))
+
+
+_REMINDER_WORDS_RE = re.compile(r'recordator|recu[eé]rda|recordar|remind|pendiente|agenda', re.I)
+
+
+def _reader_reminders_line(username, content, space):
+    """What Alfred is told, when reminders come up, about the ones his readers
+    set, which are not in his own list: in Private what they say, elsewhere
+    only that they exist -- they carry other people's messages."""
+    if (space and space not in PRIVATE_SPACES) or not _REMINDER_WORDS_RE.search(content or ''):
+        return ''
+    kept = _reader_pending(username)
+    if not kept:
+        return ''
+    if space:
+        return ('[Besides the reminders you can list, these were set from their WhatsApp and email. They are '
+                'changed with the buttons under the message that announced each one, not by you:\n'
+                + '\n'.join(f'- {_reminder_when(username, at)}: {text}' for _, text, at in kept[:20]) + ']')
+    return (f'[Besides the reminders you can list, they have {len(kept)} set from their WhatsApp and email, whose '
+            'words you are not shown. If they ask what reminders they have, say so: each one is in this chat, in '
+            'the message that announced it, with buttons to change or drop it, and on the phone widget.]')
 
 
 def _valid_here(body):
@@ -8622,6 +8650,9 @@ def _compose_turn_content(username, content, images, docs, space, seed=None,
     events_block = '' if seed else _event_context_block(username, content, space)
     if events_block:
         text = f'{_turn_context(events_block)}\n\n{text}' if text else _turn_context(events_block)
+    kept = _reader_reminders_line(username, content, space)
+    if kept:
+        text = f'{_turn_context(kept)}\n\n{text}' if text else _turn_context(kept)
     came_back = _delegations_untold(username, conv, space)
     if came_back:
         text = f'{_turn_context(came_back)}\n\n{text}' if text else _turn_context(came_back)
@@ -20134,6 +20165,7 @@ LOGIN_KEYED_TABLES = (
     ('whatsapp.db', 'call_recordings', 'username'),
     ('whatsapp.db', 'wa_unseen', 'username'),
     ('whatsapp.db', 'reader_asks', 'username'),
+    ('whatsapp.db', 'reader_reminders', 'username'),
     ('themes.db', 'themes', 'username'),
     # The projects registry. `_projects_visible_to` ends its WHERE with
     # `OR p.created_by = ?` against the name the session carries, and
@@ -24268,6 +24300,12 @@ def init_wa_db():
                  "username TEXT NOT NULL, scope TEXT NOT NULL, day TEXT NOT NULL, source TEXT NOT NULL, "
                  "question TEXT NOT NULL, options TEXT NOT NULL, created INTEGER NOT NULL, "
                  "state TEXT NOT NULL DEFAULT 'pending', answer TEXT NOT NULL DEFAULT '')")
+    if 'reminder' not in {r[1] for r in conn.execute('PRAGMA table_info(reader_asks)')}:
+        conn.execute('ALTER TABLE reader_asks ADD COLUMN reminder INTEGER NOT NULL DEFAULT 0')
+    # A reminder a reader set (_reader_set). state: pending | rung | done | gone.
+    conn.execute("CREATE TABLE IF NOT EXISTS reader_reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                 "username TEXT NOT NULL, scope TEXT NOT NULL, source TEXT NOT NULL, text TEXT NOT NULL, "
+                 "at INTEGER NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending')")
     # A picture sent on WhatsApp, waiting to be looked at. state: pending |
     # document (judged one, not filed yet) | filed | other | failed. The row
     # stays after the file goes, so a redelivered message is not judged twice.
@@ -25059,7 +25097,7 @@ def _wa_scout_transcript(rows, owner_ids):
 # A reminder is skipped only for the very same thing (household decision,
 # 2026-12-22): one for a similar matter, or for another hour, is made.
 SAME_REMINDER = (
-    '(1b) They have it already. When there is a day in it, list your reminders and look at '
+    '(1b) They have it already. When there is a day in it, look at the reminders listed here and at '
     'their calendar for that day, and compare four things: what it is, who it is for, the '
     'date, and the time of the event itself (not the time a reminder rings, which may be '
     'earlier). All four equal, in whatever words: make nothing, ask nothing, answer exactly '
@@ -25070,7 +25108,8 @@ SAME_REMINDER = (
     'Pili\'s on Monday 4th at 9:30 are three new ones.')
 
 
-def _wa_scout_prompt(chat, is_group, transcript, today, urgent_chat_id='', is_self=False, is_call=False):
+def _wa_scout_prompt(chat, is_group, transcript, today, urgent_chat_id='', is_self=False, is_call=False,
+                     have=''):
     where = f'the group "{chat}"' if is_group else f'the chat with {chat}' if chat else 'a one-to-one chat'
     # No rules here. The notification rules are for other apps' alerts on the
     # phone ("solo leelas" is about those); what in WhatsApp is worth telling
@@ -25122,9 +25161,11 @@ def _wa_scout_prompt(chat, is_group, transcript, today, urgent_chat_id='', is_se
         'now): answer one short line starting "ALERT:" with who wrote it, in which chat, '
         "and what it says. Do this even when it is nothing to put in the calendar.",
         SAME_REMINDER,
+        *([have] if have else []),
         "(2) It clearly affects the user at a known day and time "
-        "(an appointment, a plan they agreed to, a deadline, a payment due): make it now with your reminder tool, at the event's time or a sensible time before it, and "
-        'answer in one short line starting "CREATED:" saying what and when.',
+        "(an appointment, a plan they agreed to, a deadline, a payment due): set a reminder: "
+        'answer in one short line starting "CREATED:" saying what and when, and under it its REMIND line. '
+        + READER_REMIND_RULE,
         *([
             "This chat is the user's own notes: they send things here to themselves to be "
             "reminded of them. Whatever has a day and a time here, and is not there already, is (2), for them or "
@@ -25157,7 +25198,7 @@ WA_UNSEEN_EVERY_S = 60
 WA_UNSEEN_BATCH = 4              # pictures in one turn; each takes a look of its own
 WA_UNSEEN_ASKS = 3               # times he is asked to look before his answer is taken without it
 _WA_SEEN_RE = re.compile(r'\W*SEEN:\s*\w', re.I)
-_WA_SEEN_ANSWER_RE = re.compile(r'\b(?:ALERT|CREATED|ADDED|ASK):.*', re.S)
+_WA_SEEN_ANSWER_RE = re.compile(r'\b(?:ALERT|CREATED|ADDED|ASK|REMIND):.*', re.S)
 WA_IMAGE_TAG_RE = re.compile(r'\n?\[image: [^\]\n]*\]')
 # What the bridge writes when a picture has no words with it.
 WA_IMAGE_BARE_RE = re.compile(r'\A\s*(?:\[Image\]\s*)?\Z')
@@ -25261,7 +25302,7 @@ def _wa_unseen_read(username, chat_id, chat, is_group, is_self, ids, tries=0):
     # Never a reply written for the user: it would come hours late.
     reply = _alfred_notify(username, _wa_scout_prompt(chat, is_group, shown,
                                                       datetime.now(TASKS_TZ).strftime('%A %Y-%m-%d %H:%M'),
-                                                      '', is_self),
+                                                      '', is_self, have=_reader_have(username)),
                            persist=False, scope=WA_SCOUT_SCOPE, profile=WA_SCOUT_PROFILE, timeout=420)
     if reply is None or reply.strip().startswith(WA_SCOUT_LOCAL_DOWN) or _vision_lent():
         return False
@@ -25395,7 +25436,8 @@ def _wa_scout_chat(username, name, chat_id, chat, is_group, owner_ids):
             urgent = _wa_urgent_allowed(username, chat_id)
             reply = _alfred_notify(username, _wa_scout_prompt(chat, is_group, shown, today,
                                                               chat_id if urgent else '',
-                                                              bool(mode_row and mode_row[1]), is_call),
+                                                              bool(mode_row and mode_row[1]), is_call,
+                                                              _reader_have(username)),
                                    persist=False, scope=WA_SCOUT_SCOPE, profile=WA_SCOUT_PROFILE,
                                    timeout=420)   # a cold local model loads for minutes
             # The Private profile answers a busy or absent local model with
@@ -25461,7 +25503,7 @@ _ASK_ALTERNATIVE_RE = re.compile(
     r'cuánt[oa]s?|what|which|when|where|how|who|why)(?=[\s,?]|$)', re.I)
 
 
-_READER_ANSWER_RE = re.compile(r'^[ \t*]*((?:PHISHING|ALERT|CREATED|ADDED|ASK|DONE):.*)', re.M | re.S)
+_READER_ANSWER_RE = re.compile(r'^[ \t*]*((?:PHISHING|ALERT|CREATED|ADDED|ASK|DONE|REMIND):.*)', re.M | re.S)
 
 
 def _reader_answer(text):
@@ -25497,18 +25539,19 @@ def _ask_split(username, text):
     return clean, [t_for(username, 'common.yes'), t_for(username, 'common.no')]
 
 
-def _ask_new(username, scope, source, question, options):
+def _ask_new(username, scope, source, question, options, reminder=0):
     """Keep a question until it is answered. Its id, or None: a question that
     cannot be kept is still asked, without buttons."""
     now = int(time.time())
     try:
         conn = _wa_conn()
         try:
-            conn.execute('DELETE FROM reader_asks WHERE created < ?', (now - ASK_KEEP_S,))
+            conn.execute("DELETE FROM reader_asks WHERE created < ? AND reminder NOT IN "
+                         "(SELECT id FROM reader_reminders WHERE state = 'pending')", (now - ASK_KEEP_S,))
             return conn.execute(
-                'INSERT INTO reader_asks (username, scope, day, source, question, options, created) '
-                'VALUES (?,?,?,?,?,?,?)', (username, scope, _tasks_today().isoformat(), source or '',
-                                           question, json.dumps(options), now)).lastrowid
+                'INSERT INTO reader_asks (username, scope, day, source, question, options, created, reminder) '
+                'VALUES (?,?,?,?,?,?,?,?)', (username, scope, _tasks_today().isoformat(), source or '',
+                                             question, json.dumps(options), now, reminder or 0)).lastrowid
         finally:
             conn.close()
     except sqlite3.Error:
@@ -25560,17 +25603,25 @@ def _ask_take(username, ask, answer):
     return _ask_rows(username, [ask]).get(ask)
 
 
-def _ask_prompt(source, question, answer, today):
+def _ask_prompt(source, question, answer, today, have='', rem=None):
+    """*rem*: (what, when) of the reminder the answer was typed under."""
     return '\n'.join([
         f'[HomeCore system] The user answered a question of yours. Now it is {today}.',
-        f'You had read something from {source or "their messages"} and asked them: "{question}"',
-        f'Their answer: "{answer}"',
-        'Do now what that answer asks for, with your own tools: usually a reminder, at the time '
-        'or a sensible time before it.',
-        SAME_REMINDER,
+        *([f'You had read something from {source or "their messages"} and told them: "{question}"',
+           f'It is about this reminder, which is set for {rem[1]}: "{rem[0]}"',
+           f'What they typed under it: "{answer}"',
+           'To move or change it, write its REMIND line as it should be now: it replaces that one. To drop it, '
+           'write the line "REMIND: none".'] if rem else
+          [f'You had read something from {source or "their messages"} and asked them: "{question}"',
+           f'Their answer: "{answer}"',
+           'Do now what that answer asks for: usually a reminder.']),
+        READER_REMIND_RULE,
+        *([] if rem else [SAME_REMINDER]),
+        *([have] if have else []),
         'Then answer one short line, in their language, starting "DONE:" saying what you did, or what '
         'they should do themselves now if it is not something you can do (never say you did '
-        'something you did not: nothing is noted, pending or categorised unless a tool of yours just did it).',
+        'something you did not: nothing is noted, pending, categorised or set unless a tool of yours just did it or '
+        'its REMIND line is under your answer).',
         'If you still miss one thing you cannot do it without (the day, the time), answer instead one '
         'short question starting "ASK:" ' + ASK_OPTIONS_RULE,
         f'If the answer leaves nothing to do, answer exactly "{WA_SCOUT_SILENT}".',
@@ -25582,19 +25633,26 @@ def _ask_work(ask):
     """Hand one answer back to the reader that asked, and tell what came of it."""
     conn = _wa_conn()
     try:
-        row = conn.execute("SELECT username, scope, day, source, question, answer FROM reader_asks "
-                           "WHERE id = ? AND state = 'answering'", (ask,)).fetchone()
+        row = conn.execute("SELECT username, scope, day, source, question, answer, options, reminder "
+                           "FROM reader_asks WHERE id = ? AND state = 'answering'", (ask,)).fetchone()
+        rem = conn.execute('SELECT id, text, at, state FROM reader_reminders WHERE id = ? AND username = ?',
+                           (row[7], row[0])).fetchone() if row and row[7] else None
+        if rem and _reminder_pressed(conn, row[0], rem[0], row[5], json.loads(row[6])):
+            conn.execute("UPDATE reader_asks SET state = 'done' WHERE id = ?", (ask,))
+            return
     finally:
         conn.close()
     if not row:
         return
-    username, scope, day, source, question, answer = row
+    username, scope, day, source, question, answer = row[:6]
     reply = None
     for wait in (0, *ASK_RETRY_S):
         time.sleep(wait)
         # The day it was asked: that session is the one that read the message.
         reply = _alfred_notify(username, _ask_prompt(source, question, answer,
-                                                     datetime.now(TASKS_TZ).strftime('%A %Y-%m-%d %H:%M')),
+                                                     datetime.now(TASKS_TZ).strftime('%A %Y-%m-%d %H:%M'),
+                                                     _reader_have(username),
+                                                     (rem[1], _reminder_when(username, rem[2])) if rem else None),
                                day, persist=False, scope=scope, profile=WA_SCOUT_PROFILE, timeout=420)
         if reply is not None and not reply.strip().startswith(WA_SCOUT_LOCAL_DOWN):
             break
@@ -25612,29 +25670,205 @@ def _ask_work(ask):
     text = _reader_answer(reply)
     if text.upper().startswith(WA_SCOUT_SILENT) or _NOTIF_SILENT_RE.match(text):
         return
+    text, reminders, claimed = _reader_reminders(text)
     text, options = _ask_split(username, text)
     head = re.match(r'(ASK|DONE|CREATED|ADDED|ALERT)\s*:\s*', text, re.I)
     line = text[head.end():].strip() if head else text
     if head and head.group(1).upper() == 'ASK':
         _reader_tell(username, scope, source, line, t_for(username, 'chat.wa_scout.asked'),
-                     'question', options=options)
+                     'question', options=options, rem=rem and rem[0])
+    elif claimed or (head and head.group(1).upper() == 'CREATED'):
+        _reader_set(username, scope, source, line, reminders, claimed, rem and rem[0])
     elif line:
         _reader_tell(username, scope, source, line, 'Alfred')
 
 
 def _reader_tell(username, scope, source, line, title, tags='speech_balloon', options=None,
-                 push=True, priority=None):
+                 push=True, priority=None, rem=None):
     """One line from a reader: in the person's chat, and pushed when they are
-    not looking. *options* (a list, even empty) makes it a question to answer."""
-    ask = None if options is None else _ask_new(username, scope, source, line, options)
+    not looking. *options* (a list, even empty) makes it a question to answer;
+    *rem* is the reminder it is about, which those answers then change."""
+    ask = None if options is None else _ask_new(username, scope, source, line, options, rem)
     mark = '📧 ' if scope == MAIL_INTAKE_SCOPE else '💬 ' if source else ''
     append_user_history(username, {'role': 'bot', 'text': mark + (f'{source}: ' if source else '') + line,
                                    'ts': int(time.time() * 1000), 'ev': scope,
-                                   **({'ask': ask} if ask else {})})
+                                   **({'ask': ask} if ask else {}), **({'rem': rem} if rem else {})})
     topic = _ntfy_topic(username)
     if push and topic and not _user_watching(username):
         send_ntfy(topic, line[:200], title=title, tags=tags, click=chat_link(), priority=priority,
                   **({'actions': _ask_actions(username, ask, options)} if ask else {}))
+
+
+# --- A reader's reminders --------------------------------------------------------
+#
+# The readers run on the house's own model, whose turns have no reminder tool:
+# what the assistant schedules is run by its everyday model when it is due, and
+# that one is hosted. So from the day they moved there they were told to make
+# reminders and could not, and in the end one told its person to write it down
+# themselves (2026-12-27). Now the reader writes what and when; the portal sets
+# it, is the one that says so, and rings it, with no model in between.
+
+READER_REMIND_RULE = (
+    'A reminder is not made with a tool: you write it and the house sets it. Each one is a line of its own '
+    'under your answer, "REMIND: YYYY-MM-DD HH:MM | what", with the moment it should ring (choose it '
+    'yourself when nobody said: a sensible time before the event, in time to act on it, never at night) and, in '
+    'their language, what it is about in words that make sense alone that day, with the time of the event '
+    'if it has one and never "today" or "tomorrow": it is read when it rings. For example: "REMIND: 2027-01-07 17:00 | Reunión de padres a las 18:00 en el aula". '
+    'Without that line nothing is set. Your tools here are looking at pictures, reading their calendar and the '
+    'shopping list; there is no other, so do not look for one.')
+READER_REMIND_MAX = 5
+READER_SNOOZE_S = 900            # what "later" is on every other reminder (REMINDER_SNOOZE_MINUTES)
+READER_RING_EVERY_S = 15
+_REMIND_LINE_RE = re.compile(r'^[ \t*`"-]*REMIND[ \t*]*:(.*)$', re.I | re.M)
+_REMIND_RE = re.compile(r'[ \t*]*(\d{4}-\d{2}-\d{2})[ \tT]+(\d{1,2}:\d{2})(?::\d{2})?[ \t*]*\|(.*)')
+
+
+def _reader_reminders(text):
+    """(the answer without its REMIND lines, [(when, what)], what it asked for).
+
+    The last is None when it wrote no such line, 'none' to drop the one it is
+    about, and 'set' otherwise -- also when no line could be used (a day that
+    does not exist, a time gone by), which is not the same as not asking."""
+    found, claimed, now = [], None, time.time()
+    for raw in _REMIND_LINE_RE.findall(text or ''):
+        if raw.strip(' \t*`".').lower() == 'none':
+            claimed = claimed or 'none'
+            continue
+        claimed = 'set'
+        m = _REMIND_RE.match(raw)
+        what = re.sub(r'\s+', ' ', m.group(3)).strip(' *`"')[:300] if m else ''
+        try:
+            at = int(datetime.strptime(f'{m.group(1)} {m.group(2)}', '%Y-%m-%d %H:%M')
+                     .replace(tzinfo=TASKS_TZ).timestamp()) if what else 0
+        except ValueError:
+            continue
+        if at > now and (at, what) not in found:
+            found.append((at, what))
+    return _REMIND_LINE_RE.sub('', text or '').strip(), found[:READER_REMIND_MAX], claimed
+
+
+def _reminder_when(username, at):
+    """"jueves 31/12, 11:00", in the person's language."""
+    d = datetime.fromtimestamp(at, TASKS_TZ)
+    return f"{t_for(username, f'menu.weekday.{d.weekday()}').lower()} {d.day}/{d.month}, {d:%H:%M}"
+
+
+def _reader_pending(username):
+    conn = _wa_conn()
+    try:
+        return conn.execute("SELECT id, text, at FROM reader_reminders WHERE username = ? AND state = 'pending' "
+                            'ORDER BY at, id', (username,)).fetchall()
+    except sqlite3.Error:                # the chat and the widget go on without them
+        app.logger.exception('reader reminders: not read')
+        return []
+    finally:
+        conn.close()
+
+
+def _reader_have(username):
+    """The reminders there are, for the reader to compare with: the ones made
+    in conversation, which their assistant keeps, and the readers' own."""
+    have = [(r.get('next_run_at_ms', 0) // 1000, str(r.get('name') or ''))
+            for r in (_upcoming_reminders(username, 20) or [])]
+    have += [(at, text) for _, text, at in _reader_pending(username)]
+    return ('Reminders they already have (when each rings, and what it is):\n'
+            + ('\n'.join(f'- {datetime.fromtimestamp(at, TASKS_TZ):%A %Y-%m-%d %H:%M}: {what}'
+                         for at, what in sorted(have)[:40]) or '(none)'))
+
+
+def _reader_set(username, scope, source, line, reminders, claimed, rem=None):
+    """Set what a reader asked for and tell the person what was really set.
+    'created', 'asked' when it gave no moment that can be used, 'gone' when it
+    dropped *rem*, 'nothing' when they had them all already."""
+    conn = _wa_conn()
+    try:
+        if claimed == 'none' and not reminders:
+            if rem:
+                conn.execute("UPDATE reader_reminders SET state = 'gone' WHERE id = ?", (rem,))
+                _reader_tell(username, scope, source, line or t_for(username, 'chat.reader_rem.dropped'), 'Alfred')
+            return 'gone'
+        made, replaces = [], rem
+        for at, what in reminders:
+            same = conn.execute("SELECT text FROM reader_reminders WHERE username = ? AND at = ? "
+                                "AND state = 'pending' AND id != ?", (username, at, replaces or 0)).fetchall()
+            if what.casefold() in [r[0].casefold() for r in same]:
+                continue
+            if replaces:
+                conn.execute("UPDATE reader_reminders SET text = ?, at = ?, state = 'pending' WHERE id = ?",
+                             (what, at, replaces))
+                conn.execute("UPDATE reader_asks SET state = 'done' WHERE reminder = ? AND state = 'pending'",
+                             (replaces,))
+                made.append((replaces, at, what))
+                replaces = None
+                continue
+            made.append((conn.execute(
+                'INSERT INTO reader_reminders (username, scope, source, text, at, created) VALUES (?,?,?,?,?,?)',
+                (username, scope, source or '', what, at, int(time.time()))).lastrowid, at, what))
+    finally:
+        conn.close()
+    if not made and reminders:
+        return 'nothing'
+    if not made:
+        _reader_tell(username, scope, source,
+                     f'{line} — ' * bool(line) + t_for(username, 'chat.reader_rem.when'),
+                     t_for(username, 'chat.wa_scout.asked'), 'question', options=[], rem=rem)
+        return 'asked'
+    title = t_for(username, 'chat.wa_scout.created')
+    for n, at, what in made:
+        said = line if line and len(made) == 1 else what
+        _reader_tell(username, scope, source, f'{said} ⏰ {_reminder_when(username, at)}',
+                     f'{title} · {source}' if source else title, 'calendar',
+                     options=[t_for(username, 'chat.reader_rem.drop')], rem=n)
+    app.logger.info('reader reminder: %d set for %s', len(made), username)
+    return 'created'
+
+
+def _reminder_pressed(conn, username, rem, answer, options):
+    """One of a reminder's own buttons, which need no model to be understood.
+    False for anything else: what was typed, or an answer the reader offered."""
+    drop, done, later = (t_for(username, f'chat.reader_rem.{k}') for k in ('drop', 'done', 'later'))
+    if answer not in options or options not in ([drop], [done, later]):
+        return False
+    if answer == later:
+        conn.execute("UPDATE reader_reminders SET state = 'pending', at = ? WHERE id = ?",
+                     (int(time.time()) + READER_SNOOZE_S, rem))
+    else:
+        conn.execute('UPDATE reader_reminders SET state = ? WHERE id = ?',
+                     ('gone' if answer == drop else 'done', rem))
+    app.logger.info('reader reminder: %s answered one', username)
+    return True
+
+
+def _reminders_ring():
+    """The ones that are due, late ones too: the portal may have been off."""
+    conn = _wa_conn()
+    try:
+        due = conn.execute("SELECT id, username, scope, source, text FROM reader_reminders "
+                           "WHERE state = 'pending' AND at <= ? ORDER BY at, id", (int(time.time()),)).fetchall()
+        for n, *_ in due:
+            conn.execute("UPDATE reader_reminders SET state = 'rung' WHERE id = ?", (n,))
+            # "Do not remind me" is no longer the question.
+            conn.execute("UPDATE reader_asks SET state = 'done' WHERE reminder = ? AND state = 'pending'", (n,))
+    finally:
+        conn.close()
+    for n, username, scope, source, text in due:
+        try:
+            # The clock is what the phone rings for on silent, for whoever asked it to.
+            _reader_tell(username, scope, source, f'⏰ {text}', t_for(username, 'chat.reader_rem.rings'),
+                         'alarm_clock', options=[t_for(username, 'chat.reader_rem.done'),
+                                                 t_for(username, 'chat.reader_rem.later')], rem=n)
+        except Exception:                                          # noqa: BLE001
+            app.logger.exception('reader reminder: one of %s did not ring', username)
+    return len(due)
+
+
+def _reminders_loop():
+    while True:
+        try:
+            _reminders_ring()
+        except Exception:                                          # noqa: BLE001
+            app.logger.exception('reader reminders')
+        time.sleep(READER_RING_EVERY_S)
 
 
 def _asks_resume():
@@ -25656,12 +25890,15 @@ def _wa_scout_deliver(username, chat, reply, sent=False):
     if not text or text.upper().startswith(WA_SCOUT_SILENT) or _NOTIF_SILENT_RE.match(text):
         return 'nothing'
     up = text.upper()
-    kind = ('created' if up.startswith('CREATED') else 'asked' if up.startswith('ASK')
+    kind = ('created' if up.startswith(('CREATED', 'REMIND')) else 'asked' if up.startswith('ASK')
             else 'added' if up.startswith('ADDED') else 'alert' if up.startswith('ALERT')
             else 'replied' if up.startswith('REPLIED') else None)
     if kind is None and not sent:
         return 'nothing'          # not one of the answers it may give: never pushed
+    text, reminders, claimed = _reader_reminders(text)
     line = text.split(':', 1)[1].strip() if ':' in text else text
+    if kind == 'created':
+        return _reader_set(username, WA_SCOUT_SCOPE, chat, line, reminders, claimed)
     # What went out is the gate's to say, not the model's: "REPLIED" with
     # nothing sent is an alert about something urgent that got no answer, and
     # a reply that went out is always told, whatever the model answered.
@@ -25672,11 +25909,13 @@ def _wa_scout_deliver(username, chat, reply, sent=False):
     line, options = _ask_split(username, line)
     title = t_for(username, f'chat.wa_scout.{kind}')
     _reader_tell(username, WA_SCOUT_SCOPE, chat, line, f'{title} · {chat}' if chat else title,
-                 {'created': 'calendar', 'added': 'shopping_cart',
+                 {'added': 'shopping_cart',
                   'alert': 'warning', 'replied': 'speech_balloon'}.get(kind, 'question'),
                  options=options if kind == 'asked' else None,
                  # Something that cannot wait: heard on a silenced phone too.
                  priority=NTFY_HIGH if kind == 'alert' else None)
+    if reminders and kind != 'asked':        # an alert, or the shopping, with a date in it too
+        _reader_set(username, WA_SCOUT_SCOPE, chat, '', reminders, claimed)
     return kind
 
 
@@ -25991,6 +26230,7 @@ def start_wa_scout():
     _wa_scout_started = True
     threading.Thread(target=_calls_loop, daemon=True, name='calls').start()
     threading.Thread(target=_asks_resume, daemon=True, name='reader-asks').start()
+    threading.Thread(target=_reminders_loop, daemon=True, name='reader-reminders').start()
     if WA_SCOUT:
         threading.Thread(target=_wa_scout_loop, daemon=True, name='wa-scout').start()
         threading.Thread(target=_wa_cover_loop, daemon=True, name='wa-cover').start()
@@ -26365,7 +26605,7 @@ def _document_send(username, dest, att):
     return True, str(body.get('summary') or '')[:200]
 
 
-def _mail_intake_prompt(mail, how, filed, today):
+def _mail_intake_prompt(mail, how, filed, today, have=''):
     who = f'{mail.sender_name} <{mail.sender}>' if mail.sender_name else mail.sender
     origin = ('which the user sent to their documents address themselves' if how == 'sent'
               else "forwarded from the user's own mailbox")
@@ -26400,9 +26640,11 @@ def _mail_intake_prompt(mail, how, filed, today):
         'their accounts, a payment that failed, health, safety, school): answer one short '
         'line starting "ALERT:" saying who wrote and what it says.',
         SAME_REMINDER,
+        *([have] if have else []),
         '(2) It clearly asks something of them at a known day and time (an appointment, '
-        'a payment due date, a deadline, a delivery that needs them home): make it now with your reminder tool, at the time or a sensible time before it, and answer one '
-        'short line starting "CREATED:" saying what and when.',
+        'a payment due date, a deadline, a delivery that needs them home): set a reminder: answer one '
+        'short line starting "CREATED:" saying what and when, and under it its REMIND line. '
+        + READER_REMIND_RULE,
         '(3) It might need one but you are not sure, or only they can say (whether a purchase '
         'was theirs): make nothing, and answer one short question starting "ASK:" '
         + ASK_OPTIONS_RULE,
@@ -26431,7 +26673,8 @@ def _mail_intake_tell(username, mail_from, line, kind, push=True, urgent=False, 
 def _mail_intake_deliver(username, mail, reply, filed):
     text = (reply or '').strip()
     up = text.upper()
-    kind = ('created' if up.startswith('CREATED') else 'asked' if up.startswith('ASK')
+    text, reminders, claimed = _reader_reminders(text)
+    kind = ('created' if up.startswith(('CREATED', 'REMIND')) else 'asked' if up.startswith('ASK')
             else 'alert' if up.startswith('ALERT') else 'phishing' if up.startswith('PHISHING')
             else None)
     sender = mail.sender_name or mail.sender
@@ -26446,8 +26689,12 @@ def _mail_intake_deliver(username, mail, reply, filed):
         line, options = _ask_split(username, text.split(':', 1)[1].strip() if ':' in text else text)
         if filed:
             line += t_for(username, 'push.mail_docs', n=len(filed))
+        if kind == 'created':
+            return _reader_set(username, MAIL_INTAKE_SCOPE, sender, line, reminders, claimed)
         _mail_intake_tell(username, sender, line, kind, urgent=kind == 'alert',
                           options=options if kind == 'asked' else None)
+        if reminders and kind == 'alert':
+            _reader_set(username, MAIL_INTAKE_SCOPE, sender, '', reminders, claimed)
         return kind
     if filed:
         # Nothing to do about it, but a document arrived: said in the chat,
@@ -26653,7 +26900,7 @@ def _mail_intake_message(conn, account_id, uid, raw, whitelist):
             reply = WA_SCOUT_SILENT
         else:
             today = datetime.now(TASKS_TZ).strftime('%A %Y-%m-%d %H:%M')
-            reply = _alfred_notify(username, _mail_intake_prompt(mail, how, names, today),
+            reply = _alfred_notify(username, _mail_intake_prompt(mail, how, names, today, _reader_have(username)),
                                    persist=False, scope=MAIL_INTAKE_SCOPE,
                                    profile=WA_SCOUT_PROFILE, timeout=420)
             if reply is None or reply.strip().startswith(WA_SCOUT_LOCAL_DOWN):

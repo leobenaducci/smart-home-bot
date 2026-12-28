@@ -123,7 +123,7 @@ A._project_decrypt = lambda blob: 'pw'
 A.PAPERLESS_URL = 'http://paperless.test'
 filed, asked, told = [], [], []
 paperless_up = {'ok': True}
-model = {'reply': 'CREATED: pagar la luz el jueves 9 a las 10'}
+model = {'reply': 'CREATED: pagar la luz el jueves 9 a las 10\nREMIND: 2099-01-01 09:00 | Pagar la luz'}
 
 
 def fake_file(username, att, title):
@@ -144,6 +144,7 @@ A.send_ntfy = lambda *a, **k: True
 A._user_watching = lambda u: True
 
 A.init_profiles_db()
+A.init_wa_db()
 A.init_mail_archive_db()
 conn = A._profiles_conn()
 conn.execute("INSERT INTO email_accounts (instance, address, imap_host, imap_username, imap_secret, purpose) "
@@ -192,7 +193,7 @@ check('a mail that was waiting before the first look is read', len(asked) == 1, 
 check('the search excludes the old fetcher\'s keyword',
       FakeIMAP.searches and FakeIMAP.searches[-1][2] == A.MAIL_INTAKE_FILED_KEYWORD, str(FakeIMAP.searches[-1:]))
 asked.clear()
-model['reply'] = 'CREATED: pagar la luz el jueves 9 a las 10'
+model['reply'] = 'CREATED: pagar la luz el jueves 9 a las 10\nREMIND: 2099-01-01 09:00 | Pagar la luz'
 
 # New mail: Tomi's forwarded bill, a stranger, and Gmail's confirmation.
 link = 'https://mail-settings.google.com/mail/vf-abc'
