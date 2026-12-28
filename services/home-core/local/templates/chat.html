@@ -2223,6 +2223,8 @@
 const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
   // With the Architect and the Designer each conversation is a project of its own.
   const IS_PROJECT = {{ canvas_auto|tojson }};
+  // Where a conversation is a piece of work, not a day's chat: midnight does not end it.
+  const LASTS = IS_PROJECT || HAS_PROJECTS;
   function spaceQ(sep) { return SPACE ? (sep + 'space=' + encodeURIComponent(SPACE)) : ''; }
 
   /* Projects, in the Programmer space. A conversation belongs to one project
@@ -2364,6 +2366,10 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     var now = localDay();
     if (now === TODAY) return false;
     TODAY = now;
+    if (LASTS && !dayView && allMsgs.length && convStart()) {
+      pinnedConv = true;         // it goes on, under the day it started
+      return true;
+    }
     // Only move somebody who is looking at "today". Somebody reading last
     // Tuesday in the sidebar stays there.
     if (!dayView) {
@@ -2698,6 +2704,11 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
       if (openConv) curSessionId = TODAY + ':' + openConv.start;
       paintMessages(allMsgs);
       connectEvents();  // (re)attach the stream to this conversation
+      if (LASTS && !openConv) {
+        // Nothing of today: the project still going from another day.
+        var going = await latestConversation(function(s) { return Date.now() - s.last <= LAUNCH_WARM_MS; });
+        if (going && epoch === viewEpoch && !busy) { launchContinued = true; await openSessionEntry(going); }
+      }
     }
     renderSidebar();
     resumeTurns();    // and pick up anything still being answered
@@ -3000,11 +3011,25 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     closeSidebarMobile();
   }
 
+  async function latestConversation(want) {
+    try {
+      var r = await fetch('/chat/sessions' + spaceQ('?'));
+      return r.ok ? ((await r.json()).sessions || []).find(want) || null : null;
+    } catch (e) { return null; }
+  }
+
   /* A whole day at once — only used by the ?date= notification deep link now;
      the sidebar opens single conversations via openSessionEntry. */
   async function openDay(date) {
     if (date === curDay && messagesEl.children.length) { closeSidebarMobile(); return; }
     var epoch = ++viewEpoch;
+    if (LASTS) {
+      // A link that names the day and not which project: the last one of it. As
+      // a whole day, what is written next started another (2026-12-28, 00:03).
+      var last = await latestConversation(function(s) { return s.date === date; });
+      if (epoch !== viewEpoch) return;
+      if (last) return openSessionEntry(last);
+    }
     curDay = date;
     curSessionId = null;
     pinnedConv = false;

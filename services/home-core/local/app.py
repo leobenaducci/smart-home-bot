@@ -1592,13 +1592,14 @@ def _conversation_day(username, day, conv, space=None):
         yesterday = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
     except (TypeError, ValueError):
         return day
+    space = _valid_space(space)
+    if conv > 0 and space in DESIGN_SPACES:
+        # A project keeps the day it started for good, and with it the
+        # assistant's session: picked up a week later, it is the same one. And
+        # whatever day the page believes it is.
+        return _design_day(username, space, conv) or day
     if conv <= 0 or day != _tasks_today().isoformat():
         return day
-    space = _valid_space(space)
-    if space in DESIGN_SPACES:
-        # A project keeps the day it started for good, and with it the
-        # assistant's session: picked up a week later, it is the same one.
-        return _design_day(username, space, conv) or day
     with _history_lock((username, yesterday, space)):
         mine = [m for m in load_user_history(username, yesterday, space) if m.get('conv') == conv]
     last = max((m.get('ts') or 0 for m in mine), default=0)
@@ -13961,7 +13962,7 @@ def _turn_deliver(turn, error=None):
                 if turn.get('space') in PRIVATE_SPACES else _strip_ui_blocks(text)[:200])
         send_ntfy(topic, body, title='Alfred',
                   tags='speech_balloon',
-                  click=chat_link(date=turn['day'], space=turn['space']))
+                  click=chat_link(date=turn['day'], space=turn['space'], conv=turn['conv']))
 
 
 def _turn_stream(turn, start=0):

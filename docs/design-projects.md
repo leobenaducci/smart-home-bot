@@ -20,6 +20,12 @@ The canvas lists the project's files and, for the one on show, its versions.
 Picking an older one shows it in the same place; "Use this version" makes it the
 file again, as one more version, so nothing is lost by going back.
 
+## Midnight
+
+A project goes on past midnight, under the day it started: a page left open keeps
+it, the app opens on the one still going (three hours, as everywhere), and a
+link that names only the day opens that day's last one. The Programmer too.
+
 ## They talk first
 
 A new idea is talked over -- opinions, two or three proposals, one question --
