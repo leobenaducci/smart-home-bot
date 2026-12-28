@@ -176,7 +176,14 @@ class LoopAdapter:
         reader = private.READER_TURN.set(scope in private.READER_SCOPES)
         from nanobot.agent.tools.registry import ToolRegistry
 
-        tools = ToolRegistry() if scope in private.REPLY_SCOPES else private.tools(self._loop.tools)
+        if scope in private.REPLY_SCOPES:
+            tools = ToolRegistry()
+        elif scope in private.READER_SCOPES:
+            # Registered on the first chat turn; a reader may come before one.
+            getattr(self._loop, "_ensure_describe_image", lambda: None)()
+            tools = private.reader_tools(self._loop.tools)
+        else:
+            tools = private.tools(self._loop.tools)
         try:
             runtime = private.runtime(self._loop)  # raises PrivateUnavailable
             hooks: list[Any] = [watch]

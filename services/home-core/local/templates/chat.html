@@ -4724,7 +4724,7 @@ const HAS_PROJECTS = {{ 'true' if has_projects else 'false' }};
     var list = document.createElement('div'); list.className = 'ask-opts';
     function show(c, failed) {
       var open = c.state === 'pending';
-      note.textContent = failed ? ASK_FAILED_T : open ? '' : (c.state === 'done' ? '✓ ' : '⏳ ') + c.answer;
+      note.textContent = failed ? ASK_FAILED_T : open || !c.answer ? '' : (c.state === 'done' ? '✓ ' : '⏳ ') + c.answer;
       note.hidden = !note.textContent;
       list.hidden = !open;
       box.classList.toggle('spent', !open);

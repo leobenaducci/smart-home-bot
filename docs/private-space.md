@@ -222,3 +222,20 @@ included), nor another skill's call such as a file-share download of the
 statements folder. Inside a private turn all of it runs as usual.
 
 WhatsApp has no Private chat, so a private-only skill does not answer there.
+
+## The turns that read WhatsApp and email
+
+They run on this space's model, with somebody else's words in front of it, so
+they get less than the Private chat does: `describe_image`, and the `calendar`
+and `grocery` skills (`READER_TOOLS`, `READER_SKILLS`). No devices, no files,
+no messages.
+
+**A reminder is a line in the answer**, `REMIND: 2027-01-07 17:00 | what`, not a
+tool call. The assistant's own scheduler runs what it keeps on the everyday
+model, which is hosted, so it is not offered here. The portal reads the line,
+keeps the reminder (`reader_reminders` in `whatsapp.db`), is the one that says
+it was set, and rings it, with no model involved. An answer that says a
+reminder was made without a usable line becomes the question "when should I
+remind you?". The buttons under the message drop it, end it or put it off; what
+is typed there goes back to the reader, whose new line replaces the old one.
+The everyday chat is told how many there are, never what they say.
