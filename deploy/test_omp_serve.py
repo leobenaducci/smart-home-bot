@@ -627,6 +627,11 @@ try:
     check("the stuck session is kept aside, not deleted", any((sdir / "stale").glob("*/*.jsonl")),
           list(sdir.rglob("*")))
     check("the marker is gone, so the turn after resumes normally", not (sdir / "start-fresh").exists())
+    check("a conversation deleted for good leaves nothing here",
+          call("POST", "/v1/forget", {"key": "conv-c"}) == (200, {"ok": True}) and not sdir.exists(), list(sdir.rglob("*")))
+    check("  one that never was is forgotten already", call("POST", "/v1/forget", {"key": "never"})[1] == {"ok": True})
+    check("  and nobody else can ask", call("POST", "/v1/forget", {"key": "conv-c"},
+          auth="Basic " + base64.b64encode(b"omp:no").decode())[0] == 401)
     check("no password, no turn",
           call("POST", "/v1/turn", {"key": "k", "text": "x"}, auth="Basic " + base64.b64encode(b"omp:no").decode())[0]
           == 401)

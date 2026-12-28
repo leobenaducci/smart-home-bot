@@ -25,6 +25,8 @@ API (basic auth, user `omp`, password OMP_SERVE_PASSWORD):
                                   running, read before its next step; false with none
   POST /v1/abort  {key, [fresh_next]} -> {"ok": bool}; with fresh_next the
                                   conversation's next turn starts a new session
+  POST /v1/forget {key} -> {"ok": bool}: all it kept of this conversation goes;
+                           false while it is working
   GET  /v1/last?key=           -> {"text": str, "busy": bool}
   GET  /v1/health              -> {"healthy": true, "children": n}
 
@@ -40,6 +42,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -474,6 +477,24 @@ def retire_if_stale(key: str) -> bool:
     return True
 
 
+def forget(key: str) -> bool:
+    """This conversation was deleted for good: its process and all it kept go.
+    False while it is working."""
+    with children_lock:
+        c = children.get(key)
+        if c is not None and c.busy:
+            return False
+        if c is not None:
+            children.pop(key, None)
+            c.stop()
+            try:
+                c.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                return False
+        shutil.rmtree(_key_dir(key), ignore_errors=True)
+    return not _key_dir(key).exists()
+
+
 def child_for(key: str, start: bool = True, model: str = "", project: str = "") -> Child | None:
     with children_lock:
         c = children.get(key)
@@ -562,6 +583,8 @@ class Handler(BaseHTTPRequestHandler):
                 c.abort()
                 return self._json(200, {"ok": True})
             return self._json(200, {"ok": False})
+        if url.path == "/v1/forget":
+            return self._json(200, {"ok": forget(key)})
         text, images = str(body.get("text") or ""), _images(body.get("images"))
         if url.path == "/v1/steer":
             c = child_for(key, start=False)

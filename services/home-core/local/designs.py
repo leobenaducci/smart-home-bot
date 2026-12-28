@@ -34,6 +34,7 @@ log = logging.getLogger('designs')
 
 FOLDER = 'projects'                  # inside the person's alfred/ folder
 FILE_MAX = 60 * 1024 * 1024          # one file; a bigger one stays in the folder, unversioned
+TRASH = f'{FOLDER}/.trash'           # what was deleted, until it is deleted for good
 FILES_MAX = 400
 SAVE_BYTES = 90 * 1024 * 1024        # one save sends at most this much
 BRANCH = 'main'
@@ -162,11 +163,19 @@ class Git:
     def read(self, owner, repo, path, rev):
         return self.call('GET', f'/repos/{owner}/{repo}/raw/{quote(path)}', params={'ref': rev}, raw=True)
 
+    def delete(self, owner, repo):
+        """The repository, past and all. One that is not there is deleted."""
+        try:
+            self.call('DELETE', f'/repos/{owner}/{repo}')
+        except DesignError as e:
+            if getattr(e, 'status', None) != 404:
+                raise
+
 
 class Hooks:
     """What the portal lends. A path is relative to the person's alfred/ folder."""
 
-    def __init__(self, listing, read, write, asked, linked):
+    def __init__(self, listing, read, write, asked, linked, copy=None, move=None, remove=None):
         self.listing = listing       # (login, folder) -> [(path in it, size, mtime)], [] when there is none
         self.read = read             # (login, path) -> bytes
         self.write = write           # (login, path, bytes)
@@ -174,6 +183,9 @@ class Hooks:
         # (login, space, conv, known) -> [(path, size, mtime)]: what the answers
         # link to and what is *known* from before, as far as it is still there.
         self.linked = linked
+        self.copy = copy             # (login, path, path): one file
+        self.move = move             # (login, folder, folder): nothing when the first is not there
+        self.remove = remove         # (login, folder), with everything in it
 
 
 class Designs:
@@ -208,6 +220,11 @@ class Designs:
                     source TEXT NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, sha TEXT NOT NULL,
                     PRIMARY KEY (username, slug, path));
             ''')
+            had = {r['name'] for r in conn.execute('PRAGMA table_info(design_projects)')}
+            for col, kind in (('deleted', 'INTEGER NOT NULL DEFAULT 0'),   # when; its name stays taken
+                              ('forked', "TEXT NOT NULL DEFAULT ''")):     # the project it is a copy of
+                if col not in had:
+                    conn.execute(f'ALTER TABLE design_projects ADD COLUMN {col} {kind}')
             conn.commit()
         finally:
             conn.close()
@@ -229,33 +246,36 @@ class Designs:
             conn.close()
 
     # --- which project ---
-    def of(self, username, space, conv):
+    def of(self, username, space, conv, deleted=False):
         try:
             conv = int(conv or 0)
         except (TypeError, ValueError):
             return None
-        rows = self._all('SELECT * FROM design_projects WHERE username=? AND space=? AND conv=?',
-                         (username, space, conv)) if conv else []
+        rows = self._all('SELECT * FROM design_projects WHERE username=? AND space=? AND conv=? '
+                         f'AND deleted{">" if deleted else "="}0', (username, space, conv)) if conv else []
         return rows[0] if rows else None
 
     def list(self, username, space):
-        return self._all('SELECT * FROM design_projects WHERE username=? AND space=? ORDER BY created DESC',
+        return self._all('SELECT * FROM design_projects WHERE username=? AND space=? AND deleted=0 ORDER BY created DESC',
                          (username, space))
 
     def ensure(self, username, space, conv, asked=''):
         """The conversation's project, made on its first message."""
         had = self.of(username, space, conv)
-        if had or not conv:
+        if had or not conv or self.of(username, space, conv, deleted=True):
             return had
-        base = slug_of(self.hooks.asked(username, space, conv)[0] or asked, space)
+        return self._claim(username, space, conv, slug_of(self.hooks.asked(username, space, conv)[0] or asked, space))
+
+    def _claim(self, username, space, conv, base, forked=''):
+        """A project under the first name that is free."""
         for n in range(1, 200):
             slug = base if n == 1 else f'{base}-{n}'
             # A folder somebody made by hand keeps its files to itself.
             if self.hooks.listing(username, f'{FOLDER}/{slug}'):
                 continue
             try:
-                self._do(('INSERT INTO design_projects (username, space, conv, slug, created) VALUES (?,?,?,?,?)',
-                          (username, space, int(conv), slug, int(time.time()))))
+                self._do(('INSERT INTO design_projects (username, space, conv, slug, created, forked) VALUES (?,?,?,?,?,?)',
+                          (username, space, int(conv), slug, int(time.time()), forked)))
                 break
             except sqlite3.IntegrityError:
                 if (had := self.of(username, space, conv)):
@@ -339,6 +359,71 @@ class Designs:
                       (1 if rev else 0, len(there) + sum((o[0] == 'create') - (o[0] == 'delete') for o in ops), bool(rev), int(time.time()), p['username'], repo)))
             return rev
 
+    # --- copying, deleting ---
+    def fork(self, project, conv):
+        """A copy of what it holds now, as the project of *conv*: files of its
+        own, and a past that starts here. Nothing is left of it if it fails."""
+        with self._lock(project):
+            home = self.folder(project) + '/'
+            away = [r['source'] for r in self._all('SELECT source FROM design_files WHERE username=? AND slug=?',
+                                                   (project['username'], project['slug']))
+                    if not r['source'].startswith(home)]
+            here = self._present(project, away)
+            new = self._claim(project['username'], project['space'], conv,
+                              re.sub(r'-\d{1,2}$', '', project['slug']), forked=project['slug'])
+            if not new:
+                raise DesignError('no name is free for the copy')
+            try:
+                for path, (src, _size, _mtime) in here.items():
+                    self.hooks.copy(project['username'], src, f'{self.folder(new)}/{path}')
+            except Exception:
+                self.drop(new)
+                raise
+        return new
+
+    def drop(self, project):
+        """A project nobody has seen yet, undone."""
+        try:
+            self.hooks.remove(project['username'], self.folder(project))
+        except Exception as e:                              # noqa: BLE001 -- the first error is the one to tell
+            log.warning('%s: what was copied is still there: %s', project['slug'], e)
+        self._forget(project)
+
+    def _forget(self, project):
+        who = (project['username'], project['slug'])
+        self._do(('DELETE FROM design_files WHERE username=? AND slug=?', who),
+                 ('DELETE FROM design_projects WHERE username=? AND slug=?', who))
+
+    def _mark(self, project, when):
+        self._do(('UPDATE design_projects SET deleted=? WHERE username=? AND slug=?',
+                  (when, project['username'], project['slug'])))
+
+    def _trash(self, project):
+        return f"{TRASH}/{project['slug']}"
+
+    def bin(self, project):
+        """Out of sight, whole: the folder is moved, the repository stays."""
+        with self._lock(project):
+            self._mark(project, int(time.time()))
+            try:
+                self.hooks.move(project['username'], self.folder(project), self._trash(project))
+            except Exception:
+                self._mark(project, 0)
+                raise
+
+    def unbin(self, project):
+        with self._lock(project):
+            self.hooks.move(project['username'], self._trash(project), self.folder(project))
+            self._mark(project, 0)
+
+    def destroy(self, project):
+        """One that was binned, for good. Safe to do again if it stopped half way."""
+        with self._lock(project):
+            if self.git:
+                self.git.delete(self.owner(project['username']), project['slug'])
+            self.hooks.remove(project['username'], self._trash(project))
+            self._forget(project)
+
     @staticmethod
     def _message(asked, ops):
         first = re.sub(r'\s+', ' ', str(asked or '')).strip()
@@ -399,7 +484,10 @@ class Designs:
         keeps = ('The house saves a version after every answer, so **change a file under the same '
                  'name**: no `-v2`, no copies. The person sees the versions on the canvas and can go back.'
                  if self.git else 'Change a file under the same name.')
-        return (f"## This conversation is a project: {project['slug']}\n\n"
+        copied = (f"It began as a copy of the project `{project['forked']}`: a file you remember in "
+                  f"`{share}/{FOLDER}/{project['forked']}/` is now in its own folder, under the same name. That other "
+                  "project goes on by itself: change nothing in it.\n\n") if project.get('forked') else ''
+        return (f"## This conversation is a project: {project['slug']}\n\n{copied}"
                 f"Its folder is `{where}/`, for its files only. Save there everything you make for it "
                 f"(`file-share`, `remote_path` `{where}/<name>`), the sources with the result: what was "
                 f"drawn, the data it was drawn from, the CAD file. A program that keeps its files in a folder "

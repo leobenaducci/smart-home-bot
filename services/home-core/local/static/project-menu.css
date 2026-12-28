@@ -1,0 +1,39 @@
+/* The ⋯ of each project (project-menu.js): the colours are the profession's. */
+.pm-more { flex: 0 0 auto; display: inline-grid; place-items: center; min-width: 32px; min-height: 32px; padding: 0; font: 700 1.1rem/1 var(--sans); color: inherit; background: none; border: 1px solid transparent; border-radius: 8px; cursor: pointer; opacity: .75; }
+.pm-more[hidden] { display: none; }
+.pm-more:hover, .pm-more:focus-visible, .pm-more[aria-expanded="true"] { opacity: 1; border-color: currentColor; }
+header .pm-more { color: var(--ink-soft); }
+.sess-item > .pm-more { position: absolute; top: 4px; right: 4px; }
+.sess-item:has(> .pm-more) .sess-title { padding-right: 34px; }
+/* A folded heading is for unfolding: nothing more to hit by mistake, and room
+   for the name, which takes a second line rather than being cut. */
+.proj-head > .pm-more { margin: -6px -8px -6px 0; }
+.proj-group.folded > .proj-head > .pm-more { display: none; }
+.proj-group:not(.folded) > .proj-head:has(> .pm-more) > span { white-space: normal; overflow-wrap: anywhere; }
+.pm-menu { position: fixed; z-index: 210; min-width: 190px; max-width: calc(100vw - 16px); padding: 5px; background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, .28); }
+.pm-menu button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 6px 12px; font: 500 .9rem var(--sans); text-align: left; color: inherit; background: none; border: 0; border-radius: 8px; cursor: pointer; }
+.pm-menu button:hover, .pm-menu button:focus-visible { background: color-mix(in srgb, var(--honey) 20%, transparent); outline: none; }
+.pm-menu .pm-icon { width: 1.3em; text-align: center; }
+.pm-menu .pm-danger { color: var(--clay-ink); }
+.pm-dlg { width: min(420px, calc(100vw - 32px)); padding: 18px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 14px; }
+.pm-dlg::backdrop { background: rgba(0, 0, 0, .35); }
+.pm-dlg label { display: grid; gap: 6px; font: 600 .84rem var(--sans); }
+.pm-dlg input { width: 100%; box-sizing: border-box; min-height: 44px; padding: 8px 10px; font: 1rem var(--sans); color: var(--ink); background: var(--paper-2); border: 1px solid var(--line); border-radius: 8px; }
+.pm-dlg .pm-why { min-height: 1.2em; margin: 6px 0 0; font: .82rem var(--sans); color: var(--clay-ink); }
+.pm-row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.pm-row button, .pm-gone button, .pm-bar button { min-height: 36px; padding: 6px 14px; font: 600 .84rem var(--sans); color: var(--ink); background: var(--paper-2); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.pm-row .pm-yes { color: var(--on-honey); background: var(--honey); border-color: var(--honey); }
+.pm-bar { position: fixed; z-index: 205; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100vw - 32px); padding: 10px 14px; font: .88rem var(--sans); color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 26px rgba(0, 0, 0, .28); }
+.pm-bar[hidden] { display: none; }
+.pm-bar button { flex: 0 0 auto; }
+.pm-gone { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
+.pm-gone > div { flex: 1; min-width: 0; display: grid; }
+.pm-gone b { font: 600 .84rem var(--sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-gone small { font: .75rem var(--sans); color: var(--wall-dim); }
+@media (pointer: coarse), (max-width: 820px) {
+  .pm-more { min-width: 44px; min-height: 44px; }
+  header .pm-more { margin: 0 -9px; }           /* the finger's room, out of its neighbours' */
+  .sess-item > .pm-more { top: 0; right: 0; }
+  .sess-item:has(> .pm-more) .sess-title { padding-right: 44px; }
+  .pm-menu button, .pm-row button, .pm-gone button, .pm-bar button { min-height: 44px; }
+}

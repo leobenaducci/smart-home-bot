@@ -20,6 +20,42 @@ The canvas lists the project's files and, for the one on show, its versions.
 Picking an older one shows it in the same place; "Use this version" makes it the
 file again, as one more version, so nothing is lost by going back.
 
+## Rename, fork, delete
+
+The **⋯** beside each project in the history, and at the top of the open one.
+Every profession with projects has it (`LASTING_SPACES` in `app.py`): the
+Architect, the Designer, and the Programmer, where it is about one conversation
+of a project. A profession that joins that list has it without another line.
+
+- **Rename** changes what it is called, for good: Alfred names only what has no
+  name. The folder and the repository keep theirs, because the conversation
+  links to them.
+- **Fork** makes a second project that starts as this one is: the conversation,
+  what the profession remembers of it, and a copy of the files in a folder of
+  their own, whose past starts there. The two go their own way. The
+  Programmer's copy is of the conversation only; the code is the project's
+  checkout, the same for both. A fix request cannot be forked: the request
+  follows its one conversation.
+- **Delete** takes it out of the history, with its folder and its versions, and
+  keeps all of it for **thirty days**: "Undo" right after, or "Deleted" at the
+  end of the history. Then it is gone for good -- the messages, the files, the
+  repository, and the assistant's session (omp's too). The Programmer's code is
+  never touched. Backups keep what they had until they expire
+  (`backups.md`), and so do a problem report and what was already written in the
+  assistant's memory.
+
+Not while an answer is on its way, and nobody else's. An answer that comes in
+after deleting (work asked of another profession) is kept with the project
+instead of starting a new conversation.
+
+Where a deleted one is: its messages in `project_bin.db`, in the portal's state;
+its folder in `alfred/projects/.trash/`; its repository where it was. Something
+that does not answer when the thirty days are up is asked again every hour, and
+nothing is counted as gone before it is.
+
+On the Programmer's project headings, an admin's ⋯ renames the project or takes
+it off the list; its code and its repository stay where they are.
+
 ## The git server
 
 `services.git-server.enabled: true`, on the admin page; deploy `git-server` and
@@ -50,7 +86,8 @@ git clone <state>/git-server/git/repositories/person-<login>/<project>.git
 
 ## What to know about the code
 
-- `services/home-core/local/designs.py` is all of it; `app.py` lends it the share
+- `services/home-core/local/designs.py` is all of a project's files and past;
+  `project_bin.py` keeps the deleted ones, and `static/project-menu.js` is the ⋯. `app.py` lends it the share
   and the conversations, and `static/chat-canvas.js` draws it.
 - The folder is the truth and the repository is only written from it. If the share
   does not answer, nothing is saved, and nothing is taken for deleted.

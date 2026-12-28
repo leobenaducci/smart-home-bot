@@ -33,7 +33,7 @@ conversation and sent the transcript with every turn; that is gone.
 | Day history and `.conv` (`append_user_history`, `_conv_write`) | **kept**, under `<login>/private/` |
 | Chat titles (`_title_pending`) | never listed, so never titled: the titler may be hosted (`CHAT_TITLE_URL`) |
 | Problem reports, feedback, fork | refused (`_local_only`); buttons hidden. Reports and ratings are read by the Programmer, on a hosted model |
-| Uploaded documents | refused: the `documents` role that reads them may be hosted. Pictures go to the private model itself |
+| Uploaded documents (PDF, Word, Excel, text) | read by the private model only. Their text is taken out by the portal itself, with no model (`_extract_document_text`); the copy is marked, so no other chat can load it, its name is not logged, and it is deleted once the message is answered (a week at most). Refused until 2026-12-27, on the belief that the `documents` role read them: that role is Paperless's. Pictures go to the private model itself |
 | ntfy push of the reply | **says there is an answer, never quotes it** (`chat.private_push`): a push can be relayed through a service outside the house on its way to a phone |
 | Location written on send (`geo.db`) | not written for `private` |
 | Background tasks, cron, sub-agents, plans | not offered in a private turn (below) |

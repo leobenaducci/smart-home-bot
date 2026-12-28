@@ -25,6 +25,7 @@ from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo
 import designs
 import goals
+import project_bin
 import requests
 import websocket
 import io
@@ -2761,6 +2762,9 @@ def append_user_history(username, msg, day=None, space=None):
             # here as "nothing was stored" and say something of their own.
             return False
         msg = {**msg, 'text': clean}
+    if space in LASTING_SPACES and PROJECT_BIN.held(username, space, msg.get('conv')) \
+            and PROJECT_BIN.add(username, space, msg['conv'], day, {'ts': int(time.time() * 1000), **msg}):
+        return False                # its project was deleted while it was on its way
     with _history_lock((username, day, space)):
         msgs = load_user_history(username, day, space)
         # Write the fallback back onto the message, don't just compute it for
@@ -3549,7 +3553,7 @@ def _store_chat_title(username, session_id, title):
             'INSERT INTO chat_titles (username, session_id, title, attempts, updated_at) '
             'VALUES (?, ?, ?, 1, ?) '
             'ON CONFLICT(username, session_id) DO UPDATE SET '
-            '  title = CASE WHEN excluded.title != \'\' THEN excluded.title ELSE chat_titles.title END, '
+            '  title = CASE WHEN chat_titles.title != \'\' THEN chat_titles.title ELSE excluded.title END, '
             '  attempts = chat_titles.attempts + 1, updated_at = excluded.updated_at',
             (username, session_id, title or '', int(time.time())))
         conn.commit()
@@ -3726,6 +3730,11 @@ def chat_sessions():
                 s['design'] = {'name': p['slug'], 'files': p['files'], 'versions': p['versions']}
             out.append(s)
     out.sort(key=lambda s: s['last'], reverse=True)
+    if space in LASTING_SPACES:
+        # One conversation, one name, whatever day it was picked up on.
+        named = {s['start']: s['title'] for s in reversed(out) if s['title']}
+        for s in out:
+            s['title'] = s['title'] or named.get(s['start'], '')
     return jsonify(sessions=out[:CHAT_SESSIONS_MAX], space=space or '')
 
 
@@ -5139,6 +5148,8 @@ def _render_chat(space=None):
                            space_icon=meta.get('icon', ''),
                            space_look=_space_look_css(space),
                            canvas_auto=space in CANVAS_SPACES,
+                           # Rename, fork and delete: any space with projects.
+                           manages=space in LASTING_SPACES,
                            space_mode=mode or '',
                            space_mode_label=_space_mode_label(space, mode)
                            if mode else '',
@@ -7490,6 +7501,40 @@ def _design_write(username, path, data):
     smbclient.replace(part, unc)
 
 
+def _design_copy(username, src, dst):
+    from smbclient.shutil import copyfile       # the share copies it itself
+    to = _design_unc(username, dst)
+    smbclient.makedirs(to.rsplit('\\', 1)[0], exist_ok=True)
+    copyfile(_design_unc(username, src), to)
+
+
+def _design_move(username, src, dst):
+    """A folder, whole. Nothing was ever made in it: there is nothing to move."""
+    to = _design_unc(username, dst)
+    try:
+        smbclient.stat(_design_unc(username, src))
+    except OSError as e:
+        if getattr(e, 'errno', None) == errno.ENOENT:
+            return
+        raise
+    smbclient.makedirs(to.rsplit('\\', 1)[0], exist_ok=True)
+    smbclient.rename(_design_unc(username, src), to)
+
+
+def _design_remove(username, folder):
+    # Only ever a project's own folder, whoever asks.
+    if not re.fullmatch(rf'{designs.FOLDER}/(\.trash/)?[a-z0-9][a-z0-9-]*', folder):
+        raise OSError(f'{folder!r} is not a project')
+    try:
+        smbclient.stat(_design_unc(username, folder))
+    except OSError as e:
+        if getattr(e, 'errno', None) == errno.ENOENT:
+            return
+        raise
+    from smbclient.shutil import rmtree
+    rmtree(_design_unc(username, folder))
+
+
 def _design_linked(username, space, conv, known=()):
     """The files the last answers link to, in this person's own alfred/ folder,
     and those *known* from before: whichever are still there."""
@@ -7516,7 +7561,8 @@ def _design_linked(username, space, conv, known=()):
 
 DESIGNS = designs.Designs(
     os.path.join('backup_data', 'designs.db'),
-    designs.Hooks(_design_listing, _design_read, _design_write, _design_asked, _design_linked),
+    designs.Hooks(_design_listing, _design_read, _design_write, _design_asked, _design_linked,
+                  _design_copy, _design_move, _design_remove),
     designs.Git(GIT_SERVER_URL, os.environ.get('GIT_SERVER_PASSWORD', '')) if GIT_SERVER_URL else None)
 
 
@@ -7694,6 +7740,327 @@ def chat_design_restore():
     except Exception as e:                                  # noqa: BLE001 -- the share
         return jsonify(error=_share_down(e)), 502
     return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Managing projects: rename, fork, delete (docs/design-projects.md)
+# ---------------------------------------------------------------------------
+# For every profession that has projects, which is LASTING_SPACES and nothing
+# else: one that joins it has the menu, these routes and the thirty days. What
+# is particular to one kind (a folder and a repository, or a session on omp) is
+# asked of the project itself, never of the profession's name.
+PROJECT_BIN = project_bin.ProjectBin(os.path.join('backup_data', 'project_bin.db'))
+PROJECT_BIN_EVERY_S = 3600
+
+
+def _project_gone(username, space, conv):
+    return space in LASTING_SPACES and PROJECT_BIN.held(username, space, conv)
+
+
+def _project_split(msgs, conv, space):
+    """(its messages, everybody else's) of one day. By the conversation's name,
+    or by where the list draws it for what was filed before messages had one."""
+    mine = {id(m) for seg, seg_msgs in _iter_sessions(msgs, space) if seg['start'] == conv for m in seg_msgs
+            if not m.get('conv') or m.get('conv') == conv}
+    mine |= {id(m) for m in msgs if m.get('conv') == conv}
+    return [m for m in msgs if id(m) in mine], [m for m in msgs if id(m) not in mine]
+
+
+def _project_days(username, space, conv):
+    """{day: its messages}: a Programmer's goes on under each day it is picked up."""
+    out = {}
+    for day in sorted(_history_day_stems(username, limit=3650, space=space)):
+        mine = _project_split(load_user_history(username, day, space), conv, space)[0]
+        if mine:
+            out[day] = mine
+    return out
+
+
+def _project_name(username, space, conv, days):
+    """What the list calls it: its name, or how it began."""
+    titles = _chat_titles(username)
+    for day in reversed(days):
+        if titles.get(_title_key(day, conv, space), ('',))[0]:
+            return titles[_title_key(day, conv, space)][0]
+    first = next((m for msgs in days.values() for m in msgs if m.get('role') == 'user'), {})
+    text = ' '.join(_strip_turn_markers(first.get('text') or '').split())
+    return (text[:CHAT_TITLE_MAX_CHARS - 1] + '…' if len(text) > CHAT_TITLE_MAX_CHARS else text) \
+        or t('chat.conversation')
+
+
+def _project_call(username, space, conv, day, name):
+    """Its name from now on. The titler only names what has none."""
+    conn = sqlite3.connect(CHAT_TITLES_DB_PATH, timeout=20)
+    try:
+        with conn:
+            conn.execute('INSERT OR REPLACE INTO chat_titles VALUES (?,?,?,?,?)',
+                         (username, _title_key(day, conv, space), name, CHAT_TITLE_MAX_ATTEMPTS, int(time.time())))
+    finally:
+        conn.close()
+
+
+def _project_asked():
+    """(login, space, conv, its days, an answer that says why not)."""
+    body = request.get_json(silent=True) or {}
+    username, space = session['user'], _valid_space(body.get('space'))
+    try:
+        conv = int(body.get('conv') or 0)
+    except (TypeError, ValueError):
+        conv = 0
+    if space not in LASTING_SPACES or conv <= 0:
+        return username, space, conv, {}, (jsonify(error=t('chat.proj.gone')), 404)
+    days = _project_days(username, space, conv)
+    return username, space, conv, days, None if days else (jsonify(error=t('chat.proj.gone')), 404)
+
+
+def _project_busy(username, space, conv, days):
+    """Something is being answered in it, or waits to be."""
+    return any(_queue_running(username, c) or _queue_list(c)
+               for c in (_conv_chat_id(username, day, conv, space) for day in days))
+
+
+def _project_session(username, path, body):
+    """A POST to this member's assistant about one of its sessions: its HTTP
+    status, 0 when it does not answer."""
+    api, nanobot_id = _nanobot_for(username)
+    if not api:
+        return 0
+    try:
+        return requests.post(f'{nanobot_url(nanobot_id)}/sessions/{path}', headers=nanobot_auth_headers(nanobot_id),
+                             json={'channel': 'websocket', **body}, timeout=30).status_code
+    except requests.RequestException as e:
+        app.logger.warning('projects: the assistant of %s: %s', username, e)
+        return 0
+
+
+@app.route('/chat/project/rename', methods=['POST'])
+@api_login_required
+def chat_project_rename():
+    """{space, conv, name}. Its folder and repository keep theirs: links to its
+    files are already in the conversation."""
+    username, space, conv, days, no = _project_asked()
+    if no:
+        return no
+    name = ' '.join(str((request.get_json(silent=True) or {}).get('name') or '').split())[:CHAT_TITLE_MAX_CHARS]
+    if not name:
+        return jsonify(error=t('chat.proj.name_empty')), 400
+    for day in days:
+        _project_call(username, space, conv, day, name)
+    return jsonify(ok=True, name=name)
+
+
+# What a copied message keeps. Not a rating or a button waiting for an answer:
+# those are about the original.
+_FORK_KEEPS = ('role', 'text', 'project', 'plan', 'work', 'ev', 'interrupted')
+
+
+@app.route('/chat/project/fork', methods=['POST'])
+@api_login_required
+def chat_project_fork():
+    """{space, conv}: a second project that starts as this one is now -- what
+    was said, what the profession remembers and the files. The two go their own
+    way from here. For the Programmer the files are the checkout, which every
+    conversation about that project shares."""
+    username, space, conv, days, no = _project_asked()
+    if no:
+        return no
+    if any(_IMPROVE_PROMPT_RE.match(m.get('text') or '') for msgs in days.values() for m in msgs
+           if m.get('role') == 'user'):
+        # The request follows its conversation: with two, it would be answered twice.
+        return jsonify(error=t('chat.proj.fork_request')), 409
+    if _project_busy(username, space, conv, days):
+        return jsonify(error=t('err.alfred_busy')), 409
+    said = []
+    for day, msgs in days.items():
+        whole = _session_read(load_user_history(username, day, space), conv, space)
+        said += [m for m in whole if m.get('from_parent')] + msgs
+    said = said[-(MAX_HISTORY_MSGS // 2):]
+    new = int(time.time() * 1000)
+    today = _tasks_today().isoformat()
+    name = _project_name(username, space, conv, days)
+    called = t('chat.proj.copy_name', name=name)
+    if len(called) > CHAT_TITLE_MAX_CHARS:
+        called = t('chat.proj.copy_name', name=name[:CHAT_TITLE_MAX_CHARS - (len(called) - len(name)) - 1].rstrip() + '…')
+
+    p = _design_ensure(username, space, conv) if space in DESIGN_SPACES else None
+    if space in DESIGN_SPACES:
+        # Without its memory a copy would be a drawing nobody can explain. One
+        # the assistant never had, it cannot be missing.
+        got = _project_session(username, 'fork', {
+            'source_chat_id': _conv_chat_id(username, max(days), conv, space),
+            'target_chat_id': _conv_chat_id(username, today, new, space), 'whole': True})
+        if got not in (200, 404):
+            return jsonify(error=t('err.alfred_away')), 503
+    copy = None
+    if p:
+        try:
+            copy = DESIGNS.fork(p, new)
+        except Exception as e:                              # noqa: BLE001 -- the share, for now
+            _project_session(username, 'redact', {'chat_id': _conv_chat_id(username, today, new, space),
+                                                  'conversation': True})
+            return jsonify(error=_share_down(e)), 502
+    entries = []
+    for i, m in enumerate(said):
+        # Dated now, in order: a day's file holds that day's messages and drops
+        # older ones, and the first one's time is the conversation's name.
+        m = {**{k: m[k] for k in _FORK_KEEPS if k in m}, 'ts': new + i, 'conv': new}
+        if copy:
+            m['text'] = m.get('text', '').replace(f'{DESIGNS.folder(p)}/', f'{DESIGNS.folder(copy)}/')
+        entries.append(m)
+    with _history_lock((username, today, space)):
+        save_user_history(username, load_user_history(username, today, space) + entries, today, space)
+    _project_call(username, space, new, today, called)
+    if copy:
+        try:
+            DESIGNS.save(copy, called)
+        except Exception as e:                              # noqa: BLE001 -- the git server is away; tried again
+            app.logger.warning('designs: %s is not saved yet: %s', copy['slug'], e)
+            _design_changed(username, space, new)
+    app.logger.info('projects: %s %s copied to %s for %s', space, conv, new, username)
+    return jsonify(ok=True, conv=new, date=today, name=called)
+
+
+@app.route('/chat/project/delete', methods=['POST'])
+@api_login_required
+def chat_project_delete():
+    """{space, conv}: gone from everywhere it shows, and kept for thirty days."""
+    username, space, conv, days, no = _project_asked()
+    if no:
+        return no
+    if _project_busy(username, space, conv, days):
+        return jsonify(error=t('err.alfred_busy')), 409
+    name = _project_name(username, space, conv, days)
+    p = DESIGNS.of(username, space, conv) if space in DESIGN_SPACES else None
+    if p:
+        try:
+            DESIGNS.bin(p)
+        except Exception as e:                              # noqa: BLE001 -- the share; nothing was deleted
+            return jsonify(error=_share_down(e)), 502
+    # Written there before it is taken from here: stopped in between, it is
+    # in both places rather than in none.
+    try:
+        PROJECT_BIN.put(username, space, conv, name, days)
+    except sqlite3.Error:
+        if p:
+            DESIGNS.unbin(DESIGNS.of(username, space, conv, deleted=True))
+        raise
+    for day in days:
+        with _history_lock((username, day, space)):
+            mine, rest = _project_split(load_user_history(username, day, space), conv, space)
+            save_user_history(username, rest, day, space)
+            if _conv_read(username, day, space) == conv:
+                _conv_write(username, day, 0, space)
+        for m in mine[len(days[day]):]:                     # filed while this ran
+            PROJECT_BIN.add(username, space, conv, day, m)
+    app.logger.info('projects: %s %s deleted by %s', space, conv, username)
+    return jsonify(ok=True, name=name)
+
+
+@app.route('/chat/project/bin')
+@api_login_required
+def chat_project_bin():
+    """What can still be put back, last deleted first, with the days it has left."""
+    space = _valid_space(request.args.get('space'))
+    rows = PROJECT_BIN.list(session['user'], space) if space in LASTING_SPACES else []
+    left = lambda r: max(1, -int(-(r['deleted'] + project_bin.KEEP_S - time.time()) // 86400))  # noqa: E731
+    return jsonify(deleted=[{'conv': r['conv'], 'name': r['name'], 'days': left(r)} for r in rows])
+
+
+@app.route('/chat/project/undelete', methods=['POST'])
+@api_login_required
+def chat_project_undelete():
+    body = request.get_json(silent=True) or {}
+    username, space = session['user'], _valid_space(body.get('space'))
+    try:
+        row = PROJECT_BIN.get(username, space, int(body.get('conv') or 0)) if space in LASTING_SPACES else None
+    except (TypeError, ValueError):
+        row = None
+    if not row:
+        return jsonify(error=t('chat.proj.gone')), 404
+    p = DESIGNS.of(username, space, row['conv'], deleted=True) if space in DESIGN_SPACES else None
+    if p:
+        try:
+            DESIGNS.unbin(p)
+        except Exception as e:                              # noqa: BLE001 -- the share; it stays deleted
+            return jsonify(error=_share_down(e)), 502
+    row = PROJECT_BIN.get(username, space, row['conv'])     # an answer may have come in since
+    for day, msgs in row['days'].items():
+        with _history_lock((username, day, space)):
+            here = load_user_history(username, day, space)
+            had = {(m.get('ts'), m.get('role'), m.get('text')) for m in here}
+            back = [m for m in msgs if (m.get('ts'), m.get('role'), m.get('text')) not in had]
+            save_user_history(username, sorted(here + back, key=lambda m: m.get('ts') or 0), day, space)
+    PROJECT_BIN.drop(username, space, row['conv'])
+    app.logger.info('projects: %s %s put back by %s', space, row['conv'], username)
+    return jsonify(ok=True, conv=row['conv'], date=max(row['days']), name=row['name'])
+
+
+def _project_forget(row):
+    """One whose thirty days are up, everywhere it still is. True when nothing
+    is left; anything that does not answer now is asked again in an hour."""
+    username, space, conv = row['username'], row['space'], row['conv']
+    chats = [_conv_chat_id(username, day, conv, space) for day in row['days']]
+    if find_user(username):
+        if any(_project_session(username, 'redact', {'chat_id': c, 'conversation': True}) != 200 for c in chats):
+            return False
+        omp = _omp_url(username) if space == OPENCODE_SPACE else ''
+        for key in [k for c in chats for k in (c, OPENCODE_LOCAL_PREFIX + c)] if omp else ():
+            try:
+                r = requests.post(f'{omp}/v1/forget', json={'key': key}, auth=_omp_auth(), timeout=15)
+                if not (r.ok and r.json().get('ok')):
+                    return False
+            except (requests.RequestException, ValueError):
+                return False
+    p = DESIGNS.of(username, space, conv, deleted=True) if space in DESIGN_SPACES else None
+    if p:
+        DESIGNS.destroy(p)
+    if space == OPENCODE_SPACE:
+        conn = _opencode_conn()
+        try:
+            with conn:
+                for c in chats:
+                    conn.execute('DELETE FROM sessions WHERE chat_id IN (?,?)', (c, OPENCODE_LOCAL_PREFIX + c))
+                conn.execute('DELETE FROM seen WHERE substr(key, 1, ?) = ?',
+                             (len(f'{username}:{conv}:'), f'{username}:{conv}:'))
+        finally:
+            conn.close()
+        for m in (m for msgs in row['days'].values() for m in msgs if isinstance(m.get('work'), dict)):
+            if _WORK_ID_RE.fullmatch(str(m['work'].get('id') or '')):
+                try:
+                    os.unlink(os.path.join(_work_dir(username), f"{m['work']['id']}.json"))
+                except OSError:
+                    pass
+    conn = sqlite3.connect(CHAT_TITLES_DB_PATH, timeout=20)
+    try:
+        with conn:
+            conn.executemany('DELETE FROM chat_titles WHERE username=? AND session_id=?',
+                             [(username, _title_key(day, conv, space)) for day in row['days']])
+    finally:
+        conn.close()
+    _taken_forget(username, chats)
+    PROJECT_BIN.drop(username, space, conv)
+    app.logger.info('projects: %s %s of %s is gone for good', space, conv, username)
+    return True
+
+
+def _projects_empty_bin(now=None):
+    for row in PROJECT_BIN.over(now):
+        try:
+            if not _project_forget(row):
+                app.logger.info('projects: %s of %s is not all gone yet', row['conv'], row['username'])
+        except Exception as e:                              # noqa: BLE001 -- the share or the git server is away
+            app.logger.warning('projects: %s of %s is not all gone yet: %s', row['conv'], row['username'], e)
+
+
+def start_project_bin():
+    PROJECT_BIN.init_db()
+
+    def loop():
+        while True:
+            time.sleep(PROJECT_BIN_EVERY_S)
+            _projects_empty_bin()
+            _docs_sweep()       # what was attached and never sent
+    threading.Thread(target=loop, daemon=True, name='project-bin').start()
 
 
 # ---------------------------------------------------------------------------
@@ -8145,7 +8512,7 @@ def _extract_document_text(filename, data):
         app.logger.warning('docs: no library to read %s', ext)
         raise ValueError(f'The library for reading {ext} is missing on the server.')
     except Exception as e:
-        app.logger.warning('docs: %s failed to parse: %s', filename, e)
+        app.logger.warning('docs: a %s failed to parse: %s', ext, e.__class__.__name__)
         raise ValueError(f'No pude leer el archivo ({e.__class__.__name__}).')
     text = (text or '').strip()
     if not text:
@@ -8187,8 +8554,22 @@ def _docs_sweep():
         app.logger.warning('docs: sweep failed: %s', e)
 
 
-def _load_documents(username, ids):
-    """[(name, text, note)] for the ids that resolve.
+def _forget_private_docs(username, ids):
+    """What was attached in Private goes once it is answered: only that
+    conversation keeps it. Elsewhere the week's sweep does (`_docs_sweep`)."""
+    for doc_id in ids or ():
+        path = _doc_path(username, doc_id)
+        try:
+            with open(path, encoding='utf-8') as fh:
+                if json.load(fh).get('private'):
+                    os.remove(path)
+        except (OSError, TypeError, ValueError):
+            continue
+
+
+def _load_documents(username, ids, space=''):
+    """[(name, text, note)] for the ids that resolve. One attached in Private
+    resolves nowhere else: every other chat's model may be hosted.
 
     Unknown ids are skipped rather than fatal: they expire after a week, and a
     stale one is not worth refusing to deliver the message it came with.
@@ -8206,6 +8587,9 @@ def _load_documents(username, ids):
             continue
         except Exception as e:
             app.logger.warning('docs: could not load %s: %s', doc_id, e)
+            continue
+        if doc.get('private') and not _local_only(space):
+            app.logger.warning('docs: %s asked for a private doc outside Private', username)
             continue
         out.append((doc.get('name') or 'documento', doc.get('text') or '',
                     doc.get('note') or ''))
@@ -8248,7 +8632,12 @@ def _receive_document(source):
     reportable: the person is still holding the file and can do something about
     it, instead of discovering after the fact that Alfred was handed an empty
     scan.
+
+    Nothing here asks a model: the text is taken out on this machine, whichever
+    chat it is for. In Private its name is not logged and the copy is marked,
+    so that only Private can use it (docs/private-space.md).
     """
+    private = _local_only(request.form.get('space'))
     f = request.files.get('file')
     if not f or not f.filename:
         return {'error': 'Sin archivo'}, 400
@@ -8267,13 +8656,14 @@ def _receive_document(source):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, 'w', encoding='utf-8') as fh:
             json.dump({'name': name, 'text': text, 'note': note,
-                       'ts': int(time.time())}, fh)
+                       'ts': int(time.time()), **({'private': True} if private else {})}, fh)
     except Exception as e:
-        app.logger.warning('docs: could not store %s: %s', name, e)
+        app.logger.warning('docs: could not store %s: %s', 'a private file' if private else name, e)
         return {'error': 'No pude guardar el archivo.'}, 500
     _docs_sweep()
     app.logger.info('docs: %s attached %r via %s (%d chars%s)',
-                    username, name, source, len(text), f', {note}' if note else '')
+                    username, 'a private file' if private else name, source, len(text),
+                    f', {note}' if note else '')
     return {'id': doc_id, 'name': name, 'chars': len(text), 'note': note}, 200
 
 
@@ -8306,7 +8696,7 @@ def chat_doc_meta(doc_id):
     itself. Deliberately never returns the text: the page has no use for it —
     /chat/send reads that server-side from the id — and sixty thousand
     characters should not make the round trip to be looked at by nobody."""
-    docs = _load_documents(session['user'], [doc_id])
+    docs = _load_documents(session['user'], [doc_id], 'private')     # a name and a length, never the text
     if not docs:
         return jsonify(error=t('err.file_gone')), 404
     name, text, note = docs[0]
@@ -8800,20 +9190,13 @@ def chat_send():
     body = request.json or {}
     content = body.get('content', '').strip()
     images = body.get('images', [])
-    docs = _load_documents(session['user'], body.get('documents'))
+    docs = _load_documents(session['user'], body.get('documents'), body.get('space'))
     if not content and not images and not docs:
         return jsonify(error=t('err.empty_text')), 400
 
     username = session['user']
     day = _writing_day(body.get('date'))
     private = _local_only(body.get('space'))
-    if private:
-        # An uploaded document is read by the `documents` role, which a
-        # household may put on a hosted model. The page offers no document
-        # button there; this refuses one sent anyway.
-        docs = []
-        if not content and not images:
-            return jsonify(error=t('err.empty_text')), 400
 
     # Real-time location: the app sends it sparingly (first message + >100m
     # moves). Remember the latest and prepend it to the message so Alfred can
@@ -8841,6 +9224,8 @@ def chat_send():
         conv_req = int(body.get('conv') or 0)
     except (TypeError, ValueError):
         conv_req = 0
+    if _project_gone(username, space, conv_req):
+        return jsonify(error=t('chat.proj.is_deleted')), 410
     day = _conversation_day(username, day, conv_req, space)
     conv, _ = _conv_resolve(username, day, requested=conv_req if conv_req > 0 else None,
                             space=space)
@@ -9013,6 +9398,8 @@ def chat_queue_add():
     day, conv, space, chat_id = _queue_conv(username, body)
     if conv <= 0:
         return jsonify(error=t('err.conv_gone')), 400
+    if _project_gone(username, space, conv):
+        return jsonify(error=t('chat.proj.is_deleted')), 410
     project = _valid_project(body, space)
     # The Programmer can be told something while it works, instead of after.
     if (space == OPENCODE_SPACE and not doc_ids and not body.get('front')
@@ -9044,6 +9431,8 @@ def chat_queue_cancel():
     username = session['user']
     _, _, _, chat_id = _queue_conv(username, body)
     item = _queue_take(chat_id, body.get('id'))
+    if item:
+        _forget_private_docs(username, item.get('documents'))
     return jsonify(ok=bool(item), queued=_queue_list(chat_id))
 
 
@@ -13159,6 +13548,10 @@ def _taken_forget(username, chat_ids):
     """A conversation, or part of it, was deleted: so is what could be retried."""
     conn = _sent_conn()
     try:
+        for c in chat_ids:
+            for (raw,) in conn.execute("SELECT item FROM taken WHERE username=? AND chat_id=? AND state='failed'",
+                                       (username, c)).fetchall():
+                _forget_private_docs(username, json.loads(raw).get('documents'))
         conn.executemany("DELETE FROM taken WHERE username=? AND chat_id=? AND state='failed'",
                          [(username, c) for c in chat_ids])
     finally:
@@ -13284,7 +13677,7 @@ def _queue_advance(username, chat_id):
                 'queue: %s has no nanobot; leaving the command queued', username)
             _queue_add(chat_id, item, front=True)
             return None
-        docs = _load_documents(username, item['documents'])
+        docs = _load_documents(username, item['documents'], item['space'])
         msg_content = _compose_turn_content(username, item['content'], item['images'],
                                             docs, item['space'],
                                             seed=item.get('seed'),
@@ -13508,6 +13901,8 @@ def _turn_deliver(turn, error=None):
     unanswered = bool(item and error and not turn.get('cancelled'))
     if item:
         _taken_done(item['id'], failed=unanswered)
+        if not unanswered:
+            _forget_private_docs(turn['user'], item.get('documents'))
     if unanswered and not text:
         text = ' '.join(filter(None, [t_for(turn['user'], 'chat.turn_unanswered'), turn.get('why')]))
     if not text:
@@ -20200,6 +20595,7 @@ LOGIN_KEYED_TABLES = (
     # Projects of the professions that draw.
     ('designs.db', 'design_projects', 'username'),
     ('designs.db', 'design_files', 'username'),
+    ('project_bin.db', 'project_bin', 'username'),
     # The phone's calendars: whose phone sent them.
     ('calendar.db', 'cal_events', 'username'),
     ('calendar.db', 'cal_sync', 'username'),
@@ -30658,6 +31054,27 @@ def _projects_write(body, slug=None):
     return jsonify(project=_project_get(new_slug))
 
 
+@app.route('/projects/api/<slug>/name', methods=['POST'])
+@tasks_admin_required
+def projects_rename(slug):
+    """{name}: what it is called, and nothing else of it. Its slug is its
+    folder and what its conversations are filed under, and stays."""
+    name = ' '.join(str((request.get_json(silent=True) or {}).get('name') or '').split())[:80]
+    if not name:
+        return jsonify(error=t('chat.proj.name_empty')), 400
+    conn = _projects_conn()
+    try:
+        with conn:
+            done = conn.execute('UPDATE projects SET name = ?, updated_at = ? WHERE slug = ?',
+                                (name, int(time.time()), slug)).rowcount
+    finally:
+        conn.close()
+    if not done:
+        return jsonify(error=t('chat.proj.gone')), 404
+    app.logger.info('projects: %s renamed by %s', slug, session['user'])
+    return jsonify(ok=True, name=name)
+
+
 @app.route('/projects/api/<slug>', methods=['DELETE'])
 @tasks_admin_required
 def projects_delete(slug):
@@ -35358,6 +35775,7 @@ if __name__ == '__main__':
     init_delegations_db()
     start_goals()
     start_designs()
+    start_project_bin()
     start_delegate_recovery()
     init_improve_db()
     init_persona_db()
