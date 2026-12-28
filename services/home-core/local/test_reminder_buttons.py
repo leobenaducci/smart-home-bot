@@ -155,6 +155,25 @@ r = client.post('/tasks/api/notify-action', json={'job': 'ab12cd', 'do': 'done'}
 check("through the task buttons' address too, which is the one the app allows",
       r.status_code == 200 and calls and calls[-1][1] == {'job': 'ab12cd', 'do': 'done'}, (r.get_json(), calls))
 
+# As the phone sends it, with the id that makes a repeated press harmless. Until
+# 2026-12-28 this one alone was answered 425, and no reminder could be answered.
+calls.clear()
+tap = {'X-Client-Id': 'n-11111111-2222'}
+r = client.post('/tasks/api/notify-action', json={'job': 'ab12cd', 'do': 'done'}, headers=tap)
+check('and with the id the phone gives each press', r.status_code == 200 and len(calls) == 1, (r.status_code, calls))
+r = client.post('/tasks/api/notify-action', json={'job': 'ab12cd', 'do': 'done'}, headers=tap)
+check('  the same press again is answered and not done twice',
+      r.status_code == 200 and r.headers.get('X-Repeat') == '1' and len(calls) == 1, (r.status_code, calls))
+calls.clear()
+ok, _Resp.ok = _Resp.ok, False
+_Resp.status_code, _Resp.text = 500, 'no'
+tap = {'X-Client-Id': 'n-33333333-4444'}
+r = client.post('/tasks/api/notify-action', json={'job': 'ab12cd', 'do': 'done'}, headers=tap)
+check('  one that failed says so', r.status_code == 502, r.status_code)
+_Resp.ok, _Resp.status_code = ok, 200
+r = client.post('/tasks/api/notify-action', json={'job': 'ab12cd', 'do': 'done'}, headers=tap)
+check('  and can be pressed again', r.status_code == 200 and len(calls) == 2, (r.status_code, calls))
+
 print('\nand nothing else is')
 for bad in ({'job': 'ab12cd', 'do': 'explode'}, {'do': 'done'}, {'job': '', 'do': 'done'}):
     before = len(calls)
